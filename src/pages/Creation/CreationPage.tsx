@@ -1,3 +1,4 @@
+// src/pages/Creation/CreationPage.tsx
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import Sidebar from "../../components/Sidebar";
@@ -68,14 +69,25 @@ export default function CreationPage() {
         setLocationCustom,
         toggleVehicle,
         setVehicles,
-        addWorker,
-        addExpense,
-        addMaterial,
+        setWorkers,
+        setExpenses,
+        setMaterials,
         saveWorkLogEntry,
         setWorkLogEntries,
         setCurrentEntry,
         addCurrentEntryPerson,
     } = useWorkReportStore();
+
+    // 새로 작성 모드일 때 폼 초기화
+    useEffect(() => {
+        if (!isEditMode) {
+            // 수정 모드가 아닐 때는 항상 폼을 초기화
+            resetForm();
+            setLastSavedAt(null);
+            setHasUnsavedChanges(false);
+            setIsSubmittedWorkLog(false);
+        }
+    }, [isEditMode, resetForm]);
 
     // 수정 모드일 때 기존 데이터 로드
     useEffect(() => {
@@ -128,7 +140,7 @@ export default function CreationPage() {
                 }
 
                 // 작업자 설정
-                data.workers.forEach((worker) => addWorker(worker));
+                setWorkers(data.workers);
 
                 // 업무 일지 설정
                 const workLogEntries = data.entries.map((entry) => ({
@@ -148,23 +160,23 @@ export default function CreationPage() {
                 setWorkLogEntries(workLogEntries);
 
                 // 지출 내역 설정
-                data.expenses.forEach((exp) => {
-                    addExpense({
-                        date: exp.date,
-                        type: exp.type,
-                        detail: exp.detail,
-                        amount: exp.amount,
-                    });
-                });
+                const expenseEntries = data.expenses.map((exp) => ({
+                    id: exp.id || Date.now() + Math.random(),
+                    date: exp.date,
+                    type: exp.type,
+                    detail: exp.detail,
+                    amount: exp.amount,
+                }));
+                setExpenses(expenseEntries);
 
                 // 소모품 설정
-                data.materials.forEach((mat) => {
-                    addMaterial({
-                        name: mat.name,
-                        qty: mat.qty,
-                        unit: mat.unit || "",
-                    });
-                });
+                const materialEntries = data.materials.map((mat) => ({
+                    id: mat.id || Date.now() + Math.random(),
+                    name: mat.name,
+                    qty: mat.qty,
+                    unit: mat.unit || "",
+                }));
+                setMaterials(materialEntries);
             } catch (error: any) {
                 console.error("Error loading work log:", error);
                 showError(
