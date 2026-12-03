@@ -167,6 +167,7 @@ export interface MaterialPurchaseListReceipt {
     fileName: string;
     contentType: string;
     url: string;
+    storagePath: string;
 }
 
 export interface MaterialPurchaseListItem {
@@ -179,9 +180,18 @@ export interface MaterialPurchaseListItem {
     authorPosition: string | null;
     kind: MaterialPurchaseKind;
     vessel: string;
+    orderGroup: string;
+    orderGroupLabel: string;
+    orderPersons: string[];
+    tripPurpose: string;
     materialName: string;
     vendor: string;
     amountLabel: string;
+    amountText: string;
+    currency: string;
+    spec: string;
+    grade: string;
+    note: string;
     createdAtLabel: string;
     purchaseStatus: MaterialPurchaseStatus;
     approvalStatus: MaterialPurchaseApproval;
@@ -189,6 +199,13 @@ export interface MaterialPurchaseListItem {
     urgent: boolean;
     receipts: MaterialPurchaseListReceipt[];
 }
+
+const ORDER_GROUP_LABELS: Record<string, string> = {
+    ELU: "Everllence-ELU",
+    PRIME: "Everllence-Prime",
+    MITSUI: "Mitsui",
+    OTHER: "기타 (직접입력)",
+};
 
 function formatListDate(dateString: string) {
     const date = new Date(dateString);
@@ -236,7 +253,7 @@ export async function fetchMaterialPurchaseList(): Promise<MaterialPurchaseListI
     const { data, error } = await supabase
         .from("material_purchases")
         .select(
-            "id, user_id, status, kind, approval_status, purchased, vessel_name, created_at, material_purchase_lines(id, sort_order, material_name, vendor, amount, currency, urgent, material_purchase_receipts(id, storage_path, file_name, content_type))"
+            "id, user_id, status, kind, approval_status, purchased, vessel_name, order_group, order_persons, trip_purpose, created_at, material_purchase_lines(id, sort_order, material_name, vendor, amount, currency, spec, grade, note, urgent, material_purchase_receipts(id, storage_path, file_name, content_type))"
         )
         .order("created_at", { ascending: false });
 
@@ -285,16 +302,21 @@ export async function fetchMaterialPurchaseList(): Promise<MaterialPurchaseListI
         const lines = [...(purchase.material_purchase_lines ?? [])].sort(
             (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)
         );
+        const orderGroup = purchase.order_group || "";
         const base = {
             userId: purchase.user_id as string,
             author: profile?.name?.trim() || "(작성자 없음)",
             authorEmail: profile?.email ?? null,
             authorPosition: profile?.position ?? null,
-            kind: purchase.kind === "personal" ? "personal" : "work",
+            kind: (purchase.kind === "personal" ? "personal" : "work") as MaterialPurchaseKind,
             vessel: purchase.vessel_name?.trim() || "",
+            orderGroup,
+            orderGroupLabel: orderGroup ? ORDER_GROUP_LABELS[orderGroup] || orderGroup : "",
+            orderPersons: (purchase.order_persons ?? []) as string[],
+            tripPurpose: purchase.trip_purpose?.trim() || "",
             createdAtLabel: formatListDate(purchase.created_at),
             purchaseStatus: purchase.status as MaterialPurchaseStatus,
-            approvalStatus: purchase.approval_status === "approved" ? "approved" : "pending",
+            approvalStatus: (purchase.approval_status === "approved" ? "approved" : "pending") as MaterialPurchaseApproval,
             purchased: purchase.purchased === true,
             urgent: false,
         };
@@ -307,6 +329,11 @@ export async function fetchMaterialPurchaseList(): Promise<MaterialPurchaseListI
                 materialName: "",
                 vendor: "",
                 amountLabel: "",
+                amountText: "",
+                currency: "원",
+                spec: "",
+                grade: "",
+                note: "",
                 receipts: [],
             });
             continue;
@@ -321,8 +348,10 @@ export async function fetchMaterialPurchaseList(): Promise<MaterialPurchaseListI
                     fileName: receipt.file_name || "영수증",
                     contentType: receipt.content_type || "application/octet-stream",
                     url,
+                    storagePath: receipt.storage_path,
                 });
             }
+            const amountNumber = line.amount == null ? null : Number(line.amount);
             items.push({
                 ...base,
                 id: line.id,
@@ -330,7 +359,15 @@ export async function fetchMaterialPurchaseList(): Promise<MaterialPurchaseListI
                 lineId: line.id,
                 materialName: line.material_name?.trim() || "",
                 vendor: line.vendor?.trim() || "",
-                amountLabel: formatAmountLabel(line.amount == null ? null : Number(line.amount), line.currency),
+                amountLabel: formatAmountLabel(amountNumber, line.currency),
+                amountText:
+                    amountNumber == null || !Number.isFinite(amountNumber)
+                        ? ""
+                        : amountNumber.toLocaleString(undefined, { maximumFractionDigits: 2 }),
+                currency: line.currency || "원",
+                spec: line.spec?.trim() || "",
+                grade: line.grade?.trim() || "",
+                note: line.note?.trim() || "",
                 urgent: line.urgent === true,
                 receipts,
             });
@@ -338,6 +375,94 @@ export async function fetchMaterialPurchaseList(): Promise<MaterialPurchaseListI
     }
 
     return items;
+}
+
+export function materialPurchaseDetailFromListItem(item: MaterialPurchaseListItem): MaterialPurchaseDetail {
+    return {
+        id: item.purchaseId,
+        userId: item.userId,
+        author: item.author,
+        authorEmail: item.authorEmail,
+        authorPosition: item.authorPosition,
+        kind: item.kind,
+        vessel: item.vessel,
+        orderGroup: item.orderGroup,
+        orderGroupLabel: item.orderGroupLabel,
+        orderPersons: [...item.orderPersons],
+        tripPurpose: item.tripPurpose,
+        createdAtLabel: item.createdAtLabel,
+        purchaseStatus: item.purchaseStatus,
+        approvalStatus: item.approvalStatus,
+        purchased: item.purchased,
+        lines: item.lineId
+            ? [
+                  {
+                      id: item.lineId,
+                      materialName: item.materialName,
+                      vendor: item.vendor,
+                      amountLabel: item.amountLabel,
+                      amountText: item.amountText,
+                      currency: item.currency,
+                      spec: item.spec,
+                      grade: item.grade,
+                      note: item.note,
+                      urgent: item.urgent,
+                      receipts: item.receipts.map((receipt) => ({
+                          id: receipt.id,
+                          fileName: receipt.fileName,
+                          contentType: receipt.contentType,
+                          url: receipt.url,
+                          storagePath: receipt.storagePath,
+                      })),
+                  },
+              ]
+            : [],
+    };
+}
+
+export function applyMaterialPurchaseDetailToListItem(
+    item: MaterialPurchaseListItem,
+    detail: MaterialPurchaseDetail
+): MaterialPurchaseListItem {
+    const line = detail.lines[0];
+    const shared = {
+        kind: detail.kind,
+        vessel: detail.vessel,
+        orderGroup: detail.orderGroup,
+        orderGroupLabel: detail.orderGroupLabel,
+        orderPersons: [...detail.orderPersons],
+        tripPurpose: detail.tripPurpose,
+        purchaseStatus: detail.purchaseStatus,
+        approvalStatus: detail.approvalStatus,
+        purchased: detail.purchased,
+        createdAtLabel: detail.createdAtLabel,
+        author: detail.author,
+        authorEmail: detail.authorEmail,
+        authorPosition: detail.authorPosition,
+    };
+    if (!line || item.lineId !== line.id) {
+        return { ...item, ...shared };
+    }
+    return {
+        ...item,
+        ...shared,
+        materialName: line.materialName,
+        vendor: line.vendor,
+        amountLabel: line.amountLabel,
+        amountText: line.amountText,
+        currency: line.currency,
+        spec: line.spec,
+        grade: line.grade,
+        note: line.note,
+        urgent: line.urgent,
+        receipts: line.receipts.map((receipt) => ({
+            id: receipt.id,
+            fileName: receipt.fileName,
+            contentType: receipt.contentType,
+            url: receipt.url,
+            storagePath: receipt.storagePath,
+        })),
+    };
 }
 
 export async function deleteMaterialPurchaseLine(item: {
@@ -374,13 +499,6 @@ export async function deleteMaterialPurchaseLine(item: {
         await supabase.from("material_purchases").delete().eq("id", item.purchaseId);
     }
 }
-
-const ORDER_GROUP_LABELS: Record<string, string> = {
-    ELU: "Everllence-ELU",
-    PRIME: "Everllence-Prime",
-    MITSUI: "Mitsui",
-    OTHER: "기타 (직접입력)",
-};
 
 export interface MaterialPurchaseReceiptDetail {
     id: string;
@@ -463,24 +581,36 @@ export async function fetchMaterialPurchaseDetail(
         throw new Error("해당 자재 정보를 찾을 수 없습니다.");
     }
 
-    const detailLines: MaterialPurchaseLineDetail[] = [];
-    for (const line of lines) {
+    const receiptPaths = [
+        ...new Set(
+            lines.flatMap((line) =>
+                (line.material_purchase_receipts ?? []).map((receipt) => receipt.storage_path).filter(Boolean)
+            )
+        ),
+    ];
+    const signedByPath = new Map<string, string>();
+    if (receiptPaths.length > 0) {
+        const { data: signed } = await supabase.storage.from(RECEIPT_BUCKET).createSignedUrls(receiptPaths, 60 * 60);
+        for (const row of signed ?? []) {
+            if (row.path && row.signedUrl) signedByPath.set(row.path, row.signedUrl);
+        }
+    }
+
+    const detailLines: MaterialPurchaseLineDetail[] = lines.map((line) => {
         const receipts: MaterialPurchaseReceiptDetail[] = [];
         for (const receipt of line.material_purchase_receipts ?? []) {
-            const { data: signed } = await supabase.storage
-                .from(RECEIPT_BUCKET)
-                .createSignedUrl(receipt.storage_path, 60 * 60);
-            if (!signed?.signedUrl) continue;
+            const signedUrl = signedByPath.get(receipt.storage_path);
+            if (!signedUrl) continue;
             receipts.push({
                 id: receipt.id,
                 fileName: receipt.file_name || "영수증",
                 contentType: receipt.content_type || "application/octet-stream",
-                url: signed.signedUrl,
+                url: signedUrl,
                 storagePath: receipt.storage_path,
             });
         }
         const amountNumber = line.amount == null ? null : Number(line.amount);
-        detailLines.push({
+        return {
             id: line.id,
             materialName: line.material_name?.trim() || "",
             vendor: line.vendor?.trim() || "",
@@ -495,8 +625,8 @@ export async function fetchMaterialPurchaseDetail(
             note: line.note?.trim() || "",
             urgent: line.urgent === true,
             receipts,
-        });
-    }
+        };
+    });
 
     return {
         id: data.id,
