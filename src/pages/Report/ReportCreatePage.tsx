@@ -16,7 +16,7 @@ import { IconArrowBack } from "../../components/icons/Icons";
 import useIsMobile from "../../hooks/useIsMobile";
 import {
     canSeeSupportReports,
-    SUPPORT_REPORT_LABEL,
+    SUPPORT_REPORT_TAB_LABEL,
     SUPPORT_REPORT_TYPE,
 } from "../../utils/supportReport";
 
@@ -492,10 +492,10 @@ export default function ReportCreatePage() {
                                 <div className="px-4 md:px-6">
                                     <Tabs
                                         items={[
-                                            { value: "work", label: "출장 보고서" },
-                                            { value: "education", label: "교육 보고서" },
+                                            { value: "work", label: "출장" },
+                                            { value: "education", label: "교육" },
                                             ...(showSupportTab
-                                                ? [{ value: "support", label: SUPPORT_REPORT_LABEL }]
+                                                ? [{ value: "support", label: SUPPORT_REPORT_TAB_LABEL }]
                                                 : []),
                                         ]}
                                         value={activeTab}
