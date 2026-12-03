@@ -452,7 +452,9 @@ export default function ReportEditPage() {
                     moveVia: entry.moveVia || undefined,
                     lunch_worked: !!entry.noLunch,
                 })),
+                // id 를 실어 보내야 기존 줄을 지웠다 다시 넣지 않는다 (새 줄의 임시 번호는 저장 쪽에서 걸러냄)
                 expenses: expenses.map((exp) => ({
+                    id: exp.id,
                     date: exp.date,
                     type: exp.type,
                     detail: exp.detail,
@@ -460,6 +462,7 @@ export default function ReportEditPage() {
                     currency: exp.currency || "원",
                 })),
                 materials: materials.map((mat) => ({
+                    id: mat.id,
                     name: mat.name,
                     qty: String(mat.qty ?? ""),
                     unit: mat.unit || undefined,
@@ -488,32 +491,35 @@ const newFiles = uploadedFiles.filter((f: any) => f?.file instanceof File);
                     created_by?: string;
                 }> = [];
 
-                for (const file of newFiles) {
-                    if (!file.file) continue;
-
-                    try {
-                        const { filePath, uploadedFile } = await uploadReceiptFile(
-                            file.file,
-                            workLog.id,
-                            file.category
-                        );
-
-                        receipts.push({
-                            category: mapReceiptCategory(file.category),
-                            storage_bucket: "work-log-recipts",
-                            storage_path: filePath,
-                            original_name: uploadedFile.name,
-                            mime_type: uploadedFile.type || undefined,
-                            file_size: uploadedFile.size || undefined,
-                            created_by: user?.id || undefined,
-                        });
-                    } catch (err: any) {
-                        console.error("Error uploading file:", err);
-                        showError(
-                            `영수증 파일 업로드 실패: ${err?.message || "알 수 없는 오류"}`
-                        );
-                        throw err; // ✅ 업로드 실패면 제출도 실패 처리(중요)
-                    }
+                // 여러 장을 동시에 올린다 (작성 화면과 같음). 한 장이라도 실패하면 제출도 실패
+                try {
+                    const uploaded = await Promise.all(
+                        newFiles
+                            .filter((file: any) => file.file)
+                            .map(async (file: any) => {
+                                const { filePath, uploadedFile } = await uploadReceiptFile(
+                                    file.file,
+                                    workLog.id,
+                                    file.category
+                                );
+                                return {
+                                    category: mapReceiptCategory(file.category),
+                                    storage_bucket: "work-log-recipts",
+                                    storage_path: filePath,
+                                    original_name: uploadedFile.name,
+                                    mime_type: uploadedFile.type || undefined,
+                                    file_size: uploadedFile.size || undefined,
+                                    created_by: user?.id || undefined,
+                                };
+                            })
+                    );
+                    receipts.push(...uploaded);
+                } catch (err: any) {
+                    console.error("Error uploading file:", err);
+                    showError(
+                        `영수증 파일 업로드 실패: ${err?.message || "알 수 없는 오류"}`
+                    );
+                    throw err; // ✅ 업로드 실패면 제출도 실패 처리(중요)
                 }
 
                 // receipts 저장
@@ -650,13 +656,17 @@ const newFiles = uploadedFiles.filter((f: any) => f?.file instanceof File);
                         moveVia: entry.moveVia || undefined,
                         lunch_worked: !!entry.noLunch,
                     })),
+                    // id·통화를 빼면 임시저장 때마다 지출·자재를 지웠다 다시 넣고, 외화가 "원"으로 바뀐다
                     expenses: expenses.map((exp) => ({
+                        id: exp.id,
                         date: exp.date,
                         type: exp.type,
                         detail: exp.detail,
                         amount: exp.amount,
+                        currency: exp.currency || "원",
                     })),
                     materials: materials.map((mat) => ({
+                        id: mat.id,
                         name: mat.name,
                         qty: mat.qty,
                         unit: mat.unit || undefined,
@@ -685,34 +695,37 @@ if (newFiles.length > 0) {
         created_by?: string;
     }> = [];
 
-    for (const file of newFiles) {
-        if (!file.file) continue;
-
-        try {
-            const { filePath, uploadedFile } = await uploadReceiptFile(
-                file.file,
-                workLogId,
-                file.category
+    // 여러 장을 동시에 올린다. 한 장이라도 실패하면 임시저장도 실패
+    try {
+        const uploaded = await Promise.all(
+            newFiles
+                .filter((file: any) => file.file)
+                .map(async (file: any) => {
+                    const { filePath, uploadedFile } = await uploadReceiptFile(
+                        file.file,
+                        workLogId,
+                        file.category
+                    );
+                    return {
+                        category: mapReceiptCategory(file.category),
+                        storage_bucket: "work-log-recipts",
+                        storage_path: filePath,
+                        original_name: uploadedFile.name,
+                        mime_type: uploadedFile.type || undefined,
+                        file_size: uploadedFile.size || undefined,
+                        created_by: user?.id || undefined,
+                    };
+                })
+        );
+        receipts.push(...uploaded);
+    } catch (err: any) {
+        console.error("Error uploading file:", err);
+        if (!silent) {
+            showError(
+                `영수증 파일 업로드 실패: ${err?.message || "알 수 없는 오류"}`
             );
-
-            receipts.push({
-                category: mapReceiptCategory(file.category),
-                storage_bucket: "work-log-recipts",
-                storage_path: filePath,
-                original_name: uploadedFile.name,
-                mime_type: uploadedFile.type || undefined,
-                file_size: uploadedFile.size || undefined,
-                created_by: user?.id || undefined,
-            });
-        } catch (err: any) {
-            console.error("Error uploading file:", err);
-            if (!silent) {
-                showError(
-                    `영수증 파일 업로드 실패: ${err?.message || "알 수 없는 오류"}`
-                );
-            }
-            throw err; // ✅ 업로드 실패면 임시저장도 실패 처리
         }
+        throw err; // ✅ 업로드 실패면 임시저장도 실패 처리
     }
 
     // receipts 저장
