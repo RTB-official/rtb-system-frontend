@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import Button from "../../components/common/Button";
 import Input from "../../components/common/Input";
 import Select from "../../components/common/Select";
-import { IconClose, IconEdit, IconUpload } from "../../components/icons/Icons";
+import { IconClose, IconEdit } from "../../components/icons/Icons";
 import Chip from "../../components/ui/Chip";
 import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import ImagePreviewModal from "../../components/ui/ImagePreviewModal";
@@ -22,6 +22,14 @@ import {
     type MaterialPurchaseReceiptDetail,
 } from "../../lib/materialPurchaseApi";
 import { useAuth } from "../../store/auth";
+import {
+    RECEIPT_TYPE_ERROR,
+    ReceiptDropArea,
+    ReceiptDropHint,
+    ReceiptDropZone,
+    splitReceiptFiles,
+    useReceiptPasteAndDropGuard,
+} from "../../components/receipt/receiptInput";
 import {
     EXPENSE_CURRENCY_OPTIONS,
     ORDER_PERSONS,
@@ -181,6 +189,10 @@ export default function MaterialPurchaseDetailSidePanel({
     const [draft, setDraft] = useState<PurchaseEditDraft | null>(null);
     const [currencyOpen, setCurrencyOpen] = useState(false);
     const [costFocused, setCostFocused] = useState(false);
+    /** 상세 창 위에 마우스가 있는지: 캡처 붙여넣기(Ctrl+V)는 이때만 받는다 (보기 상태는 붙이면 바로 올라가므로) */
+    const panelHoveredRef = useRef(false);
+    /** 방금 영수증을 붙였을 때 영수증 칸을 잠깐 강조 */
+    const [receiptFlash, setReceiptFlash] = useState(false);
     const purposeInputRef = useRef<HTMLInputElement>(null);
     const addingPersonRef = useRef(false);
     const shownIdentityRef = useRef<string | null>(
@@ -405,16 +417,38 @@ export default function MaterialPurchaseDetailSidePanel({
 
     const keptReceipts = (line?.receipts ?? []).filter((receipt) => draft?.keptReceiptIds.includes(receipt.id));
 
-    const addViewReceipts = async (files: FileList | null) => {
-        if (!view || !line || !files || files.length === 0 || uploadingReceipts) return;
+    /** 수정 중: 저장할 때 올릴 새 영수증에 더한다. 붙인 개수를 돌려준다 */
+    const addDraftReceipts = (files: File[]): number => {
+        const { accepted, rejectedCount } = splitReceiptFiles(files);
+        if (rejectedCount > 0) showError(RECEIPT_TYPE_ERROR);
+        if (accepted.length === 0) return 0;
+        const next = accepted.map((file) => ({
+            id: `receipt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            name: file.name,
+            previewUrl: URL.createObjectURL(file),
+            type: file.type || "application/octet-stream",
+            file,
+        }));
+        setDraft((current) => (current ? { ...current, newReceipts: [...current.newReceipts, ...next] } : current));
+        setReceiptFlash(true);
+        return next.length;
+    };
+
+    /** 보기 상태: 바로 올린다 */
+    const addViewReceipts = async (files: File[]) => {
+        if (!view || !line || uploadingReceipts) return;
+        const { accepted, rejectedCount } = splitReceiptFiles(files);
+        if (rejectedCount > 0) showError(RECEIPT_TYPE_ERROR);
+        if (accepted.length === 0) return;
         setUploadingReceipts(true);
         try {
             await addMaterialPurchaseReceipts({
                 purchaseId: view.id,
                 lineId: line.id,
-                files: Array.from(files),
+                files: accepted,
             });
             await onSaved();
+            setReceiptFlash(true);
             showSuccess("영수증이 추가되었습니다.");
         } catch (error) {
             showError(error instanceof Error ? error.message : "영수증 추가에 실패했습니다.");
@@ -422,6 +456,27 @@ export default function MaterialPurchaseDetailSidePanel({
             setUploadingReceipts(false);
         }
     };
+
+    // 캡처 붙여넣기(Ctrl+V): 상세 창 위에 마우스가 있을 때만. 미리보기·삭제 확인 창이 떠 있으면 받지 않는다
+    useReceiptPasteAndDropGuard((files) => {
+        if (!panelHoveredRef.current || previewRef.current || receiptDeleteRef.current || saving) return false;
+        if (editing && draft) {
+            const added = addDraftReceipts(files);
+            if (added > 0) showSuccess(`영수증 ${added}장을 붙였습니다. 저장하면 올라갑니다.`);
+            return true;
+        }
+        if (!editing && view && line && !uploadingReceipts) {
+            void addViewReceipts(files);
+            return true;
+        }
+        return false;
+    }, isOpen);
+
+    useEffect(() => {
+        if (!receiptFlash) return;
+        const timer = window.setTimeout(() => setReceiptFlash(false), 1200);
+        return () => window.clearTimeout(timer);
+    }, [receiptFlash]);
 
     const deleteViewReceipt = async (receipt: MaterialPurchaseReceiptDetail) => {
         if (uploadingReceipts) return;
@@ -460,6 +515,12 @@ export default function MaterialPurchaseDetailSidePanel({
             )}
             <aside
                 ref={panelRef}
+                onPointerEnter={(event) => {
+                    if (event.pointerType === "mouse") panelHoveredRef.current = true;
+                }}
+                onPointerLeave={() => {
+                    panelHoveredRef.current = false;
+                }}
                 className={`fixed inset-y-0 right-0 z-[10000] h-screen w-[calc(100%-3.5rem)] md:w-[820px] md:max-w-[calc(100%-1.5rem)] border-l border-gray-200 bg-white shadow-2xl transition-transform duration-300 ease-in-out ${
                     isOpen ? "translate-x-0" : "translate-x-full"
                 }`}
@@ -663,11 +724,17 @@ export default function MaterialPurchaseDetailSidePanel({
                                     </div>
                                 )}
 
-                                <div
-                                    className={`rounded-2xl p-3 md:p-4 flex flex-col gap-3 ${
-                                        draft.urgent ? "bg-red-50" : "bg-gray-100"
-                                    }`}
+                                {/* 회색 품목 칸 어디에 떨어뜨려도 저장할 새 영수증에 더한다 */}
+                                <ReceiptDropArea
+                                    onFiles={(files) => {
+                                        addDraftReceipts(files);
+                                    }}
+                                    className={() =>
+                                        `rounded-2xl p-3 md:p-4 flex flex-col gap-3 ${draft.urgent ? "bg-red-50" : "bg-gray-100"}`
+                                    }
                                 >
+                                    {(dragging) => (
+                                    <>
                                     <div className="flex items-center gap-2">
                                         <Input
                                             value={draft.materialName}
@@ -795,33 +862,18 @@ export default function MaterialPurchaseDetailSidePanel({
                                     />
                                     <div className="flex flex-col gap-2">
                                         <span className="block text-sm font-medium text-gray-700">영수증</span>
-                                        <label className="flex h-12 cursor-pointer items-center justify-center gap-2 rounded-xl bg-white px-4 text-sm text-gray-500">
-                                            <IconUpload />
-                                            영수증 첨부
-                                            <input
-                                                type="file"
-                                                accept="image/*,.pdf"
-                                                multiple
-                                                className="sr-only"
-                                                onChange={(event) => {
-                                                    const files = event.target.files;
-                                                    if (!files || files.length === 0) return;
-                                                    const next = Array.from(files).map((file) => ({
-                                                        id: `receipt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-                                                        name: file.name,
-                                                        previewUrl: URL.createObjectURL(file),
-                                                        type: file.type || "application/octet-stream",
-                                                        file,
-                                                    }));
-                                                    setDraft((current) =>
-                                                        current
-                                                            ? { ...current, newReceipts: [...current.newReceipts, ...next] }
-                                                            : current
-                                                    );
-                                                    event.currentTarget.value = "";
-                                                }}
-                                            />
-                                        </label>
+                                        <ReceiptDropZone
+                                            className="min-h-12 rounded-xl bg-white px-4 py-2 text-sm text-gray-500"
+                                            inputMode="sr-only"
+                                            flash={receiptFlash}
+                                            // 끌어다 놓기는 바깥 회색 품목 칸이 받는다
+                                            handleDrop={false}
+                                            dragging={dragging}
+                                            onFiles={(files) => {
+                                                addDraftReceipts(files);
+                                            }}
+                                            hint={<ReceiptDropHint>끌어다 놓거나 캡처를 붙여넣기(Ctrl+V)</ReceiptDropHint>}
+                                        />
                                         {[...keptReceipts, ...draft.newReceipts].length > 0 && (
                                             <div className="grid grid-cols-2 gap-3">
                                                 {keptReceipts.map((receipt) => (
@@ -900,7 +952,9 @@ export default function MaterialPurchaseDetailSidePanel({
                                             </div>
                                         )}
                                     </div>
-                                </div>
+                                    </>
+                                    )}
+                                </ReceiptDropArea>
                             </div>
                         ) : (
                             <div className="flex flex-col gap-5">
@@ -940,11 +994,18 @@ export default function MaterialPurchaseDetailSidePanel({
                                     </div>
                                 )}
 
-                                <div
-                                    className={`flex flex-col gap-4 rounded-2xl p-4 ${
-                                        line.urgent ? "bg-red-50" : "bg-[#F8F9FB]"
-                                    }`}
+                                {/* 회색 품목 칸 어디에 떨어뜨려도 바로 올린다 */}
+                                <ReceiptDropArea
+                                    onFiles={(files) => {
+                                        void addViewReceipts(files);
+                                    }}
+                                    disabled={uploadingReceipts}
+                                    className={() =>
+                                        `flex flex-col gap-4 rounded-2xl p-4 ${line.urgent ? "bg-red-50" : "bg-[#F8F9FB]"}`
+                                    }
                                 >
+                                    {(dragging) => (
+                                    <>
                                     <div className="flex items-start justify-between gap-3">
                                         <p className="min-w-0 text-base font-semibold text-gray-900 break-words [overflow-wrap:anywhere]">
                                             {line.materialName || "—"}
@@ -1022,27 +1083,24 @@ export default function MaterialPurchaseDetailSidePanel({
                                                 ))}
                                             </div>
                                         )}
-                                        <label
-                                                className={`flex h-14 items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white px-4 text-sm text-gray-600 ${
-                                                    uploadingReceipts ? "pointer-events-none opacity-60" : "cursor-pointer"
-                                                }`}
-                                            >
-                                                <IconUpload />
-                                                {uploadingReceipts ? "업로드 중..." : "영수증 첨부"}
-                                                <input
-                                                    type="file"
-                                                    accept="image/*,.pdf"
-                                                    multiple
-                                                    className="sr-only"
-                                                    disabled={uploadingReceipts}
-                                                    onChange={(event) => {
-                                                        void addViewReceipts(event.target.files);
-                                                        event.currentTarget.value = "";
-                                                    }}
-                                                />
-                                            </label>
+                                        <ReceiptDropZone
+                                            className="min-h-14 rounded-xl border border-dashed border-gray-300 bg-white px-4 py-2 text-sm text-gray-600"
+                                            inputMode="sr-only"
+                                            disabled={uploadingReceipts}
+                                            flash={receiptFlash}
+                                            // 끌어다 놓기는 바깥 회색 품목 칸이 받는다
+                                            handleDrop={false}
+                                            dragging={dragging}
+                                            label={uploadingReceipts ? "업로드 중..." : "영수증 첨부"}
+                                            onFiles={(files) => {
+                                                void addViewReceipts(files);
+                                            }}
+                                            hint={<ReceiptDropHint>끌어다 놓거나 캡처를 붙여넣기(Ctrl+V)</ReceiptDropHint>}
+                                        />
                                     </div>
-                                </div>
+                                    </>
+                                    )}
+                                </ReceiptDropArea>
                             </div>
                         )}
                     </div>

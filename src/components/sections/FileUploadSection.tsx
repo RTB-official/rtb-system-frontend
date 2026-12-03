@@ -3,6 +3,14 @@ import { useWorkReportStore, FileCategory, UploadedFile } from "../../store/work
 import Button from "../common/Button";
 import { getWorkLogReceipts } from "../../lib/workLogApi";
 import ReceiptExpenseModal from "./ReceiptExpenseModal";
+import { useToast } from "../ui/ToastProvider";
+import {
+    RECEIPT_TYPE_ERROR,
+    ReceiptDropArea,
+    ReceiptDropHint,
+    splitReceiptFiles,
+    useReceiptPasteAndDropGuard,
+} from "../receipt/receiptInput";
 
 // 아이콘들
 const IconBed = () => (
@@ -101,10 +109,28 @@ interface FileCardProps {
     category: FileCategory;
     onPreview: (url: string, name: string, type: string) => void;
     workLogId?: number | null;
+    /** 이 칸에 파일을 넣는다 (이미지·PDF 거르기·알림은 부르는 쪽이 한다) */
+    onAddFiles: (files: File[]) => void;
+    /** 캡처 붙여넣기(Ctrl+V) 대상인지: 테두리·안내로 보여 준다 */
+    isPasteTarget: boolean;
+    /** 마우스를 올리면 이 칸이 붙여넣기 대상이 된다 */
+    onHover: () => void;
+    /** 방금 파일을 넣었을 때 잠깐 강조 */
+    flash: boolean;
 }
 
-function FileCard({ icon, title, category, onPreview, workLogId }: FileCardProps) {
-    const { uploadedFiles, addFiles, removeFile, addExistingReceipt } = useWorkReportStore();
+function FileCard({
+    icon,
+    title,
+    category,
+    onPreview,
+    workLogId,
+    onAddFiles,
+    isPasteTarget,
+    onHover,
+    flash,
+}: FileCardProps) {
+    const { uploadedFiles, removeFile, addExistingReceipt } = useWorkReportStore();
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [loadedReceiptIds, setLoadedReceiptIds] = useState<Set<number>>(new Set());
 
@@ -152,15 +178,8 @@ function FileCard({ icon, title, category, onPreview, workLogId }: FileCardProps
     }, [workLogId, category]); // uploadedFiles를 dependency에서 제거하여 무한 루프 방지
 
     const handleFiles = (files: FileList | null) => {
-        if (!files) return;
-        const fileArray = Array.from(files).filter(
-            (file) =>
-                file.type.startsWith("image/") ||
-                file.type === "application/pdf"
-        );
-        if (fileArray.length > 0) {
-            addFiles(fileArray, category);
-        }
+        if (!files || files.length === 0) return;
+        onAddFiles(Array.from(files));
     };
 
     const handleDelete = (e: React.MouseEvent, id: number) => {
@@ -186,7 +205,26 @@ function FileCard({ icon, title, category, onPreview, workLogId }: FileCardProps
     };
 
     return (
-        <div className="bg-[#f8fafc] border border-[#e5e7eb] rounded-2xl p-4 flex flex-col gap-3">
+        // 회색 칸 어디에 떨어뜨려도 이 칸(영수증 종류)에 들어간다
+        <ReceiptDropArea
+            onFiles={onAddFiles}
+            onPointerEnter={(event) => {
+                if (event.pointerType === "mouse") onHover();
+            }}
+            className={(dragging) =>
+                `border border-[#e5e7eb] rounded-2xl p-4 flex flex-col gap-3 transition-[outline-color,background-color] ${
+                    flash ? "bg-blue-50" : "bg-[#f8fafc]"
+                } ${
+                    dragging
+                        ? ""
+                        : isPasteTarget
+                          ? "pointer-fine:outline-2 pointer-fine:outline-blue-400"
+                          : "outline-2 outline-transparent"
+                }`
+            }
+        >
+            {(dragging) => (
+            <>
             {/* 헤더 */}
             <div className="flex items-center gap-2 text-[#374151]">
                 {icon}
@@ -201,15 +239,27 @@ function FileCard({ icon, title, category, onPreview, workLogId }: FileCardProps
                 fullWidth
                 icon={<IconAdd />}
             >
-                파일 추가
+                {dragging ? "여기에 놓으면 첨부됩니다" : "파일 추가"}
             </Button>
+            {!dragging && (
+                <div className="-mt-1 flex justify-center">
+                    {isPasteTarget ? (
+                        <ReceiptDropHint active>Ctrl+V로 여기에 붙여넣기 · 끌어다 놓기</ReceiptDropHint>
+                    ) : (
+                        <ReceiptDropHint>끌어다 놓기 · 이 칸에 마우스를 올리고 Ctrl+V</ReceiptDropHint>
+                    )}
+                </div>
+            )}
 
             <input
                 ref={fileInputRef}
                 type="file"
                 accept="image/*,.pdf"
                 multiple
-                onChange={(e) => handleFiles(e.target.files)}
+                onChange={(e) => {
+                    handleFiles(e.target.files);
+                    e.currentTarget.value = "";
+                }}
                 className="hidden"
             />
 
@@ -283,7 +333,9 @@ function FileCard({ icon, title, category, onPreview, workLogId }: FileCardProps
                     업로드 된 파일이 없습니다.
                 </p>
             )}
-        </div>
+            </>
+            )}
+        </ReceiptDropArea>
     );
 }
 
@@ -291,8 +343,66 @@ interface FileUploadSectionProps {
     workLogId?: number | null;
 }
 
+/** 첨부 칸 이름 (안내 문구용) */
+const CATEGORY_TITLE: Record<FileCategory, string> = {
+    숙박영수증: "숙박 영수증",
+    자재구매영수증: "자재구매 영수증",
+    식비및유대영수증: "식비 및 유대 영수증",
+    기타: "기타",
+};
+
 export default function FileUploadSection({ workLogId }: FileUploadSectionProps) {
-    const { reportType, uploadedFiles } = useWorkReportStore();
+    const { reportType, uploadedFiles, addFiles } = useWorkReportStore();
+    const { showError, showSuccess, showInfo } = useToast();
+    /** 캡처 붙여넣기(Ctrl+V) 대상 칸 = 마우스를 올린 칸 (칸 밖으로 나가도 유지) */
+    const [pasteTarget, setPasteTarget] = useState<FileCategory | null>(null);
+    /** 방금 파일을 넣은 칸 (잠깐 강조) */
+    const [flashCategory, setFlashCategory] = useState<FileCategory | null>(null);
+
+    /** 칸에 파일 넣기: 이미지·PDF만. 넣은 개수를 돌려준다 */
+    const addCategoryFiles = (category: FileCategory, files: File[]): number => {
+        const { accepted, rejectedCount } = splitReceiptFiles(files);
+        if (rejectedCount > 0) showError(RECEIPT_TYPE_ERROR);
+        if (accepted.length === 0) return 0;
+        addFiles(accepted, category);
+        setPasteTarget(category);
+        setFlashCategory(category);
+        return accepted.length;
+    };
+
+    // 보이는 칸이 아닌 곳(교육 보고서의 숙박 등)이 대상으로 남아 있으면 버린다
+    const visibleCategories: FileCategory[] =
+        reportType === "education" ? ["식비및유대영수증", "기타"] : ["숙박영수증", "식비및유대영수증", "기타"];
+    const effectivePasteTarget = pasteTarget && visibleCategories.includes(pasteTarget) ? pasteTarget : null;
+
+    // 캡처 붙여넣기(Ctrl+V): 마우스를 올린 칸에 넣는다. 영수증 종류가 섞이지 않도록 대상이 없으면 넣지 않는다
+    useReceiptPasteAndDropGuard((files) => {
+        if (!effectivePasteTarget) {
+            showInfo("영수증을 넣을 칸에 마우스를 올리고 Ctrl+V를 눌러 주세요.");
+            return true;
+        }
+        const added = addCategoryFiles(effectivePasteTarget, files);
+        if (added > 0) {
+            showSuccess(`'${CATEGORY_TITLE[effectivePasteTarget]}'에 ${added}장을 붙였습니다.`);
+        }
+        return true;
+    });
+
+    useEffect(() => {
+        if (!flashCategory) return;
+        const timer = window.setTimeout(() => setFlashCategory(null), 1200);
+        return () => window.clearTimeout(timer);
+    }, [flashCategory]);
+
+    const cardProps = (category: FileCategory) => ({
+        category,
+        onAddFiles: (files: File[]) => {
+            addCategoryFiles(category, files);
+        },
+        isPasteTarget: effectivePasteTarget === category,
+        onHover: () => setPasteTarget(category),
+        flash: flashCategory === category,
+    });
     const [previewFile, setPreviewFile] = useState<{
         url: string;
         name: string;
@@ -355,26 +465,26 @@ export default function FileUploadSection({ workLogId }: FileUploadSectionProps)
                     <>
                         <FileCard
                             icon={<IconBed />}
-                            title="숙박 영수증"
-                            category="숙박영수증"
+                            title={CATEGORY_TITLE.숙박영수증}
                             onPreview={openPreview}
                             workLogId={workLogId}
+                            {...cardProps("숙박영수증")}
                         />
                     </>
                 )}
                 <FileCard
                     icon={<IconRestaurant />}
-                    title="식비 및 유대 영수증"
-                    category="식비및유대영수증"
+                    title={CATEGORY_TITLE.식비및유대영수증}
                     onPreview={openPreview}
                     workLogId={workLogId}
+                    {...cardProps("식비및유대영수증")}
                 />
                 <FileCard
                     icon={<IconFolder />}
-                    title="기타"
-                    category="기타"
+                    title={CATEGORY_TITLE.기타}
                     onPreview={openPreview}
                     workLogId={workLogId}
+                    {...cardProps("기타")}
                 />
             </div>
 
