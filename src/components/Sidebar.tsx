@@ -1,5 +1,5 @@
 // src/components/Sidebar.tsx
-import { useEffect, useState, useRef, startTransition } from "react";
+import { useEffect, useLayoutEffect, useState, useRef, startTransition } from "react";
 import { useNavigate } from "react-router-dom";
 import { lazy, Suspense } from "react";
 import NotificationPopup from "./ui/NotificationPopup";
@@ -59,10 +59,12 @@ type MenuFocus =
     | "INVOICE"
     | null;
 
-
-
-
-
+/**
+ * 메뉴 목록 스크롤 위치.
+ * 화면마다 사이드바를 따로 그려서 화면을 옮기면 사이드바가 새로 만들어지고 스크롤이 맨 위로 돌아가므로,
+ * 같은 탭 안에서는 위치를 기억했다가 새 사이드바에서 되돌린다.
+ */
+let sidebarNavScrollTop = 0;
 
 export default function Sidebar({ onClose, showCloseOnDesktop = false }: SidebarProps) {
     const navigate = useNavigate();
@@ -157,6 +159,39 @@ export default function Sidebar({ onClose, showCloseOnDesktop = false }: Sidebar
     const [resetPasswordModalOpen, setResetPasswordModalOpen] = useState(false);
     const [logoutConfirmModalOpen, setLogoutConfirmModalOpen] = useState(false);
     const usernameRef = useRef<HTMLDivElement>(null);
+    const navRef = useRef<HTMLElement>(null);
+
+    // 메뉴 목록 스크롤 위치 되돌리기 (sidebarNavScrollTop 참고)
+    useLayoutEffect(() => {
+        const nav = navRef.current;
+        if (!nav) return;
+        const target = sidebarNavScrollTop;
+        let userScrolled = false;
+        const restore = () => {
+            if (!userScrolled && nav.scrollTop !== target) nav.scrollTop = target;
+        };
+        restore();
+        const frame = requestAnimationFrame(restore);
+        // 현재 화면의 하위 메뉴가 펼쳐지면서 목록 길이가 늘어난 뒤에 한 번 더 맞춘다
+        const timer = window.setTimeout(restore, 400);
+
+        const save = () => {
+            sidebarNavScrollTop = nav.scrollTop;
+        };
+        const markUserScroll = () => {
+            userScrolled = true;
+        };
+        nav.addEventListener("scroll", save, { passive: true });
+        nav.addEventListener("wheel", markUserScroll, { passive: true });
+        nav.addEventListener("touchstart", markUserScroll, { passive: true });
+        return () => {
+            cancelAnimationFrame(frame);
+            window.clearTimeout(timer);
+            nav.removeEventListener("scroll", save);
+            nav.removeEventListener("wheel", markUserScroll);
+            nav.removeEventListener("touchstart", markUserScroll);
+        };
+    }, []);
 
     const menuNotis = useMenuNotifications();
 
@@ -689,6 +724,7 @@ export default function Sidebar({ onClose, showCloseOnDesktop = false }: Sidebar
                     <div className="h-px bg-gray-200 rounded-full my-1 md:my-0" />
 
                     <nav
+                        ref={navRef}
                         className="flex flex-col gap-1.5 md:gap-2 flex-1 overflow-y-auto min-h-0
                         [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
                     >
