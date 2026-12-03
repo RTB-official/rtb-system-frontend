@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import Button from "../../../components/common/Button";
 import Input from "../../../components/common/Input";
@@ -11,6 +11,7 @@ import {
     IconClose,
     IconEdit,
     IconPlus,
+    IconSearch,
 } from "../../../components/icons/Icons";
 import { useToast } from "../../../components/ui/ToastProvider";
 import {
@@ -22,9 +23,11 @@ import {
     deleteInventoryLocation,
     getInventoryCategoryDescendantIds,
     moveInventoryCategory,
+    resolveInventoryCategoryFormHashtags,
     updateInventoryCategoryName,
     type InventoryCategory,
     type InventoryLocation,
+    type InventorySite,
 } from "../../../lib/inventoryApi";
 import InventoryCategoryFieldsSidePanel from "./InventoryCategoryFieldsSidePanel";
 
@@ -41,6 +44,7 @@ type CategoryTreeNode = {
 };
 
 interface InventoryMasterManageSidePanelProps {
+    site: InventorySite;
     kind: MasterKind | null;
     categories: InventoryCategory[];
     locations: InventoryLocation[];
@@ -58,6 +62,38 @@ const ORG_GUTTER = 20; // 카드 ↔ 자식 열 간격(가로선 길이)
 /** 노드 자신 + 모든 하위 id (펼침 시 하위 전체 열기용) */
 function collectSubtreeIds(node: CategoryTreeNode): string[] {
     return [node.id, ...node.children.flatMap(collectSubtreeIds)];
+}
+
+function normalizeCategorySearchText(value: string) {
+    return value
+        .trim()
+        .toLowerCase()
+        .replace(/^#+/, "")
+        .replace(/\s+/g, "");
+}
+
+function categoryMatchesSearchQuery(
+    category: InventoryCategory,
+    allCategories: InventoryCategory[],
+    query: string
+) {
+    const q = normalizeCategorySearchText(query);
+    if (!q) return true;
+    if (normalizeCategorySearchText(category.name).includes(q)) return true;
+    return resolveInventoryCategoryFormHashtags(category, allCategories).some((tag) =>
+        normalizeCategorySearchText(tag.label).includes(q)
+    );
+}
+
+function pruneCategoryTree(
+    node: CategoryTreeNode,
+    keepIds: Set<string>
+): CategoryTreeNode | null {
+    const children = node.children
+        .map((child) => pruneCategoryTree(child, keepIds))
+        .filter((child): child is CategoryTreeNode => child != null);
+    if (!keepIds.has(node.id) && children.length === 0) return null;
+    return { ...node, children, childCount: children.length };
 }
 
 function CategoryOrgNode({
@@ -471,6 +507,7 @@ function OrgBranchRow({
 }
 
 export default function InventoryMasterManageSidePanel({
+    site,
     kind,
     categories,
     locations,
@@ -492,8 +529,13 @@ export default function InventoryMasterManageSidePanel({
     const [addingRoot, setAddingRoot] = useState(false);
     const [draftRootName, setDraftRootName] = useState("");
     const [editMode, setEditMode] = useState(false);
+    const [searchOpen, setSearchOpen] = useState(false);
+    const [categorySearch, setCategorySearch] = useState("");
+    const [searchMatchIndex, setSearchMatchIndex] = useState(0);
     const [fieldsCategoryId, setFieldsCategoryId] = useState<string | null>(null);
     const addRootPanelRef = useRef<HTMLDivElement>(null);
+    const categorySearchInputRef = useRef<HTMLInputElement>(null);
+    const searchQueryRef = useRef("");
     const [deleteTarget, setDeleteTarget] = useState<{
         id: string;
         name: string;
@@ -569,10 +611,104 @@ export default function InventoryMasterManageSidePanel({
         return (childrenMap.get(null) ?? []).map((root) => build(root, 1, []));
     }, [categories, itemCountByCategoryId]);
 
+    const searchMatches = useMemo(() => {
+        const query = categorySearch.trim();
+        if (!searchOpen || !query) return [] as Array<{ id: string; rootId: string; pathIds: string[] }>;
+
+        const matches: Array<{ id: string; rootId: string; pathIds: string[] }> = [];
+        const walk = (node: CategoryTreeNode, rootId: string, pathIds: string[]) => {
+            const nextPath = [...pathIds, node.id];
+            const category = categories.find((row) => row.id === node.id);
+            if (
+                category &&
+                categoryMatchesSearchQuery(category, categories, query)
+            ) {
+                matches.push({ id: node.id, rootId, pathIds: nextPath });
+            }
+            for (const child of node.children) walk(child, rootId, nextPath);
+        };
+        for (const root of categoryTrees) walk(root, root.id, []);
+        return matches;
+    }, [categories, categorySearch, categoryTrees, searchOpen]);
+
+    const filteredCategoryTrees = useMemo(() => {
+        if (!searchOpen || !categorySearch.trim()) return categoryTrees;
+        if (searchMatches.length === 0) return [];
+
+        const keepIds = new Set<string>();
+        for (const match of searchMatches) {
+            for (const id of match.pathIds) keepIds.add(id);
+        }
+
+        return categoryTrees
+            .map((root) => pruneCategoryTree(root, keepIds))
+            .filter((root): root is CategoryTreeNode => root != null);
+    }, [categorySearch, categoryTrees, searchMatches, searchOpen]);
+
+    const displayCategoryTrees = searchOpen && categorySearch.trim() ? filteredCategoryTrees : categoryTrees;
+
     const activeRoot = useMemo(
-        () => categoryTrees.find((r) => r.id === activeRootId) ?? null,
-        [categoryTrees, activeRootId]
+        () => displayCategoryTrees.find((r) => r.id === activeRootId) ?? null,
+        [displayCategoryTrees, activeRootId]
     );
+
+    const goToSearchMatch = useCallback(
+        (index: number) => {
+            if (searchMatches.length === 0) return;
+            const next =
+                ((index % searchMatches.length) + searchMatches.length) % searchMatches.length;
+            const match = searchMatches[next];
+            setSearchMatchIndex(next);
+            setActiveRootId(match.rootId);
+            setExpandedIds((prev) => {
+                const ids = new Set(prev);
+                for (const id of match.pathIds) ids.add(id);
+                return ids;
+            });
+            setSelectedNodeId(match.id);
+            if (match.pathIds.length >= INVENTORY_FORM_CONFIG_MIN_DEPTH) {
+                setFieldsCategoryId(match.id);
+            } else {
+                setFieldsCategoryId(null);
+            }
+            window.requestAnimationFrame(() => {
+                const el = document.querySelector<HTMLElement>(
+                    `[data-org-card][data-org-node-id="${match.id}"]`
+                );
+                el?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+            });
+        },
+        [searchMatches]
+    );
+
+    useEffect(() => {
+        if (!searchOpen) return;
+        window.requestAnimationFrame(() => categorySearchInputRef.current?.focus());
+    }, [searchOpen]);
+
+    useEffect(() => {
+        const query = categorySearch.trim();
+        if (!searchOpen || !query) {
+            searchQueryRef.current = query;
+            return;
+        }
+        if (searchMatches.length === 0) {
+            searchQueryRef.current = query;
+            setSearchMatchIndex(0);
+            setSelectedNodeId(null);
+            setFieldsCategoryId(null);
+            return;
+        }
+        const queryChanged = searchQueryRef.current !== query;
+        searchQueryRef.current = query;
+        if (queryChanged) {
+            goToSearchMatch(0);
+            return;
+        }
+        if (searchMatchIndex >= searchMatches.length) {
+            goToSearchMatch(0);
+        }
+    }, [searchOpen, categorySearch, searchMatches, searchMatchIndex, goToSearchMatch]);
 
     const handleSelectRoot = useCallback(
         (root: CategoryTreeNode) => {
@@ -729,6 +865,10 @@ export default function InventoryMasterManageSidePanel({
         setAddingRoot(false);
         setDraftRootName("");
         setEditMode(false);
+        setSearchOpen(false);
+        setCategorySearch("");
+        setSearchMatchIndex(0);
+        searchQueryRef.current = "";
         setFieldsCategoryId(null);
         if (openSessionKey === "category" && categoryTrees[0]) {
             const first = categoryTrees[0];
@@ -747,7 +887,7 @@ export default function InventoryMasterManageSidePanel({
         }
         setBusy(true);
         try {
-            await createInventoryLocation({ name: newName });
+            await createInventoryLocation({ site, name: newName });
             showSuccess("보관 위치가 추가되었습니다.");
             setNewName("");
             onChanged();
@@ -897,14 +1037,106 @@ export default function InventoryMasterManageSidePanel({
                     }`}
                 >
                 <div className="relative flex items-center justify-between gap-3 border-b border-gray-200 px-4 py-4 sm:px-6">
-                    <h2 className="text-lg font-semibold text-gray-900">{title}</h2>
-                    <div className="flex items-center gap-1">
+                    <h2 className="shrink-0 text-lg font-semibold text-gray-900 truncate">
+                        {title}
+                    </h2>
+                    <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
                         {isCategory && (
                             <>
+                                <div
+                                    className={`flex h-9 items-center overflow-hidden rounded-lg border transition-all duration-300 ease-out ${
+                                        searchOpen
+                                            ? "min-w-0 flex-1 max-w-sm border-gray-200 bg-white pl-2 pr-1 shadow-sm"
+                                            : "w-9 shrink-0 border-transparent bg-transparent"
+                                    }`}
+                                >
+                                    {searchOpen ? (
+                                        <>
+                                            <IconSearch className="w-4 h-4 shrink-0 text-gray-400" />
+                                            <input
+                                                ref={categorySearchInputRef}
+                                                value={categorySearch}
+                                                onChange={(event) => setCategorySearch(event.target.value)}
+                                                onKeyDown={(event) => {
+                                                    if (event.key === "Escape") {
+                                                        setSearchOpen(false);
+                                                        setCategorySearch("");
+                                                        setSearchMatchIndex(0);
+                                                        searchQueryRef.current = "";
+                                                        return;
+                                                    }
+                                                    if (event.key === "Enter") {
+                                                        event.preventDefault();
+                                                        if (searchMatches.length === 0) return;
+                                                        goToSearchMatch(
+                                                            searchMatchIndex + (event.shiftKey ? -1 : 1)
+                                                        );
+                                                    }
+                                                }}
+                                                placeholder="카테고리·해시태그"
+                                                className="min-w-0 flex-1 bg-transparent px-2 text-sm text-gray-900 placeholder:text-gray-400 outline-none"
+                                                aria-label="카테고리 검색"
+                                            />
+                                            <span className="shrink-0 px-1 text-[11px] tabular-nums text-gray-400">
+                                                {categorySearch.trim()
+                                                    ? searchMatches.length > 0
+                                                        ? `${searchMatchIndex + 1}/${searchMatches.length}`
+                                                        : "0/0"
+                                                    : ""}
+                                            </span>
+                                            <button
+                                                type="button"
+                                                disabled={busy || searchMatches.length === 0}
+                                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 disabled:opacity-40"
+                                                aria-label="이전 검색 결과"
+                                                title="이전"
+                                                onClick={() => goToSearchMatch(searchMatchIndex - 1)}
+                                            >
+                                                <IconChevronLeft className="w-4 h-4" />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={busy || searchMatches.length === 0}
+                                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 disabled:opacity-40"
+                                                aria-label="다음 검색 결과"
+                                                title="다음"
+                                                onClick={() => goToSearchMatch(searchMatchIndex + 1)}
+                                            >
+                                                <IconChevronRight className="w-4 h-4" />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={busy}
+                                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100"
+                                                aria-label="검색 닫기"
+                                                title="닫기"
+                                                onClick={() => {
+                                                    setSearchOpen(false);
+                                                    setCategorySearch("");
+                                                    setSearchMatchIndex(0);
+                                                    searchQueryRef.current = "";
+                                                }}
+                                            >
+                                                <IconClose className="w-4 h-4" />
+                                            </button>
+                                        </>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            disabled={busy}
+                                            className="flex h-9 w-9 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-gray-100"
+                                            aria-label="카테고리 검색"
+                                            title="카테고리 검색"
+                                            onClick={() => setSearchOpen(true)}
+                                        >
+                                            <IconSearch className="w-5 h-5" />
+                                        </button>
+                                    )}
+                                </div>
                                 <button
                                     type="button"
                                     disabled={busy}
-                                    className={`p-2 rounded-lg transition-colors ${
+                                    className={`p-2 rounded-lg transition-colors shrink-0 ${
                                         editMode
                                             ? "bg-gray-900 text-white hover:bg-gray-800"
                                             : "text-gray-500 hover:bg-gray-100"
@@ -1038,11 +1270,11 @@ export default function InventoryMasterManageSidePanel({
 
                     {isCategory && (
                         <div className="shrink-0 z-20 bg-white border-b border-gray-100 px-4 py-3 sm:px-6 flex flex-col gap-3">
-                            {categoryTrees.length > 0 && (
+                            {displayCategoryTrees.length > 0 && (
                                 <>
                                     {/* 1차: 가로 버튼 그리드 (한 줄 4개) */}
                                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 md:gap-3">
-                                        {categoryTrees.map((root) => {
+                                        {displayCategoryTrees.map((root) => {
                                             const isActive = activeRootId === root.id;
                                             return (
                                                 <button
@@ -1110,10 +1342,18 @@ export default function InventoryMasterManageSidePanel({
                                 <div className="rounded-xl border border-gray-100 px-4 py-8 text-center text-sm text-gray-400">
                                     등록된 항목이 없습니다.
                                 </div>
+                            ) : searchOpen &&
+                              categorySearch.trim() &&
+                              displayCategoryTrees.length === 0 ? (
+                                <div className="rounded-xl border border-gray-100 px-4 py-8 text-center text-sm text-gray-400">
+                                    검색 결과가 없습니다.
+                                </div>
                             ) : activeRoot ? (
                                 activeRoot.children.length === 0 ? (
                                     <div className="rounded-xl border border-gray-100 px-4 py-8 text-center text-sm text-gray-400">
-                                        2차 카테고리가 없습니다.
+                                        {searchOpen && categorySearch.trim()
+                                            ? "검색된 하위 카테고리가 없습니다."
+                                            : "2차 카테고리가 없습니다."}
                                     </div>
                                 ) : (
                                     <div

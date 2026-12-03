@@ -5,6 +5,7 @@ const PHOTO_BUCKET = "inventory-item-photos";
 
 export type InventoryLocationKind = "zone" | "shelf" | "other";
 export type InventoryItemStatus = "normal" | "low" | "unlocated";
+export type InventorySite = "factory" | "ulsan";
 
 export interface InventoryCategoryFormField {
     id: string;
@@ -310,6 +311,7 @@ export interface InventoryLocation {
     name: string;
     kind: InventoryLocationKind;
     sortOrder: number;
+    site: InventorySite;
 }
 
 export interface InventoryPhoto {
@@ -340,6 +342,7 @@ export interface InventoryItemListRow {
     id: string;
     name: string;
     spec: string;
+    site: InventorySite;
     categoryId: string | null;
     categoryName: string | null;
     unit: string;
@@ -441,6 +444,7 @@ export type InventoryInheritedFormField = InventoryCategoryFormField & {
 };
 
 export type InventoryInheritedFormButtonGroup = InventoryCategoryFormButtonGroup & {
+    sourceCategoryId: string;
     sourceDepth: number;
     sourceName: string;
 };
@@ -511,6 +515,7 @@ export function getInventoryInheritedFormButtonGroups(
             byId.set(group.id, {
                 ...group,
                 buttons: group.buttons.map((b) => ({ ...b })),
+                sourceCategoryId: ancestor.id,
                 sourceDepth,
                 sourceName: ancestor.name,
             });
@@ -690,6 +695,7 @@ export interface InventoryStats {
 }
 
 export interface InventoryListFilters {
+    site?: InventorySite;
     search?: string;
     categoryId?: string | null;
     locationId?: string | null;
@@ -697,6 +703,7 @@ export interface InventoryListFilters {
 }
 
 export interface CreateInventoryItemInput {
+    site: InventorySite;
     name: string;
     spec?: string;
     categoryId?: string | null;
@@ -1049,12 +1056,18 @@ export async function moveInventoryCategory(
     }
 }
 
-export async function fetchInventoryLocations(): Promise<InventoryLocation[]> {
-    const { data, error } = await supabase
+function normalizeInventorySite(value: unknown): InventorySite {
+    return value === "ulsan" ? "ulsan" : "factory";
+}
+
+export async function fetchInventoryLocations(site?: InventorySite): Promise<InventoryLocation[]> {
+    let query = supabase
         .from("inventory_locations")
-        .select("id, parent_id, name, kind, sort_order")
+        .select("id, parent_id, name, kind, sort_order, site")
         .order("sort_order", { ascending: true })
         .order("name", { ascending: true });
+    if (site) query = query.eq("site", site);
+    const { data, error } = await query;
     if (error) throw new Error(error.message || "보관 위치를 불러오지 못했습니다.");
     return (data ?? []).map((row) => ({
         id: row.id,
@@ -1062,25 +1075,29 @@ export async function fetchInventoryLocations(): Promise<InventoryLocation[]> {
         name: row.name,
         kind: (row.kind as InventoryLocationKind) || "zone",
         sortOrder: row.sort_order ?? 0,
+        site: normalizeInventorySite(row.site),
     }));
 }
 
 export async function createInventoryLocation(input: {
+    site: InventorySite;
     name: string;
     kind?: InventoryLocationKind;
     parentId?: string | null;
 }): Promise<InventoryLocation> {
     const trimmed = input.name.trim();
     if (!trimmed) throw new Error("위치명을 입력해 주세요.");
+    const site = normalizeInventorySite(input.site);
     const { data, error } = await supabase
         .from("inventory_locations")
         .insert({
+            site,
             name: trimmed,
             kind: input.kind || "zone",
             parent_id: input.parentId || null,
             sort_order: 999,
         })
-        .select("id, parent_id, name, kind, sort_order")
+        .select("id, parent_id, name, kind, sort_order, site")
         .single();
     if (error || !data) throw new Error(error?.message || "위치 추가에 실패했습니다.");
     return {
@@ -1089,6 +1106,7 @@ export async function createInventoryLocation(input: {
         name: data.name,
         kind: (data.kind as InventoryLocationKind) || "zone",
         sortOrder: data.sort_order ?? 0,
+        site: normalizeInventorySite(data.site),
     };
 }
 
@@ -1101,6 +1119,7 @@ type RawItem = {
     id: string;
     name: string;
     spec: string | null;
+    site?: string | null;
     category_id: string | null;
     unit: string | null;
     min_quantity: number | string | null;
@@ -1172,6 +1191,7 @@ function mapRawItem(row: RawItem, signedByPath: Map<string, string>): InventoryI
         id: row.id,
         name: row.name,
         spec: row.spec?.trim() || "",
+        site: normalizeInventorySite(row.site),
         categoryId: category?.id ?? row.category_id,
         categoryName: category?.name ?? null,
         unit: row.unit?.trim() || "EA",
@@ -1191,7 +1211,7 @@ function mapRawItem(row: RawItem, signedByPath: Map<string, string>): InventoryI
 }
 
 const ITEM_SELECT = `
-  id, name, spec, category_id, unit, min_quantity, note, created_by, updated_at,
+  id, name, spec, site, category_id, unit, min_quantity, note, created_by, updated_at,
   inventory_categories ( id, name ),
   inventory_stocks (
     id, location_id, slot_code, quantity,
@@ -1201,7 +1221,7 @@ const ITEM_SELECT = `
 `;
 
 const ITEM_DETAIL_SELECT = `
-  id, name, spec, category_id, unit, min_quantity, note, metadata, created_by, updated_at,
+  id, name, spec, site, category_id, unit, min_quantity, note, metadata, created_by, updated_at,
   inventory_categories ( id, name ),
   inventory_stocks (
     id, location_id, slot_code, quantity,
@@ -1213,10 +1233,12 @@ const ITEM_DETAIL_SELECT = `
 export async function fetchInventoryItems(
     filters: InventoryListFilters = {}
 ): Promise<InventoryItemListRow[]> {
-    const { data, error } = await supabase
+    let query = supabase
         .from("inventory_items")
         .select(ITEM_SELECT)
         .order("updated_at", { ascending: false });
+    if (filters.site) query = query.eq("site", filters.site);
+    const { data, error } = await query;
 
     if (error) throw new Error(error.message || "자재 목록을 불러오지 못했습니다.");
 
@@ -1401,9 +1423,11 @@ export async function createInventoryItem(input: CreateInventoryItemInput): Prom
     }
 
     const formData = input.formData ?? { fieldValues: {}, activeButtonIds: [] };
+    const site = normalizeInventorySite(input.site);
     const { data: item, error } = await supabase
         .from("inventory_items")
         .insert({
+            site,
             name,
             spec: input.spec?.trim() || "",
             category_id: input.categoryId || null,

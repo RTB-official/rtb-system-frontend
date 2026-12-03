@@ -183,6 +183,9 @@ export default function MaterialPurchaseDetailSidePanel({
     const [costFocused, setCostFocused] = useState(false);
     const purposeInputRef = useRef<HTMLInputElement>(null);
     const addingPersonRef = useRef(false);
+    const shownIdentityRef = useRef<string | null>(
+        detail ? `${detail.id}:${detail.lines[0]?.id ?? ""}` : null
+    );
 
     previewRef.current = preview;
     editingRef.current = editing;
@@ -190,8 +193,32 @@ export default function MaterialPurchaseDetailSidePanel({
     savingRef.current = saving;
 
     useEffect(() => {
-        if (detail) setShown(detail);
-    }, [detail]);
+        const clearTransient = () => {
+            setPreview(null);
+            setEditing(false);
+            setCurrencyOpen(false);
+            setCostFocused(false);
+            setDraft((current) => {
+                if (current) revokeNewReceipts(current.newReceipts);
+                return null;
+            });
+        };
+
+        if (detail) {
+            const nextKey = `${detail.id}:${detail.lines[0]?.id ?? ""}`;
+            if (shownIdentityRef.current != null && shownIdentityRef.current !== nextKey) {
+                clearTransient();
+            }
+            shownIdentityRef.current = nextKey;
+            setShown(detail);
+            return;
+        }
+        if (loading) {
+            shownIdentityRef.current = null;
+            setShown(null);
+            clearTransient();
+        }
+    }, [detail, loading]);
 
     useEffect(() => {
         if (isOpen) return;
@@ -796,42 +823,49 @@ export default function MaterialPurchaseDetailSidePanel({
                                             />
                                         </label>
                                         {[...keptReceipts, ...draft.newReceipts].length > 0 && (
-                                            <div className="flex flex-col gap-2">
+                                            <div className="grid grid-cols-2 gap-3">
                                                 {keptReceipts.map((receipt) => (
                                                     <div
                                                         key={receipt.id}
-                                                        className="flex items-center gap-3 rounded-xl bg-white px-3 py-2"
+                                                        className="relative flex min-w-0 flex-col gap-2 rounded-xl bg-white p-2"
                                                     >
                                                         <ReceiptThumb
                                                             name={receipt.fileName}
                                                             type={receipt.contentType}
                                                             url={receipt.url}
+                                                            size="lg"
                                                             onOpen={() => setPreview(receipt)}
                                                         />
-                                                        <span className="min-w-0 flex-1 truncate text-sm text-gray-700">
-                                                            {receipt.fileName}
-                                                        </span>
-                                                        <button
-                                                            type="button"
-                                                            aria-label="영수증 삭제"
-                                                            onClick={() =>
-                                                                setReceiptDeleteTarget({ mode: "kept", id: receipt.id })
-                                                            }
-                                                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100"
-                                                        >
-                                                            <IconClose className="h-4 w-4" />
-                                                        </button>
+                                                        <div className="flex min-w-0 items-center gap-1 px-0.5">
+                                                            <span className="min-w-0 flex-1 truncate text-sm text-gray-700">
+                                                                {receipt.fileName}
+                                                            </span>
+                                                            <button
+                                                                type="button"
+                                                                aria-label="영수증 삭제"
+                                                                onClick={() =>
+                                                                    setReceiptDeleteTarget({
+                                                                        mode: "kept",
+                                                                        id: receipt.id,
+                                                                    })
+                                                                }
+                                                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100"
+                                                            >
+                                                                <IconClose className="h-4 w-4" />
+                                                            </button>
+                                                        </div>
                                                     </div>
                                                 ))}
                                                 {draft.newReceipts.map((receipt) => (
                                                     <div
                                                         key={receipt.id}
-                                                        className="flex items-center gap-3 rounded-xl bg-white px-3 py-2"
+                                                        className="relative flex min-w-0 flex-col gap-2 rounded-xl bg-white p-2"
                                                     >
                                                         <ReceiptThumb
                                                             name={receipt.name}
                                                             type={receipt.type}
                                                             url={receipt.previewUrl}
+                                                            size="lg"
                                                             onOpen={() =>
                                                                 setPreview({
                                                                     id: receipt.id,
@@ -842,23 +876,25 @@ export default function MaterialPurchaseDetailSidePanel({
                                                                 })
                                                             }
                                                         />
-                                                        <span className="min-w-0 flex-1 truncate text-sm text-gray-700">
-                                                            {receipt.name}
-                                                        </span>
-                                                        <button
-                                                            type="button"
-                                                            aria-label="영수증 삭제"
-                                                            onClick={() =>
-                                                                setReceiptDeleteTarget({
-                                                                    mode: "new",
-                                                                    id: receipt.id,
-                                                                    previewUrl: receipt.previewUrl,
-                                                                })
-                                                            }
-                                                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100"
-                                                        >
-                                                            <IconClose className="h-4 w-4" />
-                                                        </button>
+                                                        <div className="flex min-w-0 items-center gap-1 px-0.5">
+                                                            <span className="min-w-0 flex-1 truncate text-sm text-gray-700">
+                                                                {receipt.name}
+                                                            </span>
+                                                            <button
+                                                                type="button"
+                                                                aria-label="영수증 삭제"
+                                                                onClick={() =>
+                                                                    setReceiptDeleteTarget({
+                                                                        mode: "new",
+                                                                        id: receipt.id,
+                                                                        previewUrl: receipt.previewUrl,
+                                                                    })
+                                                                }
+                                                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100"
+                                                            >
+                                                                <IconClose className="h-4 w-4" />
+                                                            </button>
+                                                        </div>
                                                     </div>
                                                 ))}
                                             </div>
@@ -947,39 +983,45 @@ export default function MaterialPurchaseDetailSidePanel({
                                     <div className="flex flex-col gap-2 border-t border-gray-200/80 pt-4">
                                         <p className="text-xs text-gray-500">영수증</p>
                                         {line.receipts.length > 0 && (
-                                            <p className="text-sm text-gray-500">등록된 영수증</p>
-                                        )}
-                                        {line.receipts.map((receipt) => (
-                                            <div
-                                                key={receipt.id}
-                                                className="flex items-center gap-3 rounded-xl bg-white px-3 py-2"
-                                            >
-                                                <ReceiptThumb
-                                                    name={receipt.fileName}
-                                                    type={receipt.contentType}
-                                                    url={receipt.url}
-                                                    onOpen={() => setPreview(receipt)}
-                                                />
-                                                <span className="min-w-0 flex-1 truncate text-sm text-gray-700">
-                                                    {receipt.fileName}
-                                                </span>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setPreview(receipt)}
-                                                    className="shrink-0 text-sm font-medium text-gray-700"
-                                                >
-                                                    보기
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    disabled={uploadingReceipts}
-                                                    onClick={() => setReceiptDeleteTarget({ mode: "view", receipt })}
-                                                    className="shrink-0 text-sm font-medium text-red-500 disabled:opacity-50"
-                                                >
-                                                    삭제
-                                                </button>
+                                            <div className="grid grid-cols-2 gap-3">
+                                                {line.receipts.map((receipt) => (
+                                                    <div
+                                                        key={receipt.id}
+                                                        className="flex min-w-0 flex-col gap-2 rounded-xl bg-white p-2"
+                                                    >
+                                                        <ReceiptThumb
+                                                            name={receipt.fileName}
+                                                            type={receipt.contentType}
+                                                            url={receipt.url}
+                                                            size="lg"
+                                                            onOpen={() => setPreview(receipt)}
+                                                        />
+                                                        <div className="flex min-w-0 items-center gap-2 px-0.5">
+                                                            <span className="min-w-0 flex-1 truncate text-sm text-gray-700">
+                                                                {receipt.fileName}
+                                                            </span>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setPreview(receipt)}
+                                                                className="shrink-0 text-sm font-medium text-gray-700"
+                                                            >
+                                                                보기
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                disabled={uploadingReceipts}
+                                                                onClick={() =>
+                                                                    setReceiptDeleteTarget({ mode: "view", receipt })
+                                                                }
+                                                                className="shrink-0 text-sm font-medium text-red-500 disabled:opacity-50"
+                                                            >
+                                                                삭제
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                ))}
                                             </div>
-                                        ))}
+                                        )}
                                         <label
                                                 className={`flex h-14 items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white px-4 text-sm text-gray-600 ${
                                                     uploadingReceipts ? "pointer-events-none opacity-60" : "cursor-pointer"
@@ -1095,18 +1137,25 @@ function ReceiptThumb({
     type,
     url,
     onOpen,
+    size = "sm",
 }: {
     name: string;
     type: string;
     url: string;
     onOpen: () => void;
+    size?: "sm" | "lg";
 }) {
+    const isLarge = size === "lg";
+    const boxClass = isLarge
+        ? "aspect-square w-full overflow-hidden rounded-xl"
+        : "h-10 w-10 shrink-0 overflow-hidden rounded-lg";
+
     if (receiptIsImage({ contentType: type })) {
         return (
             <button
                 type="button"
                 onClick={onOpen}
-                className="h-10 w-10 shrink-0 overflow-hidden rounded-lg"
+                className={boxClass}
                 title="클릭하여 크게 보기"
             >
                 <img src={url} alt={name} className="h-full w-full object-cover" />
@@ -1117,7 +1166,9 @@ function ReceiptThumb({
         <button
             type="button"
             onClick={onOpen}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-gray-800 text-[10px] font-bold text-white"
+            className={`flex items-center justify-center bg-gray-800 font-bold text-white ${boxClass} ${
+                isLarge ? "text-base" : "text-[10px]"
+            }`}
             title="클릭하여 크게 보기"
         >
             PDF

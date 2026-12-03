@@ -22,6 +22,7 @@ import {
     type InventoryItemListRow,
     type InventoryItemStatus,
     type InventoryLocation,
+    type InventorySite,
     type InventoryStats,
 } from "../../lib/inventoryApi";
 import InventoryStatsCards from "./inventory/InventoryStatsCards";
@@ -36,9 +37,7 @@ const SEARCH_DEBOUNCE_MS = 300;
 
 type MainTab = "list" | "category" | "location";
 type ViewMode = "list" | "card";
-type StatusSite = "factory" | "ulsan";
-
-const SITE_META: Record<StatusSite, { title: string; description: string }> = {
+const SITE_META: Record<InventorySite, { title: string; description: string }> = {
     factory: {
         title: "공구·자재현황 · 공장",
         description: "공장 내 자재·공구 재고를 관리합니다.",
@@ -60,7 +59,7 @@ const MATERIALS_STATUS_ALLOWED_IDS = ["mw.park", "brian.ko"] as const;
 
 export default function MaterialStatusPage() {
     const { site } = useParams<{ site: string }>();
-    const statusSite: StatusSite | null =
+    const statusSite: InventorySite | null =
         site === "factory" || site === "ulsan" ? site : null;
     const siteMeta = statusSite ? SITE_META[statusSite] : SITE_META.factory;
     const { profile } = useAuth();
@@ -134,25 +133,28 @@ export default function MaterialStatusPage() {
     }, [search]);
 
     const loadMasters = useCallback(async () => {
+        if (!statusSite) return;
         const [nextCategories, nextLocations] = await Promise.all([
             fetchInventoryCategories(),
-            fetchInventoryLocations(),
+            fetchInventoryLocations(statusSite),
         ]);
         setCategories(nextCategories);
         setLocations(nextLocations);
-    }, []);
+    }, [statusSite]);
 
     const loadItems = useCallback(async () => {
+        if (!statusSite) return;
         setLoading(true);
         try {
             const [nextItems, allItems] = await Promise.all([
                 fetchInventoryItems({
+                    site: statusSite,
                     search: debouncedSearch,
                     categoryId: categoryFilter || null,
                     locationId: locationFilter || null,
                     status: (statusFilter || "all") as InventoryItemStatus | "all",
                 }),
-                fetchInventoryItems(),
+                fetchInventoryItems({ site: statusSite }),
             ]);
             setItems(nextItems);
             setStats(await fetchInventoryStats(allItems));
@@ -163,7 +165,23 @@ export default function MaterialStatusPage() {
         } finally {
             setLoading(false);
         }
-    }, [debouncedSearch, categoryFilter, locationFilter, statusFilter, showError]);
+    }, [statusSite, debouncedSearch, categoryFilter, locationFilter, statusFilter, showError]);
+
+    useEffect(() => {
+        setSearch("");
+        setDebouncedSearch("");
+        setCategoryFilter("");
+        setStatusFilter("");
+        setLocationFilter("");
+        setSelectedCategoryId(null);
+        setSelectedLocationId(null);
+        setSelectedItemId(null);
+        setCreateMode(false);
+        setMasterManageKind(null);
+        setPage(1);
+        setItems([]);
+        setLocations([]);
+    }, [statusSite]);
 
     useEffect(() => {
         loadMasters().catch((error) => {
@@ -199,6 +217,11 @@ export default function MaterialStatusPage() {
     }, [locations, selectedLocationId]);
 
     const refresh = () => setListVersion((v) => v + 1);
+
+    const handleItemPanelClose = useCallback(() => {
+        setCreateMode(false);
+        setSelectedItemId(null);
+    }, []);
 
     if (!canAccessMaterialsStatus) {
         return <Navigate to={PATHS.materialsList} replace />;
@@ -443,19 +466,18 @@ export default function MaterialStatusPage() {
             </div>
 
             <InventoryItemSidePanel
+                site={statusSite}
                 itemId={selectedItemId}
                 createMode={createMode}
                 categories={categories}
                 locations={locations}
                 isAdmin={!!isAdmin}
-                onClose={() => {
-                    setCreateMode(false);
-                    setSelectedItemId(null);
-                }}
+                onClose={handleItemPanelClose}
                 onChanged={refresh}
             />
 
             <InventoryMasterManageSidePanel
+                site={statusSite}
                 kind={masterManageKind}
                 categories={categories}
                 locations={locations}
