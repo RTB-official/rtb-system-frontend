@@ -476,10 +476,255 @@ function splitEntryByDate(entry: {
 
 // ==================== CRUD 함수 ====================
 
+// ==================== 한 번에 저장 (save_work_log RPC) ====================
+
+/**
+ * 원격 DB에 `save_work_log` 함수가 없음을 확인했는지.
+ * 없으면 아래 legacy* (표·줄마다 요청) 방식으로 저장한다.
+ */
+let saveWorkLogRpcMissing = false;
+
+function isMissingSaveWorkLogRpc(error: { code?: string; message?: string } | null): boolean {
+    if (!error) return false;
+    if (error.code === "PGRST202") return true;
+    const message = error.message ?? "";
+    return /save_work_log/i.test(message) && /could not find|does not exist/i.test(message);
+}
+
+/** 양의 정수 id 만 DB id 로 본다 (화면의 새 줄은 Date.now() 등 임시 번호) */
+function dbIdOrNull(id: unknown): number | null {
+    const n = Number(id);
+    return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+type WorkLogEntryInput = NonNullable<CreateWorkLogInput["entries"]>[number];
+
+/**
+ * 저장할 업무 일지 계획: 자정 분할·0시간 제외를 적용한 최종 조각과, 지울 원본 id.
+ * legacyUpdateWorkLog 의 syncEntries 와 같은 규칙이다.
+ */
+function planWorkLogEntries(entries: WorkLogEntryInput[]) {
+    const segments: Array<ReturnType<typeof splitEntryByDate>["segments"][number]> = [];
+    const deleteIds = new Set<number>();
+
+    for (const e of entries) {
+        // 이미 저장된 24:00~24:00 등 0시간 엔트리는 지우고 저장하지 않음
+        if (e.dateFrom === e.dateTo && isZeroDurationSameDaySegment(e.timeFrom, e.timeTo)) {
+            const id = dbIdOrNull(e.id);
+            if (id) deleteIds.add(id);
+            continue;
+        }
+
+        const { segments: parts, originalId } = splitEntryByDate(e);
+        const original = dbIdOrNull(originalId);
+        if (original) deleteIds.add(original);
+
+        for (const part of parts) {
+            if (
+                part.dateFrom === part.dateTo &&
+                isZeroDurationSameDaySegment(part.timeFrom, part.timeTo)
+            ) {
+                continue;
+            }
+            segments.push(part);
+        }
+    }
+
+    return { segments, deleteIds: [...deleteIds] };
+}
+
+function buildSaveWorkLogPayload(data: CreateWorkLogInput, isCreate: boolean) {
+    const entries = data.entries ?? [];
+    const { segments, deleteIds } = planWorkLogEntries(entries);
+
+    return {
+        work_log: {
+            author: data.author || null,
+            vessel: data.vessel || null,
+            engine: data.engine || null,
+            order_group: data.order_group || null,
+            order_person: data.order_person || null,
+            location: data.location || null,
+            vehicle: data.vehicle || null,
+            subject: data.subject || null,
+            is_draft: data.is_draft ?? false,
+            ...(isCreate
+                ? {
+                      created_by: data.created_by || null,
+                      report_type: data.report_type ?? null,
+                  }
+                : {}),
+        },
+        workers: data.workers ?? [],
+        incoming_entry_ids: entries
+            .map((e) => dbIdOrNull(e.id))
+            .filter((id): id is number => id !== null),
+        delete_entry_ids: deleteIds,
+        entries: segments.map((s) => ({
+            id: dbIdOrNull(s.id),
+            date_from: s.dateFrom || null,
+            time_from: s.timeFrom || null,
+            date_to: s.dateTo || null,
+            time_to: s.timeTo || null,
+            desc_type: s.descType,
+            details: s.details || null,
+            note: s.note || null,
+            move_from: s.moveFrom || null,
+            move_to: s.moveTo || null,
+            move_via: moveViaColumnValue(s.descType, s.moveVia),
+            lunch_worked: s.lunch_worked ?? false,
+            split_group_id:
+                typeof s.splitGroupId === "string" && s.splitGroupId.length > 0
+                    ? s.splitGroupId
+                    : null,
+            persons: s.persons ?? [],
+        })),
+        expenses: (data.expenses ?? []).map((x) => ({
+            id: dbIdOrNull(x.id),
+            expense_date: x.date,
+            expense_type: x.type,
+            detail: x.detail,
+            amount: x.amount,
+            currency: x.currency || "원",
+        })),
+        materials: (data.materials ?? []).map((m) => ({
+            id: dbIdOrNull(m.id),
+            material_name: m.name,
+            qty: Number(m.qty) || 0,
+            unit: m.unit || null,
+        })),
+    };
+}
+
+/**
+ * save_work_log 로 한 번에 저장 (한 트랜잭션: 실패하면 전부 취소).
+ * 함수가 없는 DB면 null 을 돌려주고, 호출한 쪽이 legacy 방식으로 저장한다.
+ */
+async function saveWorkLogViaRpc(
+    workLogId: number | null,
+    data: CreateWorkLogInput
+): Promise<{ workLog: WorkLog; wasDraft: boolean } | null> {
+    if (saveWorkLogRpcMissing) return null;
+
+    const { data: result, error } = await supabase.rpc("save_work_log", {
+        p_work_log_id: workLogId,
+        p_payload: buildSaveWorkLogPayload(data, workLogId === null),
+    });
+
+    if (error) {
+        if (isMissingSaveWorkLogRpc(error)) {
+            saveWorkLogRpcMissing = true;
+            return null;
+        }
+        console.error("Error saving work log:", error);
+        throw new Error(`보고서 저장 실패: ${formatUnknownError(error)}`);
+    }
+
+    const saved = result as { work_log?: WorkLog; was_draft?: boolean | null } | null;
+    if (!saved?.work_log?.id) {
+        throw new Error("보고서 저장 실패: 저장된 보고서를 돌려받지 못했습니다.");
+    }
+    return { workLog: saved.work_log, wasDraft: saved.was_draft === true };
+}
+
+/** 공무팀에 새 보고서 알림 (본인 제외). 저장을 기다리게 하지 않도록 호출 쪽에서 await 하지 않는다 */
+async function notifyGongmuNewReport(
+    workLog: WorkLog,
+    creatorId: string | null,
+    payload?: string
+): Promise<void> {
+    try {
+        const gongmuUserIds = await getGongmuTeamUserIds();
+        const targetUserIds = creatorId
+            ? gongmuUserIds.filter((id) => id !== creatorId)
+            : gongmuUserIds;
+
+        if (targetUserIds.length > 0) {
+            await createNotificationsForUsers(
+                targetUserIds,
+                "새 보고서",
+                `${workLog.author || "작성자"}님이 새 보고서를 제출했습니다.`,
+                "report",
+                payload
+            );
+        }
+    } catch (notificationError: any) {
+        // 알림 생성 실패는 보고서 저장을 막지 않음
+        console.error("알림 생성 실패:", notificationError?.message || notificationError);
+    }
+}
+
 /**
  * 출장 보고서 생성 (제출 또는 임시저장)
+ * save_work_log 로 한 번에 저장하고, 함수가 없는 DB에서는 legacy 방식으로 저장한다.
  */
-export async function createWorkLog(
+export async function createWorkLog(data: CreateWorkLogInput): Promise<WorkLog> {
+    const saved = await saveWorkLogViaRpc(null, data);
+    if (!saved) return legacyCreateWorkLog(data);
+
+    if (data.receipts && data.receipts.length > 0) {
+        await insertLegacyReceiptRows(saved.workLog.id, data.receipts);
+    }
+
+    // 제출 시 공무팀 알림 (임시저장·공무팀 서포트 보고서는 보내지 않음)
+    if (!data.is_draft && !isSupportReport(data)) {
+        void notifyGongmuNewReport(saved.workLog, data.created_by || null);
+    }
+
+    return saved.workLog;
+}
+
+/**
+ * 출장 보고서 수정 (임시저장·제출)
+ * save_work_log 로 한 번에 저장하고, 함수가 없는 DB에서는 legacy 방식으로 저장한다.
+ */
+export async function updateWorkLog(
+    workLogId: number,
+    data: CreateWorkLogInput
+): Promise<WorkLog> {
+    const saved = await saveWorkLogViaRpc(workLogId, data);
+    if (!saved) return legacyUpdateWorkLog(workLogId, data);
+
+    // 제출 순간 알림 (임시저장 → 제출일 때만). 공무팀 서포트 보고서는 보내지 않는다
+    if (!data.is_draft && saved.wasDraft && !isSupportReport(saved.workLog)) {
+        void notifyGongmuNewReport(
+            saved.workLog,
+            saved.workLog.created_by || data.created_by || null,
+            JSON.stringify({ work_log_id: workLogId, route: `/worklog/${workLogId}` })
+        );
+    }
+
+    // 수정 후 조회 시 투입 인원 등이 최신으로 보이도록 캐시 무효화
+    workLogCache.delete(workLogId);
+
+    return saved.workLog;
+}
+
+/** legacy 첨부파일 행 (work_log_receipt: file_path/orig_name). 현재 화면은 receipts: [] 로 부른다 */
+async function insertLegacyReceiptRows(
+    workLogId: number,
+    receipts: NonNullable<CreateWorkLogInput["receipts"]>
+): Promise<void> {
+    const receiptsData = receipts.map((receipt) => ({
+        work_log_id: workLogId,
+        file_path: receipt.file_path,
+        orig_name: receipt.orig_name,
+        mime_type: receipt.mime_type || null,
+        file_size: receipt.file_size || null,
+        ext: receipt.ext || null,
+    }));
+
+    const { error } = await supabase.from("work_log_receipt").insert(receiptsData);
+    if (error) {
+        console.error("Error creating work log receipts:", error);
+        throw new Error(`첨부파일 저장 실패: ${error.message}`);
+    }
+}
+
+/**
+ * [legacy] 출장 보고서 생성 — save_work_log 가 없는 DB용. 표·줄마다 따로 요청한다.
+ */
+async function legacyCreateWorkLog(
     data: CreateWorkLogInput
 ): Promise<WorkLog> {
     // 1. work_logs 테이블에 기본 정보 저장
@@ -1066,9 +1311,9 @@ export async function getWorkLogByIdCached(
 }
 
 /**
- * 출장 보고서 업데이트 (임시저장용)
+ * [legacy] 출장 보고서 업데이트 — save_work_log 가 없는 DB용. 표·줄마다 따로 요청한다.
  */
-export async function updateWorkLog(
+async function legacyUpdateWorkLog(
     workLogId: number,
     data: CreateWorkLogInput
   ): Promise<WorkLog> {
@@ -1319,7 +1564,8 @@ for (const r of curRows ?? []) {
     // UPDATE 시도 → 반드시 업데이트된 row를 select로 회수
     let rowKey: { id: number } | null = null;
     
-    if (Number.isFinite(incomingId) && incomingId > 0) {
+    // DB에 실제로 있는 id 일 때만 수정 시도 (화면의 새 줄은 임시 번호라 바로 추가)
+    if (Number.isFinite(incomingId) && incomingId > 0 && currentIdSet.has(incomingId)) {
         try {
             const updRow = await updateWorkLogEntryRow(payload, workLogId, incomingId);
             if (updRow) rowKey = updRow;
@@ -1357,10 +1603,13 @@ for (const r of curRows ?? []) {
   
       if (error) throw new Error(`경비 내역 조회 실패: ${error.message}`);
   
+      // 이 보고서에 실제로 있는 id 만 기존 줄로 본다 (화면의 새 줄은 Date.now() 등 임시 번호)
       const currentIds = new Set((curRows ?? []).map((r: any) => Number(r.id)).filter((x) => Number.isFinite(x)));
-      const incomingIds = new Set(incoming.map((x: any) => Number(x.id)).filter((x) => Number.isFinite(x)));
-  
-      const toDelete = [...currentIds].filter((id) => !incomingIds.has(id));
+      const keepIds = new Set(
+        incoming.map((x: any) => Number(x.id)).filter((id) => currentIds.has(id))
+      );
+
+      const toDelete = [...currentIds].filter((id) => !keepIds.has(id));
       if (toDelete.length > 0) {
         const { error: delErr } = await supabase
           .from("work_log_expenses")
@@ -1369,7 +1618,8 @@ for (const r of curRows ?? []) {
           .in("id", toDelete);
         if (delErr) throw new Error(`경비 내역 삭제 실패: ${delErr.message}`);
       }
-  
+
+      const toInsert: Array<Record<string, unknown>> = [];
       for (const exp of incoming) {
         const payload = {
           work_log_id: workLogId,
@@ -1380,8 +1630,8 @@ for (const r of curRows ?? []) {
           currency: exp.currency || "원",
         };
         const id = Number(exp.id);
-  
-        if (Number.isFinite(id) && id > 0) {
+
+        if (keepIds.has(id)) {
           const { error: updErr } = await supabase
             .from("work_log_expenses")
             .update(payload)
@@ -1389,9 +1639,12 @@ for (const r of curRows ?? []) {
             .eq("work_log_id", workLogId);
           if (updErr) throw new Error(`경비 내역 업데이트 실패: ${updErr.message}`);
         } else {
-          const { error: insErr } = await supabase.from("work_log_expenses").insert([payload]);
-          if (insErr) throw new Error(`경비 내역 생성 실패: ${insErr.message}`);
+          toInsert.push(payload);
         }
+      }
+      if (toInsert.length > 0) {
+        const { error: insErr } = await supabase.from("work_log_expenses").insert(toInsert);
+        if (insErr) throw new Error(`경비 내역 생성 실패: ${insErr.message}`);
       }
     };
   
@@ -1406,10 +1659,13 @@ for (const r of curRows ?? []) {
   
       if (error) throw new Error(`소모품 조회 실패: ${error.message}`);
   
+      // 이 보고서에 실제로 있는 id 만 기존 줄로 본다 (화면의 새 줄은 Date.now() 등 임시 번호)
       const currentIds = new Set((curRows ?? []).map((r: any) => Number(r.id)).filter((x) => Number.isFinite(x)));
-      const incomingIds = new Set(incoming.map((x: any) => Number(x.id)).filter((x) => Number.isFinite(x)));
-  
-      const toDelete = [...currentIds].filter((id) => !incomingIds.has(id));
+      const keepIds = new Set(
+        incoming.map((x: any) => Number(x.id)).filter((id) => currentIds.has(id))
+      );
+
+      const toDelete = [...currentIds].filter((id) => !keepIds.has(id));
       if (toDelete.length > 0) {
         const { error: delErr } = await supabase
           .from("work_log_materials")
@@ -1418,7 +1674,8 @@ for (const r of curRows ?? []) {
           .in("id", toDelete);
         if (delErr) throw new Error(`소모품 삭제 실패: ${delErr.message}`);
       }
-  
+
+      const toInsert: Array<Record<string, unknown>> = [];
       for (const mat of incoming) {
         const payload = {
           work_log_id: workLogId,
@@ -1427,8 +1684,8 @@ for (const r of curRows ?? []) {
           unit: mat.unit || null,
         };
         const id = Number(mat.id);
-  
-        if (Number.isFinite(id) && id > 0) {
+
+        if (keepIds.has(id)) {
           const { error: updErr } = await supabase
             .from("work_log_materials")
             .update(payload)
@@ -1436,9 +1693,12 @@ for (const r of curRows ?? []) {
             .eq("work_log_id", workLogId);
           if (updErr) throw new Error(`소모품 업데이트 실패: ${updErr.message}`);
         } else {
-          const { error: insErr } = await supabase.from("work_log_materials").insert([payload]);
-          if (insErr) throw new Error(`소모품 생성 실패: ${insErr.message}`);
+          toInsert.push(payload);
         }
+      }
+      if (toInsert.length > 0) {
+        const { error: insErr } = await supabase.from("work_log_materials").insert(toInsert);
+        if (insErr) throw new Error(`소모품 생성 실패: ${insErr.message}`);
       }
     };
   
