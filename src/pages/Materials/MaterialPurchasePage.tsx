@@ -250,6 +250,33 @@ function revokeReceipts(receipts: LineReceipt[]) {
     });
 }
 
+/** 영수증으로 받는 파일: 이미지·PDF (첨부 버튼의 accept 와 같음). 끌어놓기·붙여넣기는 accept 가 걸러 주지 않는다 */
+function isReceiptFile(file: File) {
+    return (
+        file.type.startsWith("image/") ||
+        file.type === "application/pdf" ||
+        /\.pdf$/i.test(file.name)
+    );
+}
+
+/** 파일을 끌고 있는지 (글자·링크를 끄는 것과 구분) */
+function isFileDrag(event: { dataTransfer: DataTransfer | null }) {
+    return !!event.dataTransfer && Array.from(event.dataTransfer.types).includes("Files");
+}
+
+/** 캡처를 붙여넣으면 이름이 image.png 로 들어와 구분이 안 되므로 캡처_날짜_시각 으로 바꾼다 */
+function nameCapturedImage(file: File, index: number): File {
+    if (!/^image\.\w+$/i.test(file.name)) return file;
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(
+        d.getMinutes()
+    )}${pad(d.getSeconds())}`;
+    const ext = (file.type.split("/")[1] || "png").replace("jpeg", "jpg");
+    const suffix = index > 0 ? `_${index + 1}` : "";
+    return new File([file], `캡처_${stamp}${suffix}.${ext}`, { type: file.type, lastModified: Date.now() });
+}
+
 const CURRENCY_MARK: Record<string, string> = {
     원: "₩",
     엔: "¥",
@@ -276,6 +303,10 @@ export default function MaterialPurchasePage() {
     const [tripPurpose, setTripPurpose] = useState("");
     const purposeInputRef = useRef<HTMLInputElement>(null);
     const [lines, setLines] = useState<PurchaseLine[]>(() => [createLine()]);
+    /** 파일을 끌어 올려 둔 품목 (영수증 칸 강조) */
+    const [dragOverLineId, setDragOverLineId] = useState<string | null>(null);
+    /** 마지막으로 누르거나 입력한 품목: 캡처 붙여넣기(Ctrl+V)를 이 품목에 붙인다 */
+    const activeLineIdRef = useRef<string | null>(null);
     const [focusedCostId, setFocusedCostId] = useState<string | null>(null);
     const [currencyMenuLineId, setCurrencyMenuLineId] = useState<string | null>(null);
     const [errors, setErrors] = useState<{ orderPersons?: string; lines?: string }>({});
@@ -530,9 +561,16 @@ export default function MaterialPurchasePage() {
         });
     };
 
-    const addReceipts = (lineId: string, files: FileList | null) => {
-        if (!files || files.length === 0) return;
-        const next = Array.from(files).map((file) => ({
+    /** 영수증 추가. 이미지·PDF 가 아닌 파일은 빼고 알린다. 실제로 붙인 개수를 돌려준다 */
+    const addReceipts = (lineId: string, files: FileList | File[] | null): number => {
+        if (!files || files.length === 0) return 0;
+        const all = Array.from(files);
+        const accepted = all.filter(isReceiptFile);
+        if (accepted.length < all.length) {
+            showError("영수증은 이미지나 PDF만 첨부할 수 있습니다.");
+        }
+        if (accepted.length === 0) return 0;
+        const next = accepted.map((file) => ({
             id: `receipt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
             name: file.name,
             previewUrl: URL.createObjectURL(file),
@@ -542,6 +580,7 @@ export default function MaterialPurchasePage() {
         setLines((prev) =>
             prev.map((line) => (line.id === lineId ? { ...line, receipts: [...line.receipts, ...next] } : line))
         );
+        return next.length;
     };
 
     const removeReceipt = (lineId: string, receiptId: string) => {
@@ -557,6 +596,59 @@ export default function MaterialPurchasePage() {
             })
         );
     };
+
+    // 캡처 붙여넣기(Ctrl+V): 클립보드에 이미지·PDF 파일이 있으면 마지막으로 누른 품목(품목이 하나면 그 품목)에 붙인다.
+    // 글자 입력칸에서 글자를 붙여넣는 경우는 건드리지 않는다.
+    const handleReceiptPasteRef = useRef<(event: ClipboardEvent) => void>(() => {});
+    handleReceiptPasteRef.current = (event: ClipboardEvent) => {
+        const clipboard = event.clipboardData;
+        const files = Array.from(clipboard?.files ?? []).filter(isReceiptFile);
+        if (files.length === 0) return;
+
+        const target = event.target as HTMLElement | null;
+        const inTextField =
+            !!target &&
+            (target.isContentEditable ||
+                (target instanceof HTMLInputElement && target.type !== "file") ||
+                target instanceof HTMLTextAreaElement);
+        if (inTextField && Array.from(clipboard?.types ?? []).includes("text/plain")) return;
+
+        const activeId = activeLineIdRef.current;
+        const line =
+            lines.find((item) => item.id === activeId) ?? (lines.length === 1 ? lines[0] : undefined);
+        if (!line) {
+            showInfo("영수증을 붙일 품목을 먼저 눌러 주세요.");
+            return;
+        }
+
+        event.preventDefault();
+        const added = addReceipts(line.id, files.map(nameCapturedImage));
+        if (added === 0) return;
+        const index = lines.findIndex((item) => item.id === line.id) + 1;
+        const where = lines.length > 1 ? `'${lineName(line) || `${index}번째 품목`}'에 ` : "";
+        showSuccess(`${where}영수증 ${added}장을 붙였습니다.`);
+    };
+
+    useEffect(() => {
+        const onPaste = (event: ClipboardEvent) => handleReceiptPasteRef.current(event);
+        // 영수증 칸 밖에 파일을 떨어뜨리면 브라우저가 파일을 열어 작성 중인 내용이 날아가므로 막는다
+        const blockFileDrop = (event: DragEvent) => {
+            if (isFileDrag(event)) event.preventDefault();
+        };
+        const clearDragOver = () => setDragOverLineId(null);
+        document.addEventListener("paste", onPaste);
+        window.addEventListener("dragover", blockFileDrop);
+        window.addEventListener("drop", blockFileDrop);
+        window.addEventListener("drop", clearDragOver);
+        window.addEventListener("dragend", clearDragOver);
+        return () => {
+            document.removeEventListener("paste", onPaste);
+            window.removeEventListener("dragover", blockFileDrop);
+            window.removeEventListener("drop", blockFileDrop);
+            window.removeEventListener("drop", clearDragOver);
+            window.removeEventListener("dragend", clearDragOver);
+        };
+    }, []);
 
     const applySchedule = (item: SchedulePickItem) => {
         const supervisors = supervisorsFromCustomer(item.customerCompany, item.customerContact);
@@ -1003,6 +1095,12 @@ export default function MaterialPurchasePage() {
                                 {lines.map((row) => (
                                     <div
                                         key={row.id}
+                                        onPointerDownCapture={() => {
+                                            activeLineIdRef.current = row.id;
+                                        }}
+                                        onFocusCapture={() => {
+                                            activeLineIdRef.current = row.id;
+                                        }}
                                         className={`rounded-2xl p-3 md:p-4 flex flex-col gap-3 ${
                                             row.urgent ? "bg-red-50" : "bg-gray-100"
                                         }`}
@@ -1167,7 +1265,36 @@ export default function MaterialPurchasePage() {
                                         <div className="flex flex-col gap-2">
                                                 <span className="block text-sm font-medium text-gray-700">영수증</span>
                                                 <label
-                                                    className="relative flex h-12 cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-xl bg-white px-4 text-sm text-gray-500"
+                                                    className={`relative flex min-h-12 cursor-pointer flex-col items-center justify-center overflow-hidden rounded-xl px-4 py-2 text-sm transition-colors ${
+                                                        dragOverLineId === row.id
+                                                            ? "bg-blue-50 text-blue-600 outline-2 outline-dashed outline-blue-400"
+                                                            : "bg-white text-gray-500"
+                                                    }`}
+                                                    // 끌어놓기: 브라우저 기본(파일 칸에 직접 넣기) 대신 여기서 받아 이미지·PDF만 붙인다
+                                                    onDragEnter={(event) => {
+                                                        if (!isFileDrag(event)) return;
+                                                        event.preventDefault();
+                                                        setDragOverLineId(row.id);
+                                                    }}
+                                                    onDragOver={(event) => {
+                                                        if (!isFileDrag(event)) return;
+                                                        event.preventDefault();
+                                                        event.dataTransfer.dropEffect = "copy";
+                                                        if (dragOverLineId !== row.id) setDragOverLineId(row.id);
+                                                    }}
+                                                    onDragLeave={(event) => {
+                                                        const next = event.relatedTarget as Node | null;
+                                                        if (next && event.currentTarget.contains(next)) return;
+                                                        setDragOverLineId((current) => (current === row.id ? null : current));
+                                                    }}
+                                                    onDrop={(event) => {
+                                                        if (!isFileDrag(event)) return;
+                                                        event.preventDefault();
+                                                        event.stopPropagation();
+                                                        setDragOverLineId(null);
+                                                        activeLineIdRef.current = row.id;
+                                                        addReceipts(row.id, event.dataTransfer.files);
+                                                    }}
                                                     onMouseDown={(event) => {
                                                         const scroller = event.currentTarget.closest(
                                                             "[data-purchase-form-scroll='true']"
@@ -1182,8 +1309,15 @@ export default function MaterialPurchasePage() {
                                                         window.addEventListener("focus", restore, { once: true });
                                                     }}
                                                 >
-                                                    <IconUpload />
-                                                    영수증 첨부
+                                                    <span className="flex items-center gap-2">
+                                                        <IconUpload />
+                                                        {dragOverLineId === row.id ? "여기에 놓으면 첨부됩니다" : "영수증 첨부"}
+                                                    </span>
+                                                    {dragOverLineId !== row.id && (
+                                                        <span className="hidden text-xs text-gray-400 md:block">
+                                                            끌어다 놓거나 캡처를 붙여넣기(Ctrl+V)
+                                                        </span>
+                                                    )}
                                                     <input
                                                         type="file"
                                                         accept="image/*,.pdf"
