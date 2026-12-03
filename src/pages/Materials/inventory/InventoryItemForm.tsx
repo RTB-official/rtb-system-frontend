@@ -1,4 +1,4 @@
-import { useMemo, useRef, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import Button from "../../../components/common/Button";
 import Input from "../../../components/common/Input";
 import Select from "../../../components/common/Select";
@@ -9,6 +9,7 @@ import {
     isInventoryQuantityFormField,
     resolveInventoryCategoryFormButtonGroups,
     resolveInventoryCategoryFormFields,
+    resolveInventoryCategoryFormHashtags,
     type InventoryCategory,
     type InventoryCategoryFormButtonGroup,
     type InventoryCategoryFormField,
@@ -16,26 +17,96 @@ import {
 } from "../../../lib/inventoryApi";
 
 function normalizeCategoryText(value: string) {
-    return value.trim().toLowerCase().replace(/\s+/g, "");
+    return value
+        .trim()
+        .toLowerCase()
+        .replace(/^#+/, "")
+        .replace(/\s+/g, "");
+}
+
+function parseInventoryQuantity(value: string) {
+    const raw = value.trim().replace(/,/g, "");
+    if (!raw) return null;
+    if (/^\d+(\.\d+)?$/.test(raw)) return Number(raw);
+    return null;
+}
+
+function QuantityStepperButtons({
+    disabled,
+    onIncrement,
+    onDecrement,
+}: {
+    disabled?: boolean;
+    onIncrement: () => void;
+    onDecrement: () => void;
+}) {
+    return (
+        <div className="absolute right-2 top-1/2 -translate-y-1/2 flex flex-col gap-0.5">
+            <button
+                type="button"
+                disabled={disabled}
+                onClick={onIncrement}
+                className="w-6 h-5 flex items-center justify-center text-gray-500 hover:text-gray-700 hover:bg-gray-100 rounded-t transition-colors disabled:opacity-40"
+                aria-label="수량 증가"
+            >
+                <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none">
+                    <path
+                        d="M18 15L12 9L6 15"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                    />
+                </svg>
+            </button>
+            <button
+                type="button"
+                disabled={disabled}
+                onClick={onDecrement}
+                className="w-6 h-5 flex items-center justify-center text-gray-500 hover:text-gray-700 hover:bg-gray-100 rounded-b transition-colors disabled:opacity-40"
+                aria-label="수량 감소"
+            >
+                <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none">
+                    <path
+                        d="M6 9L12 15L18 9"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                    />
+                </svg>
+            </button>
+        </div>
+    );
 }
 
 function scoreCategoryMatch(
     query: string,
-    cat: { name: string; pathLabel: string; depth: number }
+    cat: { name: string; pathLabel: string; depth: number },
+    hashtagLabels: string[]
 ) {
     const q = normalizeCategoryText(query);
     if (!q) return 0;
     const name = normalizeCategoryText(cat.name);
     const path = normalizeCategoryText(cat.pathLabel);
+    const hashtags = hashtagLabels
+        .map((label) => normalizeCategoryText(label))
+        .filter(Boolean);
     let score = 0;
     if (name === q) score = 100;
     else if (name.includes(q) || q.includes(name)) score = 80;
     else if (path.includes(q)) score = 55;
 
+    for (const tag of hashtags) {
+        if (tag === q) score = Math.max(score, 98);
+        else if (tag.includes(q) || q.includes(tag)) score = Math.max(score, 85);
+    }
+
     const tokens = query
         .trim()
         .toLowerCase()
-        .split(/[\s\-_/·,]+/)
+        .replace(/^#+/, "")
+        .split(/[\s\-_/·,#]+/)
         .filter((t) => t.length >= 2);
     for (const token of tokens) {
         const t = normalizeCategoryText(token);
@@ -43,6 +114,10 @@ function scoreCategoryMatch(
         if (name === t) score = Math.max(score, 95);
         else if (name.includes(t) || t.includes(name)) score = Math.max(score, 75);
         else if (path.includes(t)) score = Math.max(score, 45);
+        for (const tag of hashtags) {
+            if (tag === t) score = Math.max(score, 96);
+            else if (tag.includes(t) || t.includes(tag)) score = Math.max(score, 82);
+        }
     }
 
     // 구체적(깊은) 카테고리를 조금 더 우선
@@ -306,6 +381,8 @@ interface InventoryItemFormProps {
     categories: InventoryCategory[];
     locations: InventoryLocation[];
     disabled?: boolean;
+    /** 모바일 카메라/앨범 열기 직전 호출 (복귀 시 패널 닫힘 방지) */
+    onPickFile?: () => void;
 }
 
 export default function InventoryItemForm({
@@ -314,8 +391,10 @@ export default function InventoryItemForm({
     categories,
     locations,
     disabled = false,
+    onPickFile,
 }: InventoryItemFormProps) {
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const [categoryTreeOpen, setCategoryTreeOpen] = useState(true);
     const flatCategories = flattenInventoryCategories(categories);
     const visibleExisting = values.existingPhotos.filter(
         (p) => !values.removePhotoIds.includes(p.id)
@@ -342,7 +421,12 @@ export default function InventoryItemForm({
         );
         const leaves = flatCategories
             .filter((cat) => !parentIds.has(cat.id))
-            .map((cat) => ({ cat, score: scoreCategoryMatch(query, cat) }))
+            .map((cat) => {
+                const hashtags = resolveInventoryCategoryFormHashtags(cat, categories).map(
+                    (tag) => tag.label
+                );
+                return { cat, score: scoreCategoryMatch(query, cat, hashtags) };
+            })
             .filter((row) => row.score > 0)
             .sort(
                 (a, b) =>
@@ -356,7 +440,7 @@ export default function InventoryItemForm({
             flatCategories,
             leaves.map((c) => c.id)
         );
-    }, [flatCategories, values.name]);
+    }, [categories, flatCategories, values.name]);
 
     const patch = (partial: Partial<InventoryItemFormValues>) => {
         onChange({ ...values, ...partial });
@@ -364,6 +448,7 @@ export default function InventoryItemForm({
 
     const applyCategoryId = (categoryId: string) => {
         if (!categoryId) {
+            setCategoryTreeOpen(true);
             patch({
                 categoryId: "",
                 fieldValues: {},
@@ -399,6 +484,7 @@ export default function InventoryItemForm({
                           : s
                   )
                 : values.stocks;
+        setCategoryTreeOpen(false);
         patch({
             categoryId,
             unit: nextUnit,
@@ -535,40 +621,60 @@ export default function InventoryItemForm({
                     )}
                 </div>
                 <div
-                    className={`min-h-[88px] rounded-xl bg-gray-50 px-3 py-3 overflow-hidden ${
-                        disabled ? "opacity-70" : ""
-                    }`}
+                    className={`rounded-xl bg-gray-50 px-3 py-3 overflow-hidden ${
+                        selectedCategory && !categoryTreeOpen ? "" : "min-h-[88px]"
+                    } ${disabled ? "opacity-70" : ""}`}
                 >
                     {selectedCategory && (
-                        <p className="mb-2 text-xs text-gray-500 truncate" title={selectedCategory.pathLabel}>
-                            선택:{" "}
-                            <span className="font-medium text-gray-800">
-                                {selectedCategory.pathLabel}
-                            </span>
-                        </p>
-                    )}
-
-                    {!values.name.trim() ? (
-                        <p className="text-sm text-gray-400 py-2">
-                            자재명을 입력하면 관련 카테고리 조직도가 표시됩니다.
-                        </p>
-                    ) : suggestedOrgForest.length === 0 ? (
-                        <p className="text-sm text-gray-400 py-2">
-                            관련 카테고리가 없습니다.
-                        </p>
-                    ) : (
-                        <div className="flex flex-col gap-2 py-0.5">
-                            {suggestedOrgForest.map((root) => (
-                                <MiniOrgNodeView
-                                    key={root.id}
-                                    node={root}
-                                    selectedId={values.categoryId}
-                                    disabled={disabled}
-                                    onSelect={applyCategoryId}
-                                />
-                            ))}
+                        <div
+                            className={`flex items-start justify-between gap-2 ${
+                                categoryTreeOpen ? "mb-2" : ""
+                            }`}
+                        >
+                            <p
+                                className={`min-w-0 flex-1 text-xs text-gray-500 ${
+                                    categoryTreeOpen ? "truncate" : "break-words"
+                                }`}
+                                title={selectedCategory.pathLabel}
+                            >
+                                선택:{" "}
+                                <span className="font-medium text-gray-800">
+                                    {selectedCategory.pathLabel}
+                                </span>
+                            </p>
+                            <button
+                                type="button"
+                                disabled={disabled}
+                                className="shrink-0 text-xs font-medium text-blue-600 hover:text-blue-700 disabled:opacity-50"
+                                onClick={() => setCategoryTreeOpen(!categoryTreeOpen)}
+                            >
+                                {categoryTreeOpen ? "접기" : "펼치기"}
+                            </button>
                         </div>
                     )}
+
+                    {(!selectedCategory || categoryTreeOpen) &&
+                        (!values.name.trim() ? (
+                            <p className="text-sm text-gray-400 py-2">
+                                자재명을 입력하면 관련 카테고리 조직도가 표시됩니다.
+                            </p>
+                        ) : suggestedOrgForest.length === 0 ? (
+                            <p className="text-sm text-gray-400 py-2">
+                                관련 카테고리가 없습니다.
+                            </p>
+                        ) : (
+                            <div className="flex flex-col gap-2 py-0.5">
+                                {suggestedOrgForest.map((root) => (
+                                    <MiniOrgNodeView
+                                        key={root.id}
+                                        node={root}
+                                        selectedId={values.categoryId}
+                                        disabled={disabled}
+                                        onSelect={applyCategoryId}
+                                    />
+                                ))}
+                            </div>
+                        ))}
                 </div>
             </div>
 
@@ -578,41 +684,86 @@ export default function InventoryItemForm({
                     {categoryFields.length > 0 && (
                         <div className="flex flex-col gap-3">
                             <p className="text-sm font-medium text-gray-700">입력란</p>
-                            {categoryFields.map((field) => {
-                                const isQty = isInventoryQuantityFormField(field);
-                                const fieldValue = isQty
-                                    ? values.fieldValues[field.id] ??
-                                      values.stocks[0]?.quantity ??
-                                      ""
-                                    : values.fieldValues[field.id] ?? "";
-                                return (
-                                    <div
-                                        key={field.id}
-                                        className="grid grid-cols-[1fr_minmax(4.5rem,6rem)] gap-2 items-end"
-                                    >
-                                        <Input
-                                            label={field.label}
-                                            value={fieldValue}
-                                            onChange={(v) => setFieldValue(field, v)}
-                                            placeholder={field.label}
-                                            disabled={disabled}
-                                        />
-                                        <Input
-                                            label="단위"
-                                            value={
-                                                isQty
+                            <div className="grid grid-cols-2 gap-2 sm:gap-3">
+                                {categoryFields.map((field) => {
+                                    const isQty = isInventoryQuantityFormField(field);
+                                    const fieldValue = isQty
+                                        ? values.fieldValues[field.id] ??
+                                          values.stocks[0]?.quantity ??
+                                          ""
+                                        : values.fieldValues[field.id] ?? "";
+                                    return (
+                                        <div
+                                            key={field.id}
+                                            className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-1.5 items-end sm:gap-2"
+                                        >
+                                            {isQty ? (
+                                                <div className="flex min-w-0 flex-col gap-2">
+                                                    <label className="block text-sm font-medium text-gray-700">
+                                                        {field.label}
+                                                    </label>
+                                                    <div className="relative h-12">
+                                                        <input
+                                                            type="text"
+                                                            inputMode="decimal"
+                                                            value={fieldValue}
+                                                            onChange={(e) =>
+                                                                setFieldValue(field, e.target.value)
+                                                            }
+                                                            placeholder={field.label}
+                                                            disabled={disabled}
+                                                            className="h-full w-full rounded-xl border border-gray-200 bg-white px-4 pr-12 text-base text-gray-900 placeholder:text-gray-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:opacity-50"
+                                                        />
+                                                        <QuantityStepperButtons
+                                                            disabled={disabled}
+                                                            onIncrement={() => {
+                                                                const parsed =
+                                                                    parseInventoryQuantity(fieldValue);
+                                                                setFieldValue(
+                                                                    field,
+                                                                    String(
+                                                                        parsed != null
+                                                                            ? parsed + 1
+                                                                            : 1
+                                                                    )
+                                                                );
+                                                            }}
+                                                            onDecrement={() => {
+                                                                const parsed =
+                                                                    parseInventoryQuantity(fieldValue);
+                                                                if (parsed == null) {
+                                                                    setFieldValue(field, "1");
+                                                                    return;
+                                                                }
+                                                                setFieldValue(
+                                                                    field,
+                                                                    String(Math.max(0, parsed - 1))
+                                                                );
+                                                            }}
+                                                        />
+                                                    </div>
+                                                </div>
+                                            ) : (
+                                                <Input
+                                                    label={field.label}
+                                                    value={fieldValue}
+                                                    onChange={(v) => setFieldValue(field, v)}
+                                                    placeholder={field.label}
+                                                    disabled={disabled}
+                                                />
+                                            )}
+                                            <div
+                                                className="flex h-12 min-w-[2.75rem] items-center justify-center rounded-xl border border-gray-200 bg-gray-50 px-2 text-sm text-gray-700"
+                                                aria-label="단위"
+                                            >
+                                                {isQty
                                                     ? values.unit || field.unit || "EA"
-                                                    : field.unit
-                                            }
-                                            onChange={(unit) => {
-                                                if (isQty) patch({ unit });
-                                            }}
-                                            disabled={disabled || !isQty}
-                                            placeholder="단위"
-                                        />
-                                    </div>
-                                );
-                            })}
+                                                    : field.unit || "—"}
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
                         </div>
                     )}
                     {categoryButtonGroups.map((group) =>
@@ -635,7 +786,7 @@ export default function InventoryItemForm({
                                                 key={btn.id}
                                                 type="button"
                                                 variant={active ? "primary" : "outline"}
-                                                size="sm"
+                                                size="lg"
                                                 disabled={disabled}
                                                 onClick={() =>
                                                     toggleGroupButton(group, btn.id)
@@ -777,7 +928,10 @@ export default function InventoryItemForm({
                     variant="outline"
                     size="sm"
                     disabled={disabled}
-                    onClick={() => fileInputRef.current?.click()}
+                    onClick={() => {
+                        onPickFile?.();
+                        fileInputRef.current?.click();
+                    }}
                 >
                     + 사진 추가
                 </Button>

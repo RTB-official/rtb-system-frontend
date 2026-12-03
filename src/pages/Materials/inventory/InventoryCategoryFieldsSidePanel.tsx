@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Button from "../../../components/common/Button";
 import Input from "../../../components/common/Input";
 import Select from "../../../components/common/Select";
@@ -44,6 +44,38 @@ function createEmptyButtonGroup(): InventoryCategoryFormButtonGroup {
     };
 }
 
+/** 단계별로 묶어 [3단] 칩칩칩 형태로 렌더 */
+function groupByDepth<T extends { sourceDepth: number }>(
+    items: T[]
+): { depth: number; items: T[] }[] {
+    const map = new Map<number, T[]>();
+    for (const item of items) {
+        const list = map.get(item.sourceDepth);
+        if (list) list.push(item);
+        else map.set(item.sourceDepth, [item]);
+    }
+    return Array.from(map.entries())
+        .sort(([a], [b]) => a - b)
+        .map(([depth, grouped]) => ({ depth, items: grouped }));
+}
+
+function DepthChipRow({
+    depth,
+    children,
+}: {
+    depth: number;
+    children: ReactNode;
+}) {
+    return (
+        <div className="flex flex-col gap-1">
+            <span className="w-fit rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-gray-600">
+                {depth}단
+            </span>
+            <div className="flex flex-wrap gap-1.5">{children}</div>
+        </div>
+    );
+}
+
 interface InventoryCategoryFieldsSidePanelProps {
     open: boolean;
     category: InventoryCategory | null;
@@ -79,6 +111,12 @@ export default function InventoryCategoryFieldsSidePanel({
     const [loadedForId, setLoadedForId] = useState<string | null>(null);
     /** 입력 폼으로 열린 그룹 id (없으면 카드 표시) */
     const [editingGroupIds, setEditingGroupIds] = useState<string[]>([]);
+    /** 상위(상속) 버튼 그룹 수정 중인 id */
+    const [editingInheritedGroupIds, setEditingInheritedGroupIds] = useState<string[]>([]);
+    /** 상위 버튼 그룹 수정 초안 (groupId → draft) */
+    const [inheritedGroupDrafts, setInheritedGroupDrafts] = useState<
+        Record<string, InventoryCategoryFormButtonGroup>
+    >({});
 
     const inheritedFields = category
         ? getInventoryInheritedFormFields(categories, category.id)
@@ -112,6 +150,8 @@ export default function InventoryCategoryFieldsSidePanel({
         );
         setButtonGroups(cloneButtonGroups(category.formButtonGroups));
         setEditingGroupIds([]);
+        setEditingInheritedGroupIds([]);
+        setInheritedGroupDrafts({});
         setHashtags(category.formHashtags.map((h) => ({ ...h })));
         setDisabledInheritedFieldIds(nextDisabledFields);
         setDisabledInheritedButtonGroupIds([
@@ -254,6 +294,134 @@ export default function InventoryCategoryFieldsSidePanel({
         setEditingGroupIds((current) =>
             current.includes(groupId) ? current : [...current, groupId]
         );
+    };
+
+    const startEditInheritedButtonGroup = (
+        group: (typeof inheritedButtonGroups)[number]
+    ) => {
+        setInheritedGroupDrafts((current) => ({
+            ...current,
+            [group.id]: {
+                id: group.id,
+                name: group.name,
+                selection: group.selection,
+                buttons: group.buttons.map((b) => ({ ...b })),
+            },
+        }));
+        setEditingInheritedGroupIds((current) =>
+            current.includes(group.id) ? current : [...current, group.id]
+        );
+        setDraftButtonLabels((current) => ({ ...current, [group.id]: "" }));
+    };
+
+    const updateInheritedGroupDraft = (
+        groupId: string,
+        patch: Partial<InventoryCategoryFormButtonGroup>
+    ) => {
+        setInheritedGroupDrafts((current) => {
+            const base = current[groupId];
+            if (!base) return current;
+            return { ...current, [groupId]: { ...base, ...patch } };
+        });
+    };
+
+    const addButtonToInheritedGroupDraft = (groupId: string) => {
+        const label = (draftButtonLabels[groupId] ?? "").trim();
+        if (!label) {
+            showError("버튼명을 입력해 주세요.");
+            return;
+        }
+        updateInheritedGroupDraft(groupId, {
+            buttons: [
+                ...(inheritedGroupDrafts[groupId]?.buttons ?? []),
+                { id: crypto.randomUUID(), label },
+            ],
+        });
+        setDraftButtonLabels((current) => ({ ...current, [groupId]: "" }));
+    };
+
+    const removeButtonFromInheritedGroupDraft = (groupId: string, buttonId: string) => {
+        const draft = inheritedGroupDrafts[groupId];
+        if (!draft) return;
+        updateInheritedGroupDraft(groupId, {
+            buttons: draft.buttons.filter((b) => b.id !== buttonId),
+        });
+    };
+
+    const saveSourceCategoryButtonGroups = async (
+        sourceCategoryId: string,
+        nextGroups: InventoryCategoryFormButtonGroup[]
+    ) => {
+        const source = categories.find((row) => row.id === sourceCategoryId);
+        if (!source) throw new Error("상위 카테고리를 찾을 수 없습니다.");
+        await updateInventoryCategoryFormConfig(sourceCategoryId, {
+            formFields: source.formFields,
+            formButtonGroups: nextGroups,
+            formHashtags: source.formHashtags,
+            disabledInheritedFieldIds: source.disabledInheritedFieldIds,
+            disabledInheritedButtonGroupIds: source.disabledInheritedButtonGroupIds,
+            disabledInheritedHashtagIds: source.disabledInheritedHashtagIds,
+        });
+    };
+
+    const commitInheritedButtonGroup = async (groupId: string) => {
+        const sourceMeta = inheritedButtonGroups.find((g) => g.id === groupId);
+        const draft = inheritedGroupDrafts[groupId];
+        if (!sourceMeta || !draft) return;
+        const pendingLabel = (draftButtonLabels[groupId] ?? "").trim();
+        const nextDraft: InventoryCategoryFormButtonGroup = {
+            ...draft,
+            buttons: pendingLabel
+                ? [...draft.buttons, { id: crypto.randomUUID(), label: pendingLabel }]
+                : draft.buttons,
+        };
+        setSaving(true);
+        try {
+            const source = categories.find((row) => row.id === sourceMeta.sourceCategoryId);
+            if (!source) throw new Error("상위 카테고리를 찾을 수 없습니다.");
+            const nextGroups = source.formButtonGroups.map((g) =>
+                g.id === groupId ? nextDraft : g
+            );
+            await saveSourceCategoryButtonGroups(sourceMeta.sourceCategoryId, nextGroups);
+            showSuccess("버튼 그룹이 수정되었습니다.");
+            setEditingInheritedGroupIds((current) => current.filter((id) => id !== groupId));
+            setInheritedGroupDrafts((current) => {
+                const { [groupId]: _, ...rest } = current;
+                return rest;
+            });
+            setDraftButtonLabels((current) => {
+                const { [groupId]: _, ...rest } = current;
+                return rest;
+            });
+            onSaved();
+        } catch (error) {
+            showError(error instanceof Error ? error.message : "수정에 실패했습니다.");
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const deleteInheritedButtonGroup = async (groupId: string) => {
+        const sourceMeta = inheritedButtonGroups.find((g) => g.id === groupId);
+        if (!sourceMeta) return;
+        setSaving(true);
+        try {
+            const source = categories.find((row) => row.id === sourceMeta.sourceCategoryId);
+            if (!source) throw new Error("상위 카테고리를 찾을 수 없습니다.");
+            const nextGroups = source.formButtonGroups.filter((g) => g.id !== groupId);
+            await saveSourceCategoryButtonGroups(sourceMeta.sourceCategoryId, nextGroups);
+            showSuccess("버튼 그룹이 삭제되었습니다.");
+            setEditingInheritedGroupIds((current) => current.filter((id) => id !== groupId));
+            setInheritedGroupDrafts((current) => {
+                const { [groupId]: _, ...rest } = current;
+                return rest;
+            });
+            onSaved();
+        } catch (error) {
+            showError(error instanceof Error ? error.message : "삭제에 실패했습니다.");
+        } finally {
+            setSaving(false);
+        }
     };
 
     const ownGroupCardClass =
@@ -425,44 +593,47 @@ export default function InventoryCategoryFieldsSidePanel({
                         추가
                     </Button>
                     {(inheritedFields.length > 0 || fields.length > 0) && (
-                        <div className="flex flex-col gap-2">
-                            {inheritedFields.length > 0 && (
-                                <div className="flex flex-wrap gap-1.5">
-                                    {inheritedFields.map((field) => {
-                                        const on = !disabledFieldSet.has(field.id);
-                                        const depthColor = inventoryInheritedDepthColor(
-                                            field.sourceDepth
-                                        );
-                                        return (
-                                            <Chip
-                                                key={`inherited-${field.id}`}
-                                                color={on ? depthColor : "gray-400"}
-                                                variant={on ? "filled" : "outline"}
-                                                size="md"
-                                                className={`transition-all duration-150 ${
-                                                    on
-                                                        ? "hover:brightness-110 hover:shadow-sm"
-                                                        : "hover:border-gray-500 hover:bg-gray-50 hover:text-gray-700"
-                                                } ${saving ? "pointer-events-none opacity-60" : ""}`}
-                                                onClick={
-                                                    saving
-                                                        ? undefined
-                                                        : () =>
-                                                              toggleInheritedField(
-                                                                  field.id
-                                                              )
-                                                }
-                                            >
-                                                {field.unit
-                                                    ? `${field.label} · ${field.unit}`
-                                                    : field.label}
-                                            </Chip>
-                                        );
-                                    })}
-                                </div>
+                        <div className="flex flex-col gap-1.5">
+                            {groupByDepth(inheritedFields).map(
+                                ({ depth, items: depthFields }) => (
+                                    <DepthChipRow key={`fields-${depth}`} depth={depth}>
+                                        {depthFields.map((field) => {
+                                            const on = !disabledFieldSet.has(field.id);
+                                            const depthColor =
+                                                inventoryInheritedDepthColor(
+                                                    field.sourceDepth
+                                                );
+                                            return (
+                                                <Chip
+                                                    key={`inherited-${field.id}`}
+                                                    color={on ? depthColor : "gray-400"}
+                                                    variant={on ? "filled" : "outline"}
+                                                    size="md"
+                                                    className={`transition-all duration-150 ${
+                                                        on
+                                                            ? "hover:brightness-110 hover:shadow-sm"
+                                                            : "hover:border-gray-500 hover:bg-gray-50 hover:text-gray-700"
+                                                    } ${saving ? "pointer-events-none opacity-60" : ""}`}
+                                                    onClick={
+                                                        saving
+                                                            ? undefined
+                                                            : () =>
+                                                                  toggleInheritedField(
+                                                                      field.id
+                                                                  )
+                                                    }
+                                                >
+                                                    {field.unit
+                                                        ? `${field.label} · ${field.unit}`
+                                                        : field.label}
+                                                </Chip>
+                                            );
+                                        })}
+                                    </DepthChipRow>
+                                )
                             )}
                             {fields.length > 0 && (
-                                <div className="flex flex-wrap gap-1.5">
+                                <DepthChipRow depth={ownDepth}>
                                     {fields.map((field) => (
                                         <Chip
                                             key={field.id}
@@ -480,7 +651,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                 : field.label}
                                         </Chip>
                                     ))}
-                                </div>
+                                </DepthChipRow>
                             )}
                         </div>
                     )}
@@ -513,39 +684,227 @@ export default function InventoryCategoryFieldsSidePanel({
                                 );
                                 const onBoxClass =
                                     group.sourceDepth <= 4
-                                        ? "bg-orange-500 text-white hover:bg-orange-600"
+                                        ? "bg-orange-500 text-white"
                                         : group.sourceDepth === 5
-                                          ? "bg-purple-500 text-white hover:bg-purple-600"
-                                          : "bg-green-700 text-white hover:bg-green-800";
+                                          ? "bg-purple-500 text-white"
+                                          : "bg-green-700 text-white";
+                                const isEditing = editingInheritedGroupIds.includes(
+                                    group.id
+                                );
+                                const draft = inheritedGroupDrafts[group.id];
+
+                                if (isEditing && draft) {
+                                    return (
+                                        <div
+                                            key={`inherited-group-${group.id}`}
+                                            className="rounded-xl bg-gray-50 p-3 flex flex-col gap-3"
+                                        >
+                                            <div className="flex flex-col gap-2 w-full">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <label className="text-sm font-medium text-gray-700">
+                                                        그룹명
+                                                        <span className="ml-1.5 text-xs font-normal text-gray-400">
+                                                            {group.sourceDepth}단계 ·{" "}
+                                                            {group.sourceName}
+                                                        </span>
+                                                    </label>
+                                                    <button
+                                                        type="button"
+                                                        disabled={saving}
+                                                        className="p-1 rounded-md text-gray-400 hover:text-gray-700 hover:bg-gray-200/80 disabled:opacity-50"
+                                                        onClick={() =>
+                                                            void deleteInheritedButtonGroup(
+                                                                group.id
+                                                            )
+                                                        }
+                                                        aria-label="그룹 삭제"
+                                                    >
+                                                        <IconClose className="w-4 h-4" />
+                                                    </button>
+                                                </div>
+                                                <Input
+                                                    value={draft.name}
+                                                    onChange={(name) =>
+                                                        updateInheritedGroupDraft(group.id, {
+                                                            name,
+                                                        })
+                                                    }
+                                                    placeholder="예: 상태, 검교정"
+                                                    disabled={saving}
+                                                />
+                                            </div>
+                                            <Select
+                                                label="선택 방식"
+                                                value={draft.selection}
+                                                onChange={(value) =>
+                                                    updateInheritedGroupDraft(group.id, {
+                                                        selection:
+                                                            value as InventoryCategoryFormButtonSelection,
+                                                    })
+                                                }
+                                                options={[
+                                                    {
+                                                        value: "single",
+                                                        label: "한 개만 선택",
+                                                    },
+                                                    {
+                                                        value: "multiple",
+                                                        label: "중복 선택",
+                                                    },
+                                                ]}
+                                                fullWidth
+                                                disabled={saving}
+                                            />
+                                            <Input
+                                                label="버튼명"
+                                                value={draftButtonLabels[group.id] ?? ""}
+                                                onChange={(v) =>
+                                                    setDraftButtonLabels((current) => ({
+                                                        ...current,
+                                                        [group.id]: v,
+                                                    }))
+                                                }
+                                                placeholder="예: 정상, 점검필요"
+                                                disabled={saving}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === "Enter") {
+                                                        e.preventDefault();
+                                                        addButtonToInheritedGroupDraft(
+                                                            group.id
+                                                        );
+                                                    }
+                                                }}
+                                            />
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="md"
+                                                disabled={saving}
+                                                icon={<IconPlus className="w-4 h-4" />}
+                                                onClick={() =>
+                                                    addButtonToInheritedGroupDraft(group.id)
+                                                }
+                                                className="w-full"
+                                            >
+                                                버튼 추가
+                                            </Button>
+                                            {draft.buttons.length > 0 && (
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    {draft.buttons.map((button) => (
+                                                        <Chip
+                                                            key={button.id}
+                                                            color="gray-500"
+                                                            variant="outline"
+                                                            size="md"
+                                                            onRemove={
+                                                                saving
+                                                                    ? undefined
+                                                                    : () =>
+                                                                          removeButtonFromInheritedGroupDraft(
+                                                                              group.id,
+                                                                              button.id
+                                                                          )
+                                                            }
+                                                        >
+                                                            {button.label}
+                                                        </Chip>
+                                                    ))}
+                                                </div>
+                                            )}
+                                            <Button
+                                                type="button"
+                                                variant="primary"
+                                                size="md"
+                                                disabled={saving}
+                                                onClick={() =>
+                                                    void commitInheritedButtonGroup(group.id)
+                                                }
+                                                className="w-full"
+                                            >
+                                                저장
+                                            </Button>
+                                        </div>
+                                    );
+                                }
+
                                 return (
-                                    <button
+                                    <div
                                         key={`inherited-group-${group.id}`}
-                                        type="button"
-                                        disabled={saving}
-                                        onClick={() =>
-                                            toggleInheritedButtonGroup(group.id)
-                                        }
-                                        className={`rounded-xl p-3 flex flex-col gap-2 text-left transition-all duration-150 disabled:opacity-60 ${
+                                        className={`rounded-xl p-3 flex flex-col gap-2 transition-all duration-150 ${
                                             on
                                                 ? `${onBoxClass} shadow-sm`
-                                                : "bg-gray-50 text-gray-500 hover:bg-gray-100 hover:text-gray-700"
+                                                : "bg-gray-50 text-gray-500"
                                         }`}
                                     >
-                                        <p className="text-sm font-medium">
-                                            {group.name || "그룹"}
-                                            <span
-                                                className={`ml-1.5 text-xs font-normal ${
-                                                    on ? "text-white/70" : "text-gray-400"
-                                                }`}
+                                        <div className="flex items-start justify-between gap-2">
+                                            <button
+                                                type="button"
+                                                disabled={saving}
+                                                onClick={() =>
+                                                    toggleInheritedButtonGroup(group.id)
+                                                }
+                                                className="min-w-0 flex-1 text-left disabled:opacity-60"
                                             >
-                                                {group.sourceDepth}단계 ·{" "}
-                                                {on ? "ON" : "OFF"} ·{" "}
-                                                {group.selection === "single"
-                                                    ? "한 개만"
-                                                    : "중복 가능"}
-                                            </span>
-                                        </p>
-                                        <div className="flex flex-wrap gap-1.5">
+                                                <p className="text-sm font-medium">
+                                                    {group.name || "그룹"}
+                                                    <span
+                                                        className={`ml-1.5 text-xs font-normal ${
+                                                            on
+                                                                ? "text-white/70"
+                                                                : "text-gray-400"
+                                                        }`}
+                                                    >
+                                                        {group.sourceDepth}단계 ·{" "}
+                                                        {on ? "ON" : "OFF"} ·{" "}
+                                                        {group.selection === "single"
+                                                            ? "한 개만"
+                                                            : "중복 가능"}
+                                                    </span>
+                                                </p>
+                                            </button>
+                                            <div className="flex items-center gap-0.5 shrink-0">
+                                                <button
+                                                    type="button"
+                                                    disabled={saving}
+                                                    className={`p-1 rounded-md disabled:opacity-50 ${
+                                                        on
+                                                            ? "text-white/80 hover:text-white hover:bg-white/15"
+                                                            : "text-gray-400 hover:text-gray-700 hover:bg-gray-200/80"
+                                                    }`}
+                                                    onClick={() =>
+                                                        startEditInheritedButtonGroup(group)
+                                                    }
+                                                    aria-label="그룹 수정"
+                                                >
+                                                    <IconEdit className="w-4 h-4" />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={saving}
+                                                    className={`p-1 rounded-md disabled:opacity-50 ${
+                                                        on
+                                                            ? "text-white/80 hover:text-white hover:bg-white/15"
+                                                            : "text-gray-400 hover:text-gray-700 hover:bg-gray-200/80"
+                                                    }`}
+                                                    onClick={() =>
+                                                        void deleteInheritedButtonGroup(
+                                                            group.id
+                                                        )
+                                                    }
+                                                    aria-label="그룹 삭제"
+                                                >
+                                                    <IconClose className="w-4 h-4" />
+                                                </button>
+                                            </div>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            disabled={saving}
+                                            onClick={() =>
+                                                toggleInheritedButtonGroup(group.id)
+                                            }
+                                            className="flex flex-wrap gap-1.5 text-left disabled:opacity-60"
+                                        >
                                             {group.buttons.map((button) => (
                                                 <Chip
                                                     key={button.id}
@@ -557,8 +916,8 @@ export default function InventoryCategoryFieldsSidePanel({
                                                     {button.label}
                                                 </Chip>
                                             ))}
-                                        </div>
-                                    </button>
+                                        </button>
+                                    </div>
                                 );
                             })}
                         </div>
@@ -776,42 +1135,45 @@ export default function InventoryCategoryFieldsSidePanel({
                         추가
                     </Button>
                     {(inheritedHashtags.length > 0 || hashtags.length > 0) && (
-                        <div className="flex flex-col gap-2">
-                            {inheritedHashtags.length > 0 && (
-                                <div className="flex flex-wrap gap-1.5">
-                                    {inheritedHashtags.map((tag) => {
-                                        const on = !disabledHashtagSet.has(tag.id);
-                                        const depthColor = inventoryInheritedDepthColor(
-                                            tag.sourceDepth
-                                        );
-                                        return (
-                                            <Chip
-                                                key={`inherited-tag-${tag.id}`}
-                                                color={on ? depthColor : "gray-400"}
-                                                variant={on ? "filled" : "outline"}
-                                                size="md"
-                                                className={`transition-all duration-150 ${
-                                                    on
-                                                        ? "hover:brightness-110 hover:shadow-sm"
-                                                        : "hover:border-gray-500 hover:bg-gray-50"
-                                                } ${saving ? "pointer-events-none opacity-60" : ""}`}
-                                                onClick={
-                                                    saving
-                                                        ? undefined
-                                                        : () =>
-                                                              toggleInheritedHashtag(
-                                                                  tag.id
-                                                              )
-                                                }
-                                            >
-                                                {tag.label}
-                                            </Chip>
-                                        );
-                                    })}
-                                </div>
+                        <div className="flex flex-col gap-1.5">
+                            {groupByDepth(inheritedHashtags).map(
+                                ({ depth, items: depthTags }) => (
+                                    <DepthChipRow key={`tags-${depth}`} depth={depth}>
+                                        {depthTags.map((tag) => {
+                                            const on = !disabledHashtagSet.has(tag.id);
+                                            const depthColor =
+                                                inventoryInheritedDepthColor(
+                                                    tag.sourceDepth
+                                                );
+                                            return (
+                                                <Chip
+                                                    key={`inherited-tag-${tag.id}`}
+                                                    color={on ? depthColor : "gray-400"}
+                                                    variant={on ? "filled" : "outline"}
+                                                    size="md"
+                                                    className={`transition-all duration-150 ${
+                                                        on
+                                                            ? "hover:brightness-110 hover:shadow-sm"
+                                                            : "hover:border-gray-500 hover:bg-gray-50"
+                                                    } ${saving ? "pointer-events-none opacity-60" : ""}`}
+                                                    onClick={
+                                                        saving
+                                                            ? undefined
+                                                            : () =>
+                                                                  toggleInheritedHashtag(
+                                                                      tag.id
+                                                                  )
+                                                    }
+                                                >
+                                                    {tag.label}
+                                                </Chip>
+                                            );
+                                        })}
+                                    </DepthChipRow>
+                                )
                             )}
                             {hashtags.length > 0 && (
-                                <div className="flex flex-wrap gap-1.5">
+                                <DepthChipRow depth={ownDepth}>
                                     {hashtags.map((tag) => (
                                         <Chip
                                             key={tag.id}
@@ -827,7 +1189,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                             {tag.label}
                                         </Chip>
                                     ))}
-                                </div>
+                                </DepthChipRow>
                             )}
                         </div>
                     )}
