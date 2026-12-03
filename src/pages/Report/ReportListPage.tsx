@@ -24,7 +24,7 @@ import {
     type ReportListStatus,
     type ReportListTab,
 } from "../../lib/reportListApi";
-import { canSeeSupportReports, SUPPORT_REPORT_LABEL } from "../../utils/supportReport";
+import { canSeeSupportReports, SUPPORT_REPORT_TAB_LABEL } from "../../utils/supportReport";
 import { useAuth } from "../../store/auth";
 import { useToast } from "../../components/ui/ToastProvider";
 import ConfirmDialog from "../../components/ui/ConfirmDialog";
@@ -348,10 +348,10 @@ export default function ReportListPage() {
                         <div className="px-4 md:px-6">
                             <Tabs
                                 items={[
-                                    { value: "work", label: "출장 보고서" },
-                                    { value: "education", label: "교육 보고서" },
+                                    { value: "work", label: "출장" },
+                                    { value: "education", label: "교육" },
                                     ...(showSupportTab
-                                        ? [{ value: "support", label: SUPPORT_REPORT_LABEL }]
+                                        ? [{ value: "support", label: SUPPORT_REPORT_TAB_LABEL }]
                                         : []),
                                 ]}
                                 value={activeTab}
