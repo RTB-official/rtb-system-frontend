@@ -21,12 +21,14 @@ import { useAuth } from "../../store/auth";
 import { PATHS } from "../../utils/paths";
 import MaterialPurchaseDetailSidePanel from "./MaterialPurchaseDetailSidePanel";
 import {
+    applyMaterialPurchaseDetailToListItem,
     approveMaterialPurchase,
     deleteMaterialPurchaseLine,
     fetchCurrentUserIsAdmin,
     fetchMaterialPurchaseDetail,
     fetchMaterialPurchaseList,
     materialPurchaseApprovalView,
+    materialPurchaseDetailFromListItem,
     revokeMaterialPurchaseApproval,
     setMaterialPurchasePurchased,
     type MaterialPurchaseDetail,
@@ -130,6 +132,16 @@ export default function MaterialsPage({ title }: { title: string }) {
     useEffect(() => {
         if (!detailTarget) {
             setDetail(null);
+            setDetailLoading(false);
+            return;
+        }
+        const row = items.find(
+            (item) =>
+                item.purchaseId === detailTarget.purchaseId && item.lineId === detailTarget.lineId
+        );
+        if (row) {
+            setDetail(materialPurchaseDetailFromListItem(row));
+            setDetailLoading(false);
             return;
         }
         let cancelled = false;
@@ -152,7 +164,7 @@ export default function MaterialsPage({ title }: { title: string }) {
         return () => {
             cancelled = true;
         };
-    }, [detailTarget, showError]);
+    }, [detailTarget, items, showError]);
 
     const filteredItems = useMemo(() => {
         const keyword = debouncedSearch.trim().toLowerCase();
@@ -182,6 +194,12 @@ export default function MaterialsPage({ title }: { title: string }) {
     const closeMenu = () => {
         setOpenMenuId(null);
         setMenuAnchor(null);
+    };
+
+    const openDetail = (row: MaterialPurchaseListItem) => {
+        setDetailTarget({ purchaseId: row.purchaseId, lineId: row.lineId });
+        setDetail(materialPurchaseDetailFromListItem(row));
+        setDetailLoading(false);
     };
 
     const toggleMenu = (rowId: string, anchor: HTMLElement) => {
@@ -401,7 +419,7 @@ export default function MaterialsPage({ title }: { title: string }) {
                                                     <li key={row.id}>
                                                         <div
                                                             className="rounded-xl border border-gray-200 bg-white p-4 flex items-start gap-3 cursor-pointer"
-                                                            onClick={() => setDetailTarget({ purchaseId: row.purchaseId, lineId: row.lineId })}
+                                                            onClick={() => openDetail(row)}
                                                         >
                                                             <div className="flex-1 min-w-0">
                                                                 <p className="flex items-start gap-1.5 text-[15px] font-semibold text-gray-900">
@@ -494,7 +512,7 @@ export default function MaterialsPage({ title }: { title: string }) {
                                 data={pageItems}
                                 rowKey="id"
                                 emptyText="조회된 내역이 없습니다."
-                                onRowClick={(row) => setDetailTarget({ purchaseId: row.purchaseId, lineId: row.lineId })}
+                                onRowClick={(row) => openDetail(row)}
                                 pagination={
                                     filteredItems.length > ITEMS_PER_PAGE
                                         ? {
@@ -537,6 +555,12 @@ export default function MaterialsPage({ title }: { title: string }) {
                             purchaseId: deleteTarget.purchaseId,
                             lineId: deleteTarget.lineId,
                         });
+                        if (
+                            detailTarget?.purchaseId === deleteTarget.purchaseId &&
+                            detailTarget.lineId === deleteTarget.lineId
+                        ) {
+                            setDetailTarget(null);
+                        }
                         showSuccess("삭제되었습니다.");
                         setDeleteTarget(null);
                         setListVersion((version) => version + 1);
@@ -645,21 +669,12 @@ export default function MaterialsPage({ title }: { title: string }) {
                     if (!detailTarget) return;
                     const next = await fetchMaterialPurchaseDetail(detailTarget.purchaseId, detailTarget.lineId);
                     setDetail(next);
-                    const savedLine = next.lines[0];
                     setItems((current) =>
-                        current.map((item) => {
-                            if (item.purchaseId !== next.id) return item;
-                            const shared = { kind: next.kind, vessel: next.vessel };
-                            if (!savedLine || item.lineId !== savedLine.id) return { ...item, ...shared };
-                            return {
-                                ...item,
-                                ...shared,
-                                materialName: savedLine.materialName,
-                                vendor: savedLine.vendor,
-                                amountLabel: savedLine.amountLabel,
-                                urgent: savedLine.urgent,
-                            };
-                        })
+                        current.map((item) =>
+                            item.purchaseId === next.id
+                                ? applyMaterialPurchaseDetailToListItem(item, next)
+                                : item
+                        )
                     );
                 }}
             />

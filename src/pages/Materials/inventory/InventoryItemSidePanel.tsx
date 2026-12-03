@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Button from "../../../components/common/Button";
 import Chip from "../../../components/ui/Chip";
@@ -19,6 +19,7 @@ import {
     type InventoryCategory,
     type InventoryItemDetail,
     type InventoryLocation,
+    type InventorySite,
 } from "../../../lib/inventoryApi";
 import InventoryItemForm, {
     createEmptyInventoryItemFormValues,
@@ -26,6 +27,7 @@ import InventoryItemForm, {
 } from "./InventoryItemForm";
 
 interface InventoryItemSidePanelProps {
+    site: InventorySite;
     /** 상세/수정: 아이템 id. 등록 모드일 때는 null */
     itemId: string | null;
     /** true면 등록 사이드패널 오픈 */
@@ -76,6 +78,7 @@ function revokePreviews(values: InventoryItemFormValues) {
 }
 
 export default function InventoryItemSidePanel({
+    site,
     itemId,
     createMode,
     categories,
@@ -95,20 +98,56 @@ export default function InventoryItemSidePanel({
     );
     const [deleteOpen, setDeleteOpen] = useState(false);
     const [deleting, setDeleting] = useState(false);
+    const wasCreateModeRef = useRef(false);
+    const pickingFileRef = useRef(false);
+    const pickingFileTimerRef = useRef<number | null>(null);
+    const onCloseRef = useRef(onClose);
+    const showErrorRef = useRef(showError);
+    onCloseRef.current = onClose;
+    showErrorRef.current = showError;
 
     const isOpen = createMode || !!itemId;
     const isCreate = createMode;
     const canDelete =
         !!detail && (isAdmin || (!!user?.id && detail.createdBy === user.id));
 
+    const markPickingFile = () => {
+        pickingFileRef.current = true;
+        if (pickingFileTimerRef.current != null) {
+            window.clearTimeout(pickingFileTimerRef.current);
+        }
+        // 모바일 카메라/앨범 복귀 직후 합성 click 이 백드롭으로 전달되는 것을 무시
+        pickingFileTimerRef.current = window.setTimeout(() => {
+            pickingFileRef.current = false;
+            pickingFileTimerRef.current = null;
+        }, 1200);
+    };
+
+    useEffect(() => {
+        return () => {
+            if (pickingFileTimerRef.current != null) {
+                window.clearTimeout(pickingFileTimerRef.current);
+            }
+        };
+    }, []);
+
+    // 등록 모드 진입 시에만 폼 초기화 (의존성 변경으로 카메라 복귀 후 폼이 리셋되지 않게)
     useEffect(() => {
         if (createMode) {
-            setDetail(null);
-            setEditing(true);
-            setForm(createEmptyInventoryItemFormValues());
-            setLoading(false);
+            if (!wasCreateModeRef.current) {
+                setDetail(null);
+                setEditing(true);
+                setForm(createEmptyInventoryItemFormValues());
+                setLoading(false);
+            }
+            wasCreateModeRef.current = true;
             return;
         }
+        wasCreateModeRef.current = false;
+    }, [createMode]);
+
+    useEffect(() => {
+        if (createMode) return;
         if (!itemId) {
             setDetail(null);
             setEditing(false);
@@ -120,12 +159,19 @@ export default function InventoryItemSidePanel({
         fetchInventoryItemDetail(itemId)
             .then((next) => {
                 if (cancelled) return;
+                if (next.site !== site) {
+                    showErrorRef.current("다른 현장의 자재입니다.");
+                    onCloseRef.current();
+                    return;
+                }
                 setDetail(next);
             })
             .catch((error) => {
                 if (cancelled) return;
-                showError(error instanceof Error ? error.message : "상세를 불러오지 못했습니다.");
-                onClose();
+                showErrorRef.current(
+                    error instanceof Error ? error.message : "상세를 불러오지 못했습니다."
+                );
+                onCloseRef.current();
             })
             .finally(() => {
                 if (!cancelled) setLoading(false);
@@ -133,7 +179,7 @@ export default function InventoryItemSidePanel({
         return () => {
             cancelled = true;
         };
-    }, [itemId, createMode, onClose, showError]);
+    }, [itemId, createMode, site]);
 
     useEffect(() => {
         return () => {
@@ -181,6 +227,7 @@ export default function InventoryItemSidePanel({
         try {
             if (isCreate) {
                 await createInventoryItem({
+                    site,
                     name: form.name,
                     spec: form.spec,
                     categoryId: form.categoryId || null,
@@ -292,7 +339,15 @@ export default function InventoryItemSidePanel({
                 aria-hidden={!isOpen}
                 tabIndex={isOpen ? 0 : -1}
                 onClick={() => {
-                    if (saving || (!isCreate && editing) || !isOpen) return;
+                    if (
+                        saving ||
+                        editing ||
+                        isCreate ||
+                        pickingFileRef.current ||
+                        !isOpen
+                    ) {
+                        return;
+                    }
                     onClose();
                 }}
             />
@@ -340,6 +395,7 @@ export default function InventoryItemSidePanel({
                             categories={categories}
                             locations={locations}
                             disabled={saving}
+                            onPickFile={markPickingFile}
                         />
                     ) : detail ? (
                         <div className="flex flex-col gap-5">
