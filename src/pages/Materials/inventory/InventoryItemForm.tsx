@@ -1,8 +1,7 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Button from "../../../components/common/Button";
 import Input from "../../../components/common/Input";
-import Select from "../../../components/common/Select";
-import { IconPlus } from "../../../components/icons/Icons";
+import { IconChevronRight, IconPlus } from "../../../components/icons/Icons";
 import {
     findInventoryUncategorizedCategory,
     flattenInventoryCategories,
@@ -16,7 +15,258 @@ import {
     type InventoryCategoryFormButtonGroup,
     type InventoryCategoryFormField,
     type InventoryLocation,
+    type InventorySite,
 } from "../../../lib/inventoryApi";
+
+const LOCATION_SITE_OPTIONS: Array<{ id: InventorySite; label: string }> = [
+    { id: "factory", label: "공장" },
+    { id: "workteam", label: "작업팀" },
+];
+
+function locationAncestorIds(
+    locations: InventoryLocation[],
+    locationId: string
+): string[] {
+    const byId = new Map(locations.map((l) => [l.id, l]));
+    const path: string[] = [];
+    let cur: string | null | undefined = locationId;
+    const seen = new Set<string>();
+    while (cur && byId.has(cur) && !seen.has(cur)) {
+        seen.add(cur);
+        path.unshift(cur);
+        cur = byId.get(cur)?.parentId ?? null;
+    }
+    return path;
+}
+
+function sortLocationOptions(list: InventoryLocation[]) {
+    return [...list].sort(
+        (a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, "ko")
+    );
+}
+
+/** 보관 위치 배지 문구 (1차 사이트 ~ 선택 경로) */
+export function formatInventoryStockLocationBadge(
+    stock: { locationId: string; site?: InventorySite },
+    locations: InventoryLocation[],
+    fallbackSite: InventorySite = "factory"
+): { label: string; located: boolean } {
+    const site = stock.site ?? fallbackSite;
+    const siteLabel =
+        LOCATION_SITE_OPTIONS.find((o) => o.id === site)?.label ?? "공장";
+    if (!stock.locationId) {
+        return { label: siteLabel, located: false };
+    }
+    const path = locationAncestorIds(locations, stock.locationId)
+        .map((id) => locations.find((l) => l.id === id)?.name)
+        .filter((name): name is string => !!name);
+    if (path.length === 0) {
+        return { label: siteLabel, located: false };
+    }
+    return { label: `${siteLabel} · ${path.join(" › ")}`, located: true };
+}
+
+export function LocationCascadePicker({
+    locations,
+    value,
+    site,
+    disabled,
+    onChange,
+    onSiteChange,
+    className = "",
+}: {
+    locations: InventoryLocation[];
+    value: string;
+    site: InventorySite;
+    preferredSite?: InventorySite;
+    disabled?: boolean;
+    onChange: (locationId: string) => void;
+    onSiteChange: (site: InventorySite) => void;
+    className?: string;
+}) {
+    /** 지금 보고 있는 폴더 경로(비어 있으면 사이트 루트). 선택값과 별개 */
+    const [folderPath, setFolderPath] = useState<string[]>([]);
+
+    useEffect(() => {
+        if (!value) {
+            setFolderPath([]);
+            return;
+        }
+        const loc = locations.find((l) => l.id === value);
+        if (!loc) return;
+        const ancestors = locationAncestorIds(locations, value);
+        const hasChildren = locations.some((c) => c.parentId === value);
+        setFolderPath(hasChildren ? ancestors : ancestors.slice(0, -1));
+    }, [value, locations]);
+
+    const folderNodes = useMemo(
+        () =>
+            folderPath
+                .map((id) => locations.find((l) => l.id === id))
+                .filter((l): l is InventoryLocation => !!l),
+        [folderPath, locations]
+    );
+
+    const folderId =
+        folderPath.length === 0 ? null : folderPath[folderPath.length - 1] ?? null;
+
+    const currentOptions = useMemo(() => {
+        const list =
+            folderId == null
+                ? locations.filter((l) => l.site === site && !l.parentId)
+                : locations.filter((l) => l.parentId === folderId);
+        return sortLocationOptions(list).map((l) => ({
+            id: l.id,
+            label: l.name,
+            hasChildren: locations.some((c) => c.parentId === l.id),
+        }));
+    }, [locations, site, folderId]);
+
+    const pickOption = (id: string, hasChildren: boolean) => {
+        onChange(id);
+        if (hasChildren) {
+            setFolderPath(folderId == null ? [id] : [...folderPath, id]);
+        }
+    };
+
+    const goToFolder = (index: number) => {
+        if (index < 0) {
+            setFolderPath([]);
+            onChange("");
+            return;
+        }
+        const next = folderPath.slice(0, index + 1);
+        setFolderPath(next);
+        onChange(next[next.length - 1] ?? "");
+    };
+
+    const switchSite = (next: InventorySite) => {
+        if (next === site) return;
+        setFolderPath([]);
+        // site + location 해제는 onSiteChange 한 번으로 (연속 setForm 덮어쓰기 방지)
+        onSiteChange(next);
+    };
+
+    return (
+        <div
+            className={`min-w-0 flex-1 overflow-hidden rounded-xl border border-gray-200 bg-white ${className}`}
+        >
+            <div className="flex items-center justify-between gap-2 border-b border-gray-100 bg-gray-50/80 px-2.5 py-2">
+                <div
+                    className="inline-flex rounded-lg bg-gray-200/70 p-0.5"
+                    role="tablist"
+                    aria-label="보관 사이트"
+                >
+                    {LOCATION_SITE_OPTIONS.map((opt) => {
+                        const active = site === opt.id;
+                        return (
+                            <button
+                                key={opt.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={active}
+                                disabled={disabled}
+                                onClick={() => switchSite(opt.id)}
+                                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-all disabled:opacity-50 ${
+                                    active
+                                        ? "bg-white text-gray-900 shadow-sm"
+                                        : "text-gray-500 hover:text-gray-800"
+                                }`}
+                            >
+                                {opt.label}
+                            </button>
+                        );
+                    })}
+                </div>
+                <button
+                    type="button"
+                    disabled={disabled || !value}
+                    className="shrink-0 rounded-md px-2 py-1 text-[11px] font-medium text-gray-400 transition-colors hover:bg-white hover:text-gray-700 disabled:pointer-events-none disabled:opacity-30"
+                    onClick={() => {
+                        setFolderPath([]);
+                        onChange("");
+                    }}
+                >
+                    미지정
+                </button>
+            </div>
+
+            <div className="flex flex-col gap-2.5 px-2.5 py-2.5">
+                {folderNodes.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-0.5 text-[11px] md:text-xs">
+                        <button
+                            type="button"
+                            disabled={disabled}
+                            className="rounded px-1.5 py-0.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 disabled:opacity-50"
+                            onClick={() => goToFolder(-1)}
+                        >
+                            전체
+                        </button>
+                        {folderNodes.map((node, index) => (
+                            <span
+                                key={node.id}
+                                className="inline-flex min-w-0 items-center gap-0.5"
+                            >
+                                <IconChevronRight className="h-3 w-3 shrink-0 text-gray-300" />
+                                <button
+                                    type="button"
+                                    disabled={disabled}
+                                    className={`max-w-[9rem] truncate rounded px-1.5 py-0.5 transition-colors hover:bg-gray-100 disabled:opacity-50 ${
+                                        index === folderNodes.length - 1
+                                            ? "font-semibold text-gray-900"
+                                            : "text-gray-500 hover:text-gray-800"
+                                    }`}
+                                    onClick={() => goToFolder(index)}
+                                >
+                                    {node.name}
+                                </button>
+                            </span>
+                        ))}
+                    </div>
+                )}
+
+                {currentOptions.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                        {currentOptions.map((opt) => {
+                            const active = value === opt.id;
+                            return (
+                                <button
+                                    key={opt.id}
+                                    type="button"
+                                    disabled={disabled}
+                                    title={opt.label}
+                                    onClick={() =>
+                                        pickOption(opt.id, opt.hasChildren)
+                                    }
+                                    className={`inline-flex max-w-full items-center gap-1 rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition-all disabled:opacity-50 ${
+                                        active
+                                            ? "border-gray-800 bg-gray-800 text-white shadow-sm"
+                                            : "border-gray-200 bg-gray-50 text-gray-700 hover:border-gray-300 hover:bg-white hover:shadow-sm"
+                                    }`}
+                                >
+                                    <span className="truncate">{opt.label}</span>
+                                    {opt.hasChildren ? (
+                                        <IconChevronRight
+                                            className={`h-3.5 w-3.5 shrink-0 ${
+                                                active
+                                                    ? "text-white/70"
+                                                    : "text-gray-400"
+                                            }`}
+                                        />
+                                    ) : null}
+                                </button>
+                            );
+                        })}
+                    </div>
+                ) : folderPath.length === 0 ? (
+                    <p className="py-1 text-xs text-gray-400">
+                        등록된 위치가 없습니다.
+                    </p>
+                ) : null}
+            </div>
+        </div>
+    );
+}
 
 function normalizeCategoryText(value: string) {
     return value
@@ -380,6 +630,8 @@ export type InventoryItemStockDraft = {
     key: string;
     id?: string;
     locationId: string;
+    /** 1차 사이트 (공장/작업팀) — 위치 미선택이어도 배지·선택 UI에 사용 */
+    site: InventorySite;
     slotCode: string;
     quantity: string;
 };
@@ -419,6 +671,7 @@ export function createEmptyInventoryItemFormValues(): InventoryItemFormValues {
             {
                 key: `new-${Date.now()}`,
                 locationId: "",
+                site: "factory",
                 slotCode: "",
                 quantity: "1",
             },
@@ -435,6 +688,8 @@ interface InventoryItemFormProps {
     onChange: (next: InventoryItemFormValues) => void;
     categories: InventoryCategory[];
     locations: InventoryLocation[];
+    /** 위치 선택 1차 기본 (현재 페이지 사이트) */
+    preferredLocationSite?: InventorySite;
     disabled?: boolean;
     /** 모바일 카메라/앨범 열기 직전 호출 (복귀 시 패널 닫힘 방지) */
     onPickFile?: () => void;
@@ -445,6 +700,7 @@ export default function InventoryItemForm({
     onChange,
     categories,
     locations,
+    preferredLocationSite = "factory",
     disabled = false,
     onPickFile,
 }: InventoryItemFormProps) {
@@ -655,6 +911,7 @@ export default function InventoryItemForm({
                 {
                     key: `new-${Date.now()}`,
                     locationId: "",
+                    site: preferredLocationSite,
                     slotCode: "",
                     quantity: "0",
                 },
@@ -927,12 +1184,7 @@ export default function InventoryItemForm({
 
             <div>
                 <div className="flex items-center justify-between mb-2">
-                    <p className="text-sm font-medium text-gray-700">
-                        보관 위치
-                        {quantityField?.unit || values.unit
-                            ? ` · 수량(${quantityField?.unit || values.unit})`
-                            : ""}
-                    </p>
+                    <p className="text-sm font-medium text-gray-700">보관 위치</p>
                     <Button
                         type="button"
                         variant="ghost"
@@ -946,45 +1198,40 @@ export default function InventoryItemForm({
                 </div>
                 <div className="flex flex-col gap-3">
                     {values.stocks.map((stock, index) => (
-                        <div
-                            key={stock.key}
-                            className="rounded-xl border border-gray-200 p-3 flex flex-col gap-2"
-                        >
-                            <Select
-                                label="위치"
-                                placeholder="미지정"
+                        <div key={stock.key} className="flex items-start gap-2">
+                            <LocationCascadePicker
+                                locations={locations}
                                 value={stock.locationId}
-                                onChange={(locationId) => updateStock(index, { locationId })}
-                                options={locations.map((l) => ({
-                                    value: l.id,
-                                    label: l.name,
-                                }))}
-                                fullWidth
+                                site={stock.site ?? preferredLocationSite}
+                                preferredSite={preferredLocationSite}
                                 disabled={disabled}
+                                onSiteChange={(nextSite) =>
+                                    updateStock(index, {
+                                        site: nextSite,
+                                        locationId: "",
+                                        slotCode: "",
+                                    })
+                                }
+                                onChange={(locationId) => {
+                                    const loc = locations.find(
+                                        (l) => l.id === locationId
+                                    );
+                                    updateStock(index, {
+                                        locationId,
+                                        slotCode: "",
+                                        ...(loc ? { site: loc.site } : {}),
+                                    });
+                                }}
                             />
-                            <div className="grid grid-cols-2 gap-2">
-                                <Input
-                                    label="칸 번호"
-                                    value={stock.slotCode}
-                                    onChange={(slotCode) => updateStock(index, { slotCode })}
-                                    placeholder="예: A-01-03"
-                                    disabled={disabled}
-                                />
-                                <Input
-                                    label="수량"
-                                    value={stock.quantity}
-                                    onChange={(quantity) => updateStock(index, { quantity })}
-                                    disabled={disabled}
-                                />
-                            </div>
                             {values.stocks.length > 1 && (
                                 <button
                                     type="button"
-                                    className="text-xs text-red-500 self-end disabled:opacity-50"
+                                    className="mt-2 shrink-0 px-1 text-xs text-red-500 disabled:opacity-50"
                                     disabled={disabled}
                                     onClick={() => removeStock(index)}
+                                    title="이 위치 삭제"
                                 >
-                                    이 위치 삭제
+                                    삭제
                                 </button>
                             )}
                         </div>

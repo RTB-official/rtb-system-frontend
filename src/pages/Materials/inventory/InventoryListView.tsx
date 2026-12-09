@@ -3,16 +3,16 @@ import Table, { type TableColumn } from "../../../components/common/Table";
 import Pagination from "../../../components/common/Pagination";
 import {
     inventoryStatusLabel,
-    type InventoryItemListRow,
+    type InventoryItemStockListRow,
 } from "../../../lib/inventoryApi";
 
 interface InventoryListViewProps {
-    items: InventoryItemListRow[];
+    rows: InventoryItemStockListRow[];
     viewMode: "list" | "card";
     page: number;
     pageSize: number;
     onPageChange: (page: number) => void;
-    onSelect: (item: InventoryItemListRow) => void;
+    onSelect: (itemId: string, stockId: string | null) => void;
 }
 
 function Thumb({ url, name }: { url: string | null; name: string }) {
@@ -35,54 +35,57 @@ function Thumb({ url, name }: { url: string | null; name: string }) {
 }
 
 function MobileListRow({
-    item,
+    row,
     onSelect,
 }: {
-    item: InventoryItemListRow;
-    onSelect: (item: InventoryItemListRow) => void;
+    row: InventoryItemStockListRow;
+    onSelect: (itemId: string, stockId: string | null) => void;
 }) {
-    const status = inventoryStatusLabel(item.status);
+    const status = inventoryStatusLabel(row.status, row.site);
     return (
         <button
             type="button"
-            onClick={() => onSelect(item)}
+            onClick={() => onSelect(row.itemId, row.stockId)}
             className="w-full text-left px-3 py-3 flex gap-3 hover:bg-gray-50 active:bg-gray-50 transition-colors"
         >
-            <Thumb url={item.thumbUrl} name={item.name} />
+            <Thumb url={row.thumbUrl} name={row.name} />
             <div className="min-w-0 flex-1">
                 <div className="flex items-start justify-between gap-2">
                     <p className="min-w-0 font-medium text-gray-900 truncate">
-                        {item.name}{" "}
+                        {row.name}{" "}
                         <span className="tabular-nums">
-                            {item.totalQuantity}
-                            {item.unit}
+                            {row.quantity}
+                            {row.unit}
                         </span>
                     </p>
                     <Chip color={status.color} variant="solid" size="sm">
                         {status.label}
                     </Chip>
                 </div>
-                {item.spec ? (
-                    <p className="mt-0.5 text-xs text-gray-500 truncate">{item.spec}</p>
+                {row.spec ? (
+                    <p className="mt-0.5 text-xs text-gray-500 truncate">{row.spec}</p>
                 ) : null}
+                <p className="mt-0.5 text-xs text-gray-500 truncate">
+                    {row.locationLabel}
+                </p>
             </div>
         </button>
     );
 }
 
 export default function InventoryListView({
-    items,
+    rows,
     viewMode,
     page,
     pageSize,
     onPageChange,
     onSelect,
 }: InventoryListViewProps) {
-    const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+    const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
     const safePage = Math.min(page, totalPages);
-    const pageItems = items.slice((safePage - 1) * pageSize, safePage * pageSize);
+    const pageRows = rows.slice((safePage - 1) * pageSize, safePage * pageSize);
 
-    const columns: TableColumn<InventoryItemListRow>[] = [
+    const columns: TableColumn<InventoryItemStockListRow>[] = [
         {
             key: "thumb",
             label: "사진",
@@ -115,7 +118,7 @@ export default function InventoryListView({
             render: (value) => value || "—",
         },
         {
-            key: "totalQuantity",
+            key: "quantity",
             label: "수량",
             width: "8%",
             align: "right",
@@ -126,7 +129,7 @@ export default function InventoryListView({
             width: "7%",
         },
         {
-            key: "primaryLocationLabel",
+            key: "locationLabel",
             label: "현재 위치",
             width: "16%",
             render: (value) => <span className="text-gray-700">{value}</span>,
@@ -136,7 +139,7 @@ export default function InventoryListView({
             label: "상태",
             width: "11%",
             render: (_, row) => {
-                const status = inventoryStatusLabel(row.status);
+                const status = inventoryStatusLabel(row.status, row.site);
                 return (
                     <Chip color={status.color} variant="solid" size="md">
                         {status.label}
@@ -152,7 +155,7 @@ export default function InventoryListView({
     ];
 
     const pagination =
-        items.length > pageSize ? (
+        rows.length > pageSize ? (
             <Pagination
                 currentPage={safePage}
                 totalPages={totalPages}
@@ -163,34 +166,34 @@ export default function InventoryListView({
     if (viewMode === "card") {
         return (
             <div className="flex flex-col gap-4">
-                {pageItems.length === 0 ? (
+                {pageRows.length === 0 ? (
                     <div className="rounded-2xl border border-gray-200 px-4 py-12 text-center text-gray-400">
                         등록된 자재가 없습니다.
                     </div>
                 ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 md:gap-4">
-                        {pageItems.map((item) => {
-                            const status = inventoryStatusLabel(item.status);
+                        {pageRows.map((row) => {
+                            const status = inventoryStatusLabel(row.status, row.site);
                             return (
                                 <button
-                                    key={item.id}
+                                    key={row.rowKey}
                                     type="button"
-                                    onClick={() => onSelect(item)}
+                                    onClick={() => onSelect(row.itemId, row.stockId)}
                                     className="text-left rounded-2xl border border-gray-200 bg-white p-3 md:p-4 hover:border-gray-300 hover:shadow-sm transition"
                                 >
                                     <div className="flex items-start justify-between gap-2 mb-3">
                                         <Chip color="gray-500" variant="solid" size="sm">
-                                            {item.categoryName || "미분류"}
+                                            {row.categoryName || "미분류"}
                                         </Chip>
                                         <Chip color={status.color} variant="solid" size="sm">
                                             {status.label}
                                         </Chip>
                                     </div>
                                     <div className="aspect-[4/3] rounded-xl bg-gray-50 overflow-hidden mb-3">
-                                        {item.thumbUrl ? (
+                                        {row.thumbUrl ? (
                                             <img
-                                                src={item.thumbUrl}
-                                                alt={item.name}
+                                                src={row.thumbUrl}
+                                                alt={row.name}
                                                 loading="lazy"
                                                 decoding="async"
                                                 className="h-full w-full object-cover"
@@ -202,18 +205,18 @@ export default function InventoryListView({
                                         )}
                                     </div>
                                     <p className="font-semibold text-gray-900 truncate">
-                                        {item.name}
+                                        {row.name}
                                     </p>
                                     <p className="text-xs text-gray-500 mt-1 truncate">
-                                        {item.spec || "규격 없음"}
+                                        {row.spec || "규격 없음"}
                                     </p>
                                     <div className="mt-3 flex items-center justify-between text-sm">
                                         <span className="text-gray-700">
-                                            수량 {item.totalQuantity} {item.unit}
+                                            수량 {row.quantity} {row.unit}
                                         </span>
                                     </div>
                                     <p className="mt-1 text-xs text-gray-500 truncate">
-                                        {item.primaryLocationLabel}
+                                        {row.locationLabel}
                                     </p>
                                 </button>
                             );
@@ -227,29 +230,31 @@ export default function InventoryListView({
 
     return (
         <div className="flex flex-col gap-4">
-            {/* 모바일: 컴팩트 리스트 */}
             <div className="md:hidden rounded-2xl border border-gray-200 bg-white overflow-hidden divide-y divide-gray-100">
-                {pageItems.length === 0 ? (
+                {pageRows.length === 0 ? (
                     <div className="px-4 py-12 text-center text-gray-400">
                         등록된 자재가 없습니다.
                     </div>
                 ) : (
-                    pageItems.map((item) => (
-                        <MobileListRow key={item.id} item={item} onSelect={onSelect} />
+                    pageRows.map((row) => (
+                        <MobileListRow
+                            key={row.rowKey}
+                            row={row}
+                            onSelect={onSelect}
+                        />
                     ))
                 )}
             </div>
 
-            {/* 태블릿 이상: 기존 테이블 */}
             <div className="hidden md:block">
                 <Table
                     columns={columns}
-                    data={pageItems}
-                    rowKey="id"
-                    onRowClick={(row) => onSelect(row)}
+                    data={pageRows}
+                    rowKey="rowKey"
+                    onRowClick={(row) => onSelect(row.itemId, row.stockId)}
                     emptyText="등록된 자재가 없습니다."
                     pagination={
-                        items.length > pageSize
+                        rows.length > pageSize
                             ? {
                                   currentPage: safePage,
                                   totalPages,
@@ -260,7 +265,7 @@ export default function InventoryListView({
                 />
             </div>
 
-            {pageItems.length > 0 ? <div className="md:hidden">{pagination}</div> : null}
+            {pageRows.length > 0 ? <div className="md:hidden">{pagination}</div> : null}
         </div>
     );
 }

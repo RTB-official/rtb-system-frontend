@@ -8,10 +8,12 @@ import { useToast } from "../../../components/ui/ToastProvider";
 import { useAuth } from "../../../store/auth";
 import {
     buildInventoryItemSpecLabel,
+    computeItemStatus,
     createInventoryItem,
     deleteInventoryItem,
     fetchInventoryItemDetail,
     flattenInventoryCategories,
+    formatInventoryPrimaryLocationLabel,
     inventoryStatusLabel,
     isInventoryQuantityFormField,
     resolveInventoryCategoryFormButtonGroups,
@@ -25,8 +27,12 @@ import {
 } from "../../../lib/inventoryApi";
 import InventoryItemForm, {
     createEmptyInventoryItemFormValues,
+    formatInventoryStockLocationBadge,
     type InventoryItemFormValues,
 } from "./InventoryItemForm";
+import InventoryLocationMovePopover, {
+    type InventoryStockMoveDraft,
+} from "./InventoryLocationMovePopover";
 import InventoryMasterManageSidePanel, {
     type InventoryMasterManageHandle,
 } from "./InventoryMasterManageSidePanel";
@@ -35,10 +41,14 @@ interface InventoryItemSidePanelProps {
     site: InventorySite;
     /** 상세/수정: 아이템 id. 등록 모드일 때는 null */
     itemId: string | null;
+    /** 목록에서 누른 재고 행 — 헤더 배지를 해당 위치만 표시 */
+    focusStockId?: string | null;
     /** true면 등록 사이드패널 오픈 */
     createMode: boolean;
     categories: InventoryCategory[];
     locations: InventoryLocation[];
+    /** 위치 선택 1차 기본값 (현재 페이지 사이트) */
+    preferredLocationSite?: InventorySite;
     itemCountByCategoryId: Map<string, number>;
     itemCountByLocationId: Map<string, number>;
     isAdmin: boolean;
@@ -46,7 +56,18 @@ interface InventoryItemSidePanelProps {
     onChanged: () => void;
 }
 
-function detailToFormValues(detail: InventoryItemDetail): InventoryItemFormValues {
+function detailToFormValues(
+    detail: InventoryItemDetail,
+    fallbackSite: InventorySite,
+    locations: InventoryLocation[] = []
+): InventoryItemFormValues {
+    const resolveSite = (locationId: string | null | undefined): InventorySite => {
+        if (locationId) {
+            const loc = locations.find((l) => l.id === locationId);
+            if (loc) return loc.site;
+        }
+        return detail.site ?? fallbackSite;
+    };
     return {
         name: detail.name,
         spec: detail.spec,
@@ -63,6 +84,7 @@ function detailToFormValues(detail: InventoryItemDetail): InventoryItemFormValue
                       key: s.id,
                       id: s.id,
                       locationId: s.locationId ?? "",
+                      site: resolveSite(s.locationId),
                       slotCode: s.slotCode,
                       quantity: String(s.quantity),
                   }))
@@ -70,6 +92,7 @@ function detailToFormValues(detail: InventoryItemDetail): InventoryItemFormValue
                       {
                           key: `new-${Date.now()}`,
                           locationId: "",
+                          site: detail.site ?? fallbackSite,
                           slotCode: "",
                           quantity: "0",
                       },
@@ -88,9 +111,11 @@ function revokePreviews(values: InventoryItemFormValues) {
 export default function InventoryItemSidePanel({
     site,
     itemId,
+    focusStockId = null,
     createMode,
     categories,
     locations,
+    preferredLocationSite,
     itemCountByCategoryId,
     itemCountByLocationId,
     isAdmin,
@@ -109,6 +134,10 @@ export default function InventoryItemSidePanel({
     const [deleteOpen, setDeleteOpen] = useState(false);
     const [deleting, setDeleting] = useState(false);
     const [categoryManageOpen, setCategoryManageOpen] = useState(false);
+    const [locationPopoverStockId, setLocationPopoverStockId] = useState<
+        string | null
+    >(null);
+    const [locationMoving, setLocationMoving] = useState(false);
     const wasCreateModeRef = useRef(false);
     const pickingFileRef = useRef(false);
     const pickingFileTimerRef = useRef<number | null>(null);
@@ -151,7 +180,14 @@ export default function InventoryItemSidePanel({
             if (!wasCreateModeRef.current) {
                 setDetail(null);
                 setEditing(true);
-                setForm(createEmptyInventoryItemFormValues());
+                const blank = createEmptyInventoryItemFormValues();
+                setForm({
+                    ...blank,
+                    stocks: blank.stocks.map((s) => ({
+                        ...s,
+                        site: preferredLocationSite ?? site,
+                    })),
+                });
                 setLoading(false);
                 setCategoryManageOpen(false);
             }
@@ -162,7 +198,10 @@ export default function InventoryItemSidePanel({
     }, [createMode]);
 
     useEffect(() => {
-        if (!isOpen) setCategoryManageOpen(false);
+        if (!isOpen) {
+            setCategoryManageOpen(false);
+            setLocationPopoverStockId(null);
+        }
     }, [isOpen]);
 
     // 모바일에서 배경 스크롤이 전환을 끊지 않도록
@@ -222,21 +261,35 @@ export default function InventoryItemSidePanel({
         // eslint-disable-next-line react-hooks/exhaustive-deps -- unmount cleanup only
     }, []);
 
+    const defaultLocationSite = preferredLocationSite ?? site;
+
+    const emptyForm = (): InventoryItemFormValues => {
+        const next = createEmptyInventoryItemFormValues();
+        return {
+            ...next,
+            stocks: next.stocks.map((s) => ({
+                ...s,
+                site: defaultLocationSite,
+            })),
+        };
+    };
+
     const startEdit = () => {
         if (!detail) return;
         revokePreviews(form);
-        setForm(detailToFormValues(detail));
+        setLocationPopoverStockId(null);
+        setForm(detailToFormValues(detail, defaultLocationSite, locations));
         setEditing(true);
     };
 
     const cancelEdit = () => {
         revokePreviews(form);
         if (isCreate) {
-            setForm(createEmptyInventoryItemFormValues());
+            setForm(emptyForm());
             onClose();
             return;
         }
-        setForm(createEmptyInventoryItemFormValues());
+        setForm(emptyForm());
         setEditing(false);
     };
 
@@ -362,11 +415,128 @@ export default function InventoryItemSidePanel({
         }
     };
 
-    const status = detail ? inventoryStatusLabel(detail.status) : null;
+    const handleLocationMove = async (nextStocks: InventoryStockMoveDraft[]) => {
+        if (!detail) return;
+        setLocationMoving(true);
+        try {
+            await updateInventoryItem(detail.id, {
+                name: detail.name,
+                spec: detail.spec,
+                categoryId: detail.categoryId,
+                unit: detail.unit,
+                minQuantity: detail.minQuantity,
+                note: detail.note,
+                formData: detail.formData,
+                stocks: nextStocks,
+            });
+            const refreshed = await fetchInventoryItemDetail(
+                detail.id,
+                categories.length > 0 ? { categories } : {}
+            );
+            setDetail(refreshed);
+            setLocationPopoverStockId(null);
+            showSuccess("위치가 변경되었습니다.");
+            onChanged();
+        } catch (error) {
+            showError(
+                error instanceof Error
+                    ? error.message
+                    : "위치를 변경하지 못했습니다."
+            );
+        } finally {
+            setLocationMoving(false);
+        }
+    };
+
     const title = isCreate
         ? "자재 등록"
-        : detail?.name || "자재 상세";
+        : detail?.name || form.name || "자재 상세";
     const showForm = isCreate || editing;
+
+    const detailStocksForHeader = (() => {
+        if (!detail) return [];
+        if (detail.stocks.length === 0) return [];
+        if (focusStockId) {
+            const focused = detail.stocks.filter((s) => s.id === focusStockId);
+            if (focused.length > 0) return focused;
+        }
+        return detail.stocks;
+    })();
+
+    const headerLocationBadges = showForm
+        ? form.stocks.map((stock) =>
+              formatInventoryStockLocationBadge(
+                  stock,
+                  locations,
+                  stock.site ?? defaultLocationSite
+              )
+          )
+        : detail
+          ? detailStocksForHeader.length > 0
+              ? detailStocksForHeader.map((stock) => {
+                    const loc = stock.locationId
+                        ? locations.find((l) => l.id === stock.locationId)
+                        : null;
+                    return formatInventoryStockLocationBadge(
+                        {
+                            locationId: stock.locationId ?? "",
+                            site: loc?.site ?? stock.locationSite ?? detail.site,
+                        },
+                        locations,
+                        detail.site
+                    );
+                })
+              : [
+                    formatInventoryStockLocationBadge(
+                        { locationId: "", site: detail.site },
+                        locations,
+                        detail.site
+                    ),
+                ]
+          : [];
+
+    const liveFormStatus = (() => {
+        if (!showForm) return null;
+        const totalQty = form.stocks.reduce(
+            (sum, s) => sum + (Number(s.quantity.replace(/,/g, "")) || 0),
+            0
+        );
+        const minQty = Number(form.minQuantity) || 0;
+        const hasUnlocated =
+            form.stocks.length === 0 ||
+            form.stocks.some((s) => !s.locationId);
+        return inventoryStatusLabel(
+            computeItemStatus(totalQty, minQty, hasUnlocated),
+            defaultLocationSite
+        );
+    })();
+
+    const status = showForm
+        ? liveFormStatus
+        : detail
+          ? (() => {
+                const focused =
+                    focusStockId
+                        ? detail.stocks.find((s) => s.id === focusStockId)
+                        : null;
+                if (focused) {
+                    const rowSite =
+                        focused.locationSite ??
+                        (focused.locationId
+                            ? locations.find((l) => l.id === focused.locationId)
+                                  ?.site
+                            : null) ??
+                        detail.site;
+                    const rowStatus = !focused.locationId
+                        ? ("unlocated" as const)
+                        : detail.totalQuantity <= detail.minQuantity
+                          ? ("low" as const)
+                          : ("normal" as const);
+                    return inventoryStatusLabel(rowStatus, rowSite);
+                }
+                return inventoryStatusLabel(detail.status, detail.site);
+            })()
+          : null;
     const detailCategory = detail?.categoryId
         ? flattenInventoryCategories(categories).find((c) => c.id === detail.categoryId) ??
           null
@@ -444,17 +614,88 @@ export default function InventoryItemSidePanel({
                     }`}
                 >
                 <div className="flex items-center justify-between gap-3 border-b border-gray-200 px-4 py-4 sm:px-6">
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex items-center gap-2">
                         <h2 className="text-lg font-semibold text-gray-900 truncate">
                             {title}
                         </h2>
-                        {!isCreate && status && (
-                            <div className="mt-1">
-                                <Chip color={status.color} variant="solid" size="sm">
-                                    {status.label}
-                                </Chip>
-                            </div>
-                        )}
+                        <div className="relative flex min-w-0 flex-wrap items-center gap-1.5 shrink-0">
+                            {headerLocationBadges.map((badge, index) => {
+                                const stockForBadge =
+                                    !showForm && detailStocksForHeader.length > 0
+                                        ? detailStocksForHeader[index] ?? null
+                                        : null;
+                                const popoverOpen =
+                                    !!stockForBadge &&
+                                    locationPopoverStockId === stockForBadge.id;
+                                return (
+                                    <div
+                                        key={`loc-${index}-${badge.label}`}
+                                        className="relative"
+                                        {...(stockForBadge
+                                            ? { "data-location-badge": true }
+                                            : {})}
+                                    >
+                                        <Chip
+                                            color={
+                                                badge.located
+                                                    ? "green-500"
+                                                    : "orange-500"
+                                            }
+                                            variant="solid"
+                                            size="sm"
+                                            className={
+                                                stockForBadge
+                                                    ? "cursor-pointer"
+                                                    : undefined
+                                            }
+                                            onClick={
+                                                stockForBadge
+                                                    ? () =>
+                                                          setLocationPopoverStockId(
+                                                              (prev) =>
+                                                                  prev ===
+                                                                  stockForBadge.id
+                                                                      ? null
+                                                                      : stockForBadge.id
+                                                          )
+                                                    : undefined
+                                            }
+                                        >
+                                            {badge.label}
+                                        </Chip>
+                                        {stockForBadge ? (
+                                            <InventoryLocationMovePopover
+                                                open={popoverOpen}
+                                                onClose={() =>
+                                                    setLocationPopoverStockId(null)
+                                                }
+                                                locations={locations}
+                                                preferredSite={
+                                                    preferredLocationSite ?? site
+                                                }
+                                                stocks={detail!.stocks}
+                                                sourceStock={stockForBadge}
+                                                unit={detail!.unit}
+                                                disabled={locationMoving}
+                                                saving={locationMoving}
+                                                onConfirm={handleLocationMove}
+                                            />
+                                        ) : null}
+                                    </div>
+                                );
+                            })}
+                            {status &&
+                                status.label !== "위치 미지정" &&
+                                !headerLocationBadges.some((b) => !b.located) && (
+                                    <Chip
+                                        color={status.color}
+                                        variant="solid"
+                                        size="sm"
+                                    >
+                                        {status.label}
+                                    </Chip>
+                                )}
+                        </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
                         <button
@@ -501,6 +742,7 @@ export default function InventoryItemSidePanel({
                             onChange={handleFormChange}
                             categories={categories}
                             locations={locations}
+                            preferredLocationSite={preferredLocationSite ?? site}
                             disabled={saving}
                             onPickFile={markPickingFile}
                         />
@@ -632,7 +874,10 @@ export default function InventoryItemSidePanel({
                                     <dd className="flex flex-col gap-2">
                                         {detail.stocks.length === 0 ? (
                                             <span className="font-medium text-gray-900">
-                                                위치 미지정
+                                                {formatInventoryPrimaryLocationLabel(
+                                                    detail.site,
+                                                    null
+                                                )}
                                             </span>
                                         ) : (
                                             detail.stocks.map((stock) => (
@@ -641,10 +886,13 @@ export default function InventoryItemSidePanel({
                                                     className="rounded-xl border border-gray-100 px-3 py-2 flex justify-between gap-2"
                                                 >
                                                     <span className="text-gray-800">
-                                                        {stock.locationName || "위치 미지정"}
-                                                        {stock.slotCode
-                                                            ? ` · ${stock.slotCode}`
-                                                            : ""}
+                                                        {formatInventoryPrimaryLocationLabel(
+                                                            detail.site,
+                                                            stock.locationId
+                                                                ? stock.locationName
+                                                                : null,
+                                                            stock.slotCode
+                                                        )}
                                                     </span>
                                                     <span className="font-medium text-gray-900 shrink-0">
                                                         {stock.quantity} {detail.unit}

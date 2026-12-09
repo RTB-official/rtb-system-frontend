@@ -5,7 +5,7 @@ const PHOTO_BUCKET = "inventory-item-photos";
 
 export type InventoryLocationKind = "zone" | "shelf" | "other";
 export type InventoryItemStatus = "normal" | "low" | "unlocated";
-export type InventorySite = "factory" | "ulsan";
+export type InventorySite = "factory" | "workteam";
 
 export interface InventoryCategoryFormField {
     id: string;
@@ -382,6 +382,58 @@ export interface InventoryLocation {
     site: InventorySite;
 }
 
+/** UI 1차(공장/작업팀) 제외 — DB 루트=2차, 자식=3차, 손자=4차 */
+export const INVENTORY_LOCATION_MAX_DEPTH = 3;
+
+export function getInventoryLocationDepth(
+    locations: InventoryLocation[],
+    locationId: string
+): number {
+    const byId = new Map(locations.map((l) => [l.id, l]));
+    let depth = 0;
+    let cur: string | null | undefined = locationId;
+    const seen = new Set<string>();
+    while (cur) {
+        if (seen.has(cur)) break;
+        seen.add(cur);
+        depth += 1;
+        cur = byId.get(cur)?.parentId ?? null;
+        if (depth > INVENTORY_LOCATION_MAX_DEPTH + 2) break;
+    }
+    return depth;
+}
+
+export function flattenInventoryLocations(
+    locations: InventoryLocation[],
+    site?: InventorySite
+): Array<InventoryLocation & { depth: number; pathLabel: string }> {
+    const scoped = site ? locations.filter((l) => l.site === site) : locations;
+    const children = new Map<string | null, InventoryLocation[]>();
+    for (const loc of scoped) {
+        const key = loc.parentId;
+        const list = children.get(key) ?? [];
+        list.push(loc);
+        children.set(key, list);
+    }
+    for (const list of children.values()) {
+        list.sort(
+            (a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, "ko")
+        );
+    }
+    const out: Array<InventoryLocation & { depth: number; pathLabel: string }> = [];
+    const walk = (parentId: string | null, depth: number, prefix: string[]) => {
+        for (const loc of children.get(parentId) ?? []) {
+            const path = [...prefix, loc.name];
+            out.push({ ...loc, depth, pathLabel: path.join(" › ") });
+            if (depth < INVENTORY_LOCATION_MAX_DEPTH) {
+                walk(loc.id, depth + 1, path);
+            }
+        }
+    };
+    walk(null, 1, []);
+    return out;
+}
+
 export interface InventoryPhoto {
     id: string;
     storagePath: string;
@@ -395,8 +447,28 @@ export interface InventoryStock {
     id: string;
     locationId: string | null;
     locationName: string | null;
+    /** 위치가 속한 사이트 (공장/작업팀). 없으면 아이템 site 사용 */
+    locationSite: InventorySite | null;
     slotCode: string;
     quantity: number;
+}
+
+/** 목록용: 같은 자재라도 보관 위치(재고)마다 별도 행 */
+export interface InventoryItemStockListRow {
+    rowKey: string;
+    itemId: string;
+    stockId: string | null;
+    name: string;
+    spec: string;
+    /** 배지·위치 문구용 사이트 (해당 재고 위치 기준) */
+    site: InventorySite;
+    categoryName: string | null;
+    unit: string;
+    quantity: number;
+    locationLabel: string;
+    status: InventoryItemStatus;
+    thumbUrl: string | null;
+    updatedAtLabel: string;
 }
 
 export interface InventoryItemFormData {
@@ -911,9 +983,21 @@ export function computeItemStatus(
     return "normal";
 }
 
-export function inventoryStatusLabel(status: InventoryItemStatus) {
+export function inventorySiteLabel(site: InventorySite): string {
+    return site === "workteam" ? "작업팀" : "공장";
+}
+
+export function inventoryStatusLabel(
+    status: InventoryItemStatus,
+    site?: InventorySite
+) {
     if (status === "low") return { label: "부족", color: "red-500" };
-    if (status === "unlocated") return { label: "위치 미지정", color: "orange-500" };
+    if (status === "unlocated") {
+        return {
+            label: site ? inventorySiteLabel(site) : "위치 미지정",
+            color: "orange-500",
+        };
+    }
     return { label: "정상", color: "green-500" };
 }
 
@@ -922,7 +1006,19 @@ function locationLabel(locationName: string | null, slotCode: string) {
     if (locationName && slot) return `${locationName} ${slot}`;
     if (locationName) return locationName;
     if (slot) return slot;
-    return "위치 미지정";
+    return "";
+}
+
+/** 리스트·배지용 현재 위치 문구 (1차 사이트 ~ 세부 위치) */
+export function formatInventoryPrimaryLocationLabel(
+    site: InventorySite,
+    locationName: string | null | undefined,
+    slotCode = ""
+): string {
+    const siteLabel = inventorySiteLabel(site);
+    const loc = locationLabel(locationName ?? null, slotCode);
+    if (!loc) return siteLabel;
+    return `${siteLabel} · ${loc}`;
 }
 
 const SIGNED_URL_TTL_SEC = 60 * 60 * 12;
@@ -1393,7 +1489,9 @@ export async function moveInventoryCategory(
 }
 
 function normalizeInventorySite(value: unknown): InventorySite {
-    return value === "ulsan" ? "ulsan" : "factory";
+    // 구 site 키 ulsan → workteam(작업팀)
+    if (value === "workteam" || value === "ulsan") return "workteam";
+    return "factory";
 }
 
 export async function fetchInventoryLocations(site?: InventorySite): Promise<InventoryLocation[]> {
@@ -1424,13 +1522,34 @@ export async function createInventoryLocation(input: {
     const trimmed = input.name.trim();
     if (!trimmed) throw new Error("위치명을 입력해 주세요.");
     const site = normalizeInventorySite(input.site);
+    const parentId = input.parentId || null;
+    let parentDepth = 0;
+    if (parentId) {
+        const locations = await fetchInventoryLocations();
+        const parent = locations.find((l) => l.id === parentId);
+        if (!parent) throw new Error("상위 위치를 찾을 수 없습니다.");
+        if (parent.site !== site) {
+            throw new Error("상위 위치와 사이트가 일치하지 않습니다.");
+        }
+        parentDepth = getInventoryLocationDepth(locations, parentId);
+        if (parentDepth >= INVENTORY_LOCATION_MAX_DEPTH) {
+            throw new Error("보관 위치는 더 이상 하위를 만들 수 없습니다.");
+        }
+    }
+    const kind =
+        input.kind ||
+        (parentDepth >= 2
+            ? ("other" as InventoryLocationKind)
+            : parentId
+              ? ("shelf" as InventoryLocationKind)
+              : ("zone" as InventoryLocationKind));
     const { data, error } = await supabase
         .from("inventory_locations")
         .insert({
             site,
             name: trimmed,
-            kind: input.kind || "zone",
-            parent_id: input.parentId || null,
+            kind,
+            parent_id: parentId,
             sort_order: 999,
         })
         .select("id, parent_id, name, kind, sort_order, site")
@@ -1446,7 +1565,52 @@ export async function createInventoryLocation(input: {
     };
 }
 
+export async function updateInventoryLocationName(
+    locationId: string,
+    name: string
+): Promise<InventoryLocation> {
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("위치명을 입력해 주세요.");
+    const { data, error } = await supabase
+        .from("inventory_locations")
+        .update({ name: trimmed })
+        .eq("id", locationId)
+        .select("id, parent_id, name, kind, sort_order, site")
+        .single();
+    if (error || !data) throw new Error(error?.message || "위치명 변경에 실패했습니다.");
+    return {
+        id: data.id,
+        parentId: data.parent_id,
+        name: data.name,
+        kind: (data.kind as InventoryLocationKind) || "zone",
+        sortOrder: data.sort_order ?? 0,
+        site: normalizeInventorySite(data.site),
+    };
+}
+
+function collectInventoryLocationDescendantIds(
+    locations: InventoryLocation[],
+    locationId: string
+): string[] {
+    const children = locations.filter((l) => l.parentId === locationId);
+    return children.flatMap((child) => [
+        ...collectInventoryLocationDescendantIds(locations, child.id),
+        child.id,
+    ]);
+}
+
 export async function deleteInventoryLocation(locationId: string): Promise<void> {
+    const locations = await fetchInventoryLocations();
+    const descendantIds = collectInventoryLocationDescendantIds(locations, locationId);
+    if (descendantIds.length > 0) {
+        const { error: childError } = await supabase
+            .from("inventory_locations")
+            .delete()
+            .in("id", descendantIds);
+        if (childError) {
+            throw new Error(childError.message || "하위 위치 삭제에 실패했습니다.");
+        }
+    }
     const { error } = await supabase.from("inventory_locations").delete().eq("id", locationId);
     if (error) throw new Error(error.message || "보관 위치 삭제에 실패했습니다.");
 }
@@ -1469,7 +1633,10 @@ type RawItem = {
         location_id: string | null;
         slot_code: string | null;
         quantity: number | string | null;
-        inventory_locations: { id: string; name: string } | { id: string; name: string }[] | null;
+        inventory_locations:
+            | { id: string; name: string; site?: string | null }
+            | { id: string; name: string; site?: string | null }[]
+            | null;
     }> | null;
     inventory_item_photos: Array<{
         id: string;
@@ -1488,10 +1655,20 @@ function categoryFromJoin(
 }
 
 function locationFromJoin(
-    join: { id: string; name: string } | { id: string; name: string }[] | null | undefined
-): { id: string; name: string } | null {
+    join:
+        | { id: string; name: string; site?: string | null }
+        | { id: string; name: string; site?: string | null }[]
+        | null
+        | undefined
+): { id: string; name: string; site: InventorySite | null } | null {
     if (!join) return null;
-    return Array.isArray(join) ? join[0] ?? null : join;
+    const row = Array.isArray(join) ? join[0] ?? null : join;
+    if (!row) return null;
+    return {
+        id: row.id,
+        name: row.name,
+        site: row.site != null ? normalizeInventorySite(row.site) : null,
+    };
 }
 
 function mapRawItem(row: RawItem, signedByPath: Map<string, string>): InventoryItemListRow {
@@ -1502,6 +1679,7 @@ function mapRawItem(row: RawItem, signedByPath: Map<string, string>): InventoryI
             id: stock.id,
             locationId: stock.location_id,
             locationName: loc?.name ?? null,
+            locationSite: loc?.site ?? null,
             slotCode: stock.slot_code?.trim() || "",
             quantity: toNumber(stock.quantity),
         };
@@ -1512,11 +1690,14 @@ function mapRawItem(row: RawItem, signedByPath: Map<string, string>): InventoryI
     const minQuantity = toNumber(row.min_quantity);
     const finalStatus = computeItemStatus(totalQuantity, minQuantity, hasUnlocated);
 
+    const site = normalizeInventorySite(row.site);
     const primaryStock =
         stocks.find((s) => s.locationId) ?? stocks[0] ?? null;
-    const primary = primaryStock
-        ? locationLabel(primaryStock.locationName, primaryStock.slotCode)
-        : "위치 미지정";
+    const primary = formatInventoryPrimaryLocationLabel(
+        site,
+        primaryStock?.locationId ? primaryStock.locationName : null,
+        primaryStock?.locationId ? primaryStock.slotCode : ""
+    );
 
     const photos = [...(row.inventory_item_photos ?? [])].sort(
         (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)
@@ -1527,7 +1708,7 @@ function mapRawItem(row: RawItem, signedByPath: Map<string, string>): InventoryI
         id: row.id,
         name: row.name,
         spec: row.spec?.trim() || "",
-        site: normalizeInventorySite(row.site),
+        site,
         categoryId: category?.id ?? row.category_id,
         categoryName: category?.name ?? null,
         unit: row.unit?.trim() || "EA",
@@ -1551,7 +1732,7 @@ const ITEM_SELECT = `
   inventory_categories ( id, name ),
   inventory_stocks (
     id, location_id, slot_code, quantity,
-    inventory_locations ( id, name )
+    inventory_locations ( id, name, site )
   ),
   inventory_item_photos ( id, storage_path, file_name, content_type, sort_order )
 `;
@@ -1561,7 +1742,7 @@ const ITEM_SELECT_WITH_META = `
   inventory_categories ( id, name ),
   inventory_stocks (
     id, location_id, slot_code, quantity,
-    inventory_locations ( id, name )
+    inventory_locations ( id, name, site )
   ),
   inventory_item_photos ( id, storage_path, file_name, content_type, sort_order )
 `;
@@ -1603,7 +1784,10 @@ export function filterInventoryItems(
                 item.name.toLowerCase().includes(search) ||
                 item.spec.toLowerCase().includes(search) ||
                 (item.categoryName ?? "").toLowerCase().includes(search) ||
-                item.primaryLocationLabel.toLowerCase().includes(search)
+                item.primaryLocationLabel.toLowerCase().includes(search) ||
+                item.stocks.some((s) =>
+                    (s.locationName ?? "").toLowerCase().includes(search)
+                )
         );
     }
     if (filters.categoryId) {
@@ -1620,6 +1804,83 @@ export function filterInventoryItems(
         items = items.filter((item) => item.status === filters.status);
     }
     return items;
+}
+
+/**
+ * 목록 표시용: 자재 1건이라도 재고 위치가 여러 곳이면 행을 나눈다.
+ * (공장 8EA / 작업팀 2EA → 2행)
+ */
+export function expandInventoryItemsByStock(
+    items: InventoryItemListRow[],
+    options: {
+        locationId?: string | null;
+        locations?: InventoryLocation[];
+    } = {}
+): InventoryItemStockListRow[] {
+    const locationFilter = options.locationId || null;
+    const locationMatchIds = (() => {
+        if (!locationFilter) return null;
+        const locs = options.locations ?? [];
+        if (locs.length === 0) return new Set([locationFilter]);
+        return new Set([
+            locationFilter,
+            ...collectInventoryLocationDescendantIds(locs, locationFilter),
+        ]);
+    })();
+
+    const rows: InventoryItemStockListRow[] = [];
+    for (const item of items) {
+        const stocks =
+            item.stocks.length > 0
+                ? item.stocks
+                : [
+                      {
+                          id: `${item.id}__empty`,
+                          locationId: null,
+                          locationName: null,
+                          locationSite: item.site,
+                          slotCode: "",
+                          quantity: 0,
+                      } satisfies InventoryStock,
+                  ];
+
+        for (const stock of stocks) {
+            if (locationMatchIds) {
+                if (!stock.locationId || !locationMatchIds.has(stock.locationId)) {
+                    continue;
+                }
+            }
+
+            const rowSite = stock.locationSite ?? item.site;
+            const located = !!stock.locationId;
+            const status: InventoryItemStatus = !located
+                ? "unlocated"
+                : item.totalQuantity <= item.minQuantity
+                  ? "low"
+                  : "normal";
+
+            rows.push({
+                rowKey: `${item.id}:${stock.id}`,
+                itemId: item.id,
+                stockId: stock.id.endsWith("__empty") ? null : stock.id,
+                name: item.name,
+                spec: item.spec,
+                site: rowSite,
+                categoryName: item.categoryName,
+                unit: item.unit,
+                quantity: stock.quantity,
+                locationLabel: formatInventoryPrimaryLocationLabel(
+                    rowSite,
+                    located ? stock.locationName : null,
+                    stock.slotCode
+                ),
+                status,
+                thumbUrl: item.thumbUrl,
+                updatedAtLabel: item.updatedAtLabel,
+            });
+        }
+    }
+    return rows;
 }
 
 export async function fetchInventoryItems(
