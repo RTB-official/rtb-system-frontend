@@ -65,6 +65,8 @@ interface InventoryMasterManageSidePanelProps {
     itemCountByLocationId: Map<string, number>;
     onClose: () => void;
     onChanged: () => void;
+    /** 카테고리 추가·이름변경·설정 저장 — admin만 */
+    canEditCategory?: boolean;
     /**
      * 자재 등록 패널 왼쪽에 붙일 때.
      * 백드롭/포털 없이 패널 본문만 렌더한다.
@@ -546,6 +548,7 @@ const InventoryMasterManageSidePanel = forwardRef<
         itemCountByLocationId,
         onClose,
         onChanged,
+        canEditCategory = false,
         embedded = false,
         stackParent = null,
     },
@@ -589,6 +592,16 @@ const InventoryMasterManageSidePanel = forwardRef<
     const effectiveKind = kind ?? displayKind;
     const title = effectiveKind === "category" ? "카테고리 상세" : "보관 위치 상세";
     const isCategory = effectiveKind === "category";
+    const categoryEditMode = canEditCategory && editMode;
+
+    useEffect(() => {
+        if (canEditCategory) return;
+        setEditMode(false);
+        setAddingParentId(null);
+        setDraftChildName("");
+        setAddingRoot(false);
+        setDraftRootName("");
+    }, [canEditCategory]);
 
     const handleExpandNode = useCallback((node: CategoryTreeNode, mode: "self" | "subtree") => {
         setExpandedIds((prev) => {
@@ -1065,6 +1078,7 @@ const InventoryMasterManageSidePanel = forwardRef<
                     open
                     category={fieldsCategory}
                     categories={categories}
+                    canEdit={canEditCategory}
                     onClose={() => {
                         setFieldsCategoryId(null);
                         setSelectedNodeId(null);
@@ -1220,48 +1234,62 @@ const InventoryMasterManageSidePanel = forwardRef<
                                         </button>
                                     )}
                                 </div>
-                                <button
-                                    type="button"
-                                    disabled={busy}
-                                    className={`p-2 rounded-lg transition-colors shrink-0 ${
-                                        editMode
-                                            ? "bg-gray-900 text-white hover:bg-gray-800"
-                                            : "text-gray-500 hover:bg-gray-100"
-                                    }`}
-                                    aria-pressed={editMode}
-                                    aria-label={editMode ? "수정 모드 끄기" : "수정 모드 켜기"}
-                                    title={editMode ? "수정 모드 ON" : "수정 모드"}
-                                    onClick={() => {
-                                        setEditMode((on) => {
-                                            const next = !on;
-                                            if (!next) {
-                                                setAddingParentId(null);
-                                                setDraftChildName("");
-                                                setSelectedNodeId(null);
+                                {canEditCategory ? (
+                                    <>
+                                        <button
+                                            type="button"
+                                            disabled={busy}
+                                            className={`p-2 rounded-lg transition-colors shrink-0 ${
+                                                categoryEditMode
+                                                    ? "bg-gray-900 text-white hover:bg-gray-800"
+                                                    : "text-gray-500 hover:bg-gray-100"
+                                            }`}
+                                            aria-pressed={categoryEditMode}
+                                            aria-label={
+                                                categoryEditMode
+                                                    ? "수정 모드 끄기"
+                                                    : "수정 모드 켜기"
                                             }
-                                            return next;
-                                        });
-                                    }}
-                                >
-                                    <IconEdit className="w-5 h-5" />
-                                </button>
-                                <button
-                                    type="button"
-                                    disabled={busy}
-                                    className={`p-2 rounded-lg text-gray-500 hover:bg-gray-100 transition-colors ${
-                                        addingRoot ? "bg-gray-100 text-gray-900" : ""
-                                    }`}
-                                    aria-expanded={addingRoot}
-                                    aria-haspopup="dialog"
-                                    aria-label="1차 카테고리 추가"
-                                    title="1차 카테고리 추가"
-                                    onClick={() => {
-                                        setAddingRoot((open) => !open);
-                                        setDraftRootName("");
-                                    }}
-                                >
-                                    <IconPlus className="w-5 h-5" />
-                                </button>
+                                            title={
+                                                categoryEditMode
+                                                    ? "수정 모드 ON"
+                                                    : "수정 모드"
+                                            }
+                                            onClick={() => {
+                                                setEditMode((on) => {
+                                                    const next = !on;
+                                                    if (!next) {
+                                                        setAddingParentId(null);
+                                                        setDraftChildName("");
+                                                        setSelectedNodeId(null);
+                                                    }
+                                                    return next;
+                                                });
+                                            }}
+                                        >
+                                            <IconEdit className="w-5 h-5" />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={busy}
+                                            className={`p-2 rounded-lg text-gray-500 hover:bg-gray-100 transition-colors ${
+                                                addingRoot
+                                                    ? "bg-gray-100 text-gray-900"
+                                                    : ""
+                                            }`}
+                                            aria-expanded={addingRoot}
+                                            aria-haspopup="dialog"
+                                            aria-label="1차 카테고리 추가"
+                                            title="1차 카테고리 추가"
+                                            onClick={() => {
+                                                setAddingRoot((open) => !open);
+                                                setDraftRootName("");
+                                            }}
+                                        >
+                                            <IconPlus className="w-5 h-5" />
+                                        </button>
+                                    </>
+                                ) : null}
                             </>
                         )}
                         <button
@@ -1421,7 +1449,9 @@ const InventoryMasterManageSidePanel = forwardRef<
                                     </div>
 
                                     {/* 2차: 칩 + 추가 */}
-                                    {activeRoot && (
+                                    {activeRoot &&
+                                        (activeRoot.children.length > 0 ||
+                                            canEditCategory) && (
                                         <div className="flex flex-wrap items-center gap-1.5 md:gap-2">
                                             {activeRoot.children.map((child) => {
                                                 const isActive = selectedNodeId === child.id;
@@ -1444,65 +1474,70 @@ const InventoryMasterManageSidePanel = forwardRef<
                                                     </button>
                                                 );
                                             })}
-                                            {addingParentId === activeRoot.id ? (
-                                                <div className="flex items-center gap-1.5">
-                                                    <input
-                                                        value={draftChildName}
-                                                        onChange={(e) =>
-                                                            setDraftChildName(e.target.value)
-                                                        }
-                                                        placeholder="2차 카테고리명"
-                                                        autoFocus
-                                                        disabled={busy}
-                                                        spellCheck={false}
-                                                        className="h-8 w-[148px] rounded-full border border-gray-200 bg-white px-3 text-xs text-gray-900 outline-none placeholder:text-gray-400 focus:border-gray-400 disabled:opacity-50"
-                                                        onKeyDown={(e) => {
-                                                            if (e.key === "Enter") {
-                                                                e.preventDefault();
-                                                                void handleConfirmChildAdd();
+                                            {canEditCategory &&
+                                                (addingParentId === activeRoot.id ? (
+                                                    <div className="flex items-center gap-1.5">
+                                                        <input
+                                                            value={draftChildName}
+                                                            onChange={(e) =>
+                                                                setDraftChildName(e.target.value)
                                                             }
-                                                            if (e.key === "Escape") {
-                                                                e.preventDefault();
+                                                            placeholder="2차 카테고리명"
+                                                            autoFocus
+                                                            disabled={busy}
+                                                            spellCheck={false}
+                                                            className="h-8 w-[148px] rounded-full border border-gray-200 bg-white px-3 text-xs text-gray-900 outline-none placeholder:text-gray-400 focus:border-gray-400 disabled:opacity-50"
+                                                            onKeyDown={(e) => {
+                                                                if (e.key === "Enter") {
+                                                                    e.preventDefault();
+                                                                    void handleConfirmChildAdd();
+                                                                }
+                                                                if (e.key === "Escape") {
+                                                                    e.preventDefault();
+                                                                    setAddingParentId(null);
+                                                                    setDraftChildName("");
+                                                                }
+                                                            }}
+                                                        />
+                                                        <Button
+                                                            variant="primary"
+                                                            size="sm"
+                                                            disabled={
+                                                                busy || !draftChildName.trim()
+                                                            }
+                                                            onClick={() =>
+                                                                void handleConfirmChildAdd()
+                                                            }
+                                                        >
+                                                            추가
+                                                        </Button>
+                                                        <button
+                                                            type="button"
+                                                            className="px-1 text-xs text-gray-400 hover:text-gray-700"
+                                                            disabled={busy}
+                                                            onClick={() => {
                                                                 setAddingParentId(null);
                                                                 setDraftChildName("");
-                                                            }
-                                                        }}
-                                                    />
-                                                    <Button
-                                                        variant="primary"
-                                                        size="sm"
-                                                        disabled={busy || !draftChildName.trim()}
-                                                        onClick={() => void handleConfirmChildAdd()}
-                                                    >
-                                                        추가
-                                                    </Button>
+                                                            }}
+                                                        >
+                                                            취소
+                                                        </button>
+                                                    </div>
+                                                ) : (
                                                     <button
                                                         type="button"
-                                                        className="px-1 text-xs text-gray-400 hover:text-gray-700"
                                                         disabled={busy}
+                                                        title="2차 카테고리 추가"
+                                                        aria-label="2차 카테고리 추가"
                                                         onClick={() => {
-                                                            setAddingParentId(null);
+                                                            setAddingParentId(activeRoot.id);
                                                             setDraftChildName("");
                                                         }}
+                                                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-dashed border-gray-300 text-gray-500 transition-colors hover:border-gray-500 hover:bg-white hover:text-gray-800 disabled:opacity-50 md:h-8 md:w-8"
                                                     >
-                                                        취소
+                                                        <IconPlus className="h-3.5 w-3.5 md:h-4 md:w-4" />
                                                     </button>
-                                                </div>
-                                            ) : (
-                                                <button
-                                                    type="button"
-                                                    disabled={busy}
-                                                    title="2차 카테고리 추가"
-                                                    aria-label="2차 카테고리 추가"
-                                                    onClick={() => {
-                                                        setAddingParentId(activeRoot.id);
-                                                        setDraftChildName("");
-                                                    }}
-                                                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-dashed border-gray-300 text-gray-500 transition-colors hover:border-gray-500 hover:bg-white hover:text-gray-800 disabled:opacity-50 md:h-8 md:w-8"
-                                                >
-                                                    <IconPlus className="h-3.5 w-3.5 md:h-4 md:w-4" />
-                                                </button>
-                                            )}
+                                                ))}
                                         </div>
                                     )}
                                 </>
@@ -1540,7 +1575,9 @@ const InventoryMasterManageSidePanel = forwardRef<
                                     <div className="rounded-xl border border-gray-100 px-4 py-8 text-center text-sm text-gray-400">
                                         {searchOpen && categorySearch.trim()
                                             ? "검색된 하위 카테고리가 없습니다."
-                                            : "2차 카테고리가 없습니다. 위 + 버튼으로 추가하세요."}
+                                            : canEditCategory
+                                              ? "2차 카테고리가 없습니다. 위 + 버튼으로 추가하세요."
+                                              : "2차 카테고리가 없습니다."}
                                     </div>
                                 ) : (
                                     <CategoryOrgMapViewport viewportRef={chartScrollRef}>
@@ -1558,7 +1595,7 @@ const InventoryMasterManageSidePanel = forwardRef<
                                                     key={child.id}
                                                     node={child}
                                                     busy={busy}
-                                                    editMode={editMode}
+                                                    editMode={categoryEditMode}
                                                     selectedNodeId={selectedNodeId}
                                                     onActivateNode={handleActivateNode}
                                                     siblingIndex={index}
@@ -1568,7 +1605,7 @@ const InventoryMasterManageSidePanel = forwardRef<
                                                     draftName={draftChildName}
                                                     onDraftNameChange={setDraftChildName}
                                                     onStartAdd={(parentId) => {
-                                                        if (!editMode) return;
+                                                        if (!categoryEditMode) return;
                                                         setAddingParentId(parentId);
                                                         setDraftChildName("");
                                                         setSelectedNodeId(parentId);

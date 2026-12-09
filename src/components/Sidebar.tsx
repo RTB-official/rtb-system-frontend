@@ -274,10 +274,9 @@ export default function Sidebar({ onClose, showCloseOnDesktop = false }: Sidebar
         stablePermissions.isStaff ||
         stablePermissions.isCEO ||
         isAdmin;
-    // 자재 목록은 로그인 사용자 전원에게 노출
+    // 자재 목록·공구·자재현황은 로그인 사용자 전원에게 노출
     const canShowMaterials = true;
-    // 공구·자재현황은 고두형(brian.ko), 박민욱(mw.park)만 노출
-    const canShowMaterialsStatus = isRestrictedMenuAccount;
+    const canShowMaterialsStatus = true;
     const expenseActive = menuFocus === "EXPENSE" || (!menuFocus && !pendingActivePath && isExpenseRoute);
     const materialsActive = menuFocus === "MATERIALS" || (!menuFocus && !pendingActivePath && isMaterialsRoute);
     const materialsStatusActive =
