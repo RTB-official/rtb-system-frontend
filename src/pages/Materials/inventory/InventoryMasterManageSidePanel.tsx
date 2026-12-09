@@ -112,8 +112,6 @@ function categoryMatchesSearchQuery(
     allCategories: InventoryCategory[],
     query: string
 ) {
-    // 「미분류」는 모든 검색에 포함
-    if (isInventoryUncategorizedCategory(category)) return true;
     const q = normalizeCategorySearchText(query);
     if (!q) return true;
     if (normalizeCategorySearchText(category.name).includes(q)) return true;
@@ -840,6 +838,12 @@ const InventoryMasterManageSidePanel = forwardRef<
                 setSelectedNodeId(null);
                 return;
             }
+            // 수정 모드: 이름 변경용 선택만 (입력란 설정 패널은 열지 않음)
+            if (categoryEditMode) {
+                setFieldsCategoryId(null);
+                setSelectedNodeId((prev) => (prev === node.id ? null : node.id));
+                return;
+            }
             const category = categories.find((c) => c.id === node.id);
             // 폼 설정 가능 깊이 또는 「미분류」→ 입력란·버튼 설정 패널
             if (category && inventoryCategoryAllowsFormConfig(categories, category)) {
@@ -850,7 +854,7 @@ const InventoryMasterManageSidePanel = forwardRef<
             if (fieldsCategoryId != null) return;
             setSelectedNodeId(node.id);
         },
-        [categories, fieldsCategoryId]
+        [categories, categoryEditMode, fieldsCategoryId]
     );
 
     const fieldsCategory = useMemo(
@@ -1487,7 +1491,10 @@ const InventoryMasterManageSidePanel = forwardRef<
                                             onClick={() => {
                                                 setEditMode((on) => {
                                                     const next = !on;
-                                                    if (!next) {
+                                                    if (next) {
+                                                        // 수정 모드 진입 시 입력란 설정 패널 닫기
+                                                        setFieldsCategoryId(null);
+                                                    } else {
                                                         setAddingParentId(null);
                                                         setDraftChildName("");
                                                         setSelectedNodeId(null);

@@ -148,7 +148,8 @@ export default function InventoryLocationMovePopover({
             if (panelRef.current?.contains(target)) return;
             if (
                 target instanceof Element &&
-                target.closest("[data-location-badge]")
+                (target.closest("[data-location-badge]") ||
+                    target.closest("[data-location-move-panel]"))
             ) {
                 return;
             }
@@ -195,11 +196,12 @@ export default function InventoryLocationMovePopover({
     return (
         <div
             ref={panelRef}
-            className="absolute left-0 top-full z-[95] mt-2 w-[min(100vw-5rem,22rem)] rounded-2xl border border-gray-200 bg-white p-3 shadow-xl sm:w-[24rem]"
+            className="w-full shrink-0 border-b border-gray-200 bg-gray-50 px-4 py-3 sm:px-6"
             role="dialog"
             aria-label="보관 위치 변경"
+            data-location-move-panel
         >
-            <div className="mb-2 flex items-start justify-between gap-2">
+            <div className="mb-2.5 flex items-start justify-between gap-2">
                 <div className="min-w-0">
                     <p className="text-sm font-semibold text-gray-900">
                         위치 바로 변경
@@ -214,7 +216,7 @@ export default function InventoryLocationMovePopover({
                 </div>
                 <button
                     type="button"
-                    className="rounded-md px-2 py-1 text-xs text-gray-400 hover:bg-gray-50 hover:text-gray-700"
+                    className="rounded-md px-2 py-1 text-xs text-gray-400 hover:bg-white hover:text-gray-700"
                     onClick={onClose}
                 >
                     닫기

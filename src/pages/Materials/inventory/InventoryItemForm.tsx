@@ -8,6 +8,7 @@ import {
     flattenInventoryCategoryFormButtons,
     isInventoryQuantityFormField,
     isInventoryUncategorizedCategory,
+    normalizeInventoryActiveButtonIds,
     resolveInventoryCategoryFormButtonGroups,
     resolveInventoryCategoryFormFields,
     resolveInventoryCategoryFormHashtags,
@@ -17,6 +18,12 @@ import {
     type InventoryLocation,
     type InventorySite,
 } from "../../../lib/inventoryApi";
+import {
+    extractChosung,
+    isChosungOnlyQuery,
+    matchesChosung,
+    matchesKoreanSearch,
+} from "../../../utils/koreanChosung";
 
 const LOCATION_SITE_OPTIONS: Array<{ id: InventorySite; label: string }> = [
     { id: "factory", label: "공장" },
@@ -337,7 +344,10 @@ function scoreCategoryMatch(
     cat: { name: string; pathLabel: string; depth: number },
     hashtagLabels: string[]
 ) {
-    const q = normalizeCategoryText(query);
+    const rawQuery = query.trim();
+    if (!rawQuery) return 0;
+    const chosungOnly = isChosungOnlyQuery(rawQuery);
+    const q = normalizeCategoryText(rawQuery);
     if (!q) return 0;
     const name = normalizeCategoryText(cat.name);
     const path = normalizeCategoryText(cat.pathLabel);
@@ -345,6 +355,36 @@ function scoreCategoryMatch(
         .map((label) => normalizeCategoryText(label))
         .filter(Boolean);
     let score = 0;
+
+    // 초성만 입력 시: 일반 문자열 역포함(q.includes(tag))으로
+    // "ㅎㅁㄹ"이 "#해머"(ㅎㅁ)에 걸리지 않게 초성 매칭만 사용
+    if (chosungOnly) {
+        const queryCho = rawQuery.replace(/\s+/g, "");
+        const nameCho = extractChosung(cat.name);
+        if (nameCho === queryCho) score = Math.max(score, 92);
+        else if (matchesChosung(cat.name, queryCho)) score = Math.max(score, 78);
+
+        for (const tag of hashtagLabels) {
+            const tagCho = extractChosung(tag);
+            // 검색어가 해시태그 초성보다 길면 풀림 (ㅎㅁ → ㅎㅁㄹ 시 #해머 해제)
+            if (queryCho.length > tagCho.length) continue;
+            if (tagCho === queryCho) score = Math.max(score, 90);
+            else if (matchesChosung(tag, queryCho)) score = Math.max(score, 80);
+        }
+
+        // 경로 구간별 초성 (전체 경로 이어붙이기 매칭은 오탐 유발)
+        const pathParts = cat.pathLabel.split(/\s*[›>]\s*/).filter(Boolean);
+        for (const part of pathParts) {
+            const partCho = extractChosung(part);
+            if (queryCho.length > partCho.length) continue;
+            if (partCho === queryCho) score = Math.max(score, 55);
+            else if (matchesChosung(part, queryCho)) score = Math.max(score, 48);
+        }
+
+        if (score > 0) score += Math.min(cat.depth, 6);
+        return score;
+    }
+
     if (name === q) score = 100;
     else if (name.includes(q) || q.includes(name)) score = 80;
     else if (path.includes(q)) score = 55;
@@ -354,8 +394,13 @@ function scoreCategoryMatch(
         else if (tag.includes(q) || q.includes(tag)) score = Math.max(score, 85);
     }
 
-    const tokens = query
-        .trim()
+    // 일반 입력에도 초성 보조 매칭
+    if (matchesChosung(cat.name, rawQuery)) score = Math.max(score, 70);
+    for (const tag of hashtagLabels) {
+        if (matchesChosung(tag, rawQuery)) score = Math.max(score, 72);
+    }
+
+    const tokens = rawQuery
         .toLowerCase()
         .replace(/^#+/, "")
         .split(/[\s\-_/·,#]+/)
@@ -369,6 +414,9 @@ function scoreCategoryMatch(
         for (const tag of hashtags) {
             if (tag === t) score = Math.max(score, 96);
             else if (tag.includes(t) || t.includes(tag)) score = Math.max(score, 82);
+        }
+        if (isChosungOnlyQuery(token) && matchesKoreanSearch(cat.name, token)) {
+            score = Math.max(score, 78);
         }
     }
 
@@ -875,21 +923,22 @@ export default function InventoryItemForm({
     ) => {
         const active = values.activeButtonIds.includes(buttonId);
         const groupButtonIds = new Set(group.buttons.map((b) => b.id));
+        let nextIds: string[];
         if (group.selection === "single") {
             const withoutGroup = values.activeButtonIds.filter(
                 (id) => !groupButtonIds.has(id)
             );
-            patch({
-                activeButtonIds: active
-                    ? withoutGroup
-                    : [...withoutGroup, buttonId],
-            });
-            return;
+            nextIds = active ? withoutGroup : [...withoutGroup, buttonId];
+        } else {
+            nextIds = active
+                ? values.activeButtonIds.filter((id) => id !== buttonId)
+                : [...values.activeButtonIds, buttonId];
         }
         patch({
-            activeButtonIds: active
-                ? values.activeButtonIds.filter((id) => id !== buttonId)
-                : [...values.activeButtonIds, buttonId],
+            activeButtonIds: normalizeInventoryActiveButtonIds(
+                nextIds,
+                categoryButtonGroups
+            ),
         });
     };
 
@@ -951,7 +1000,7 @@ export default function InventoryItemForm({
                 required
                 value={values.name}
                 onChange={(name) => patch({ name })}
-                placeholder="자재명"
+                placeholder="자재명 (초성 검색 가능)"
                 disabled={disabled}
             />
             <div>
@@ -1247,7 +1296,7 @@ export default function InventoryItemForm({
                             <img
                                 src={photo.url}
                                 alt=""
-                                className="h-16 w-16 rounded-lg object-cover border border-gray-200"
+                                className="h-16 w-16 rounded-lg object-contain border border-gray-200 bg-gray-50"
                             />
                             <button
                                 type="button"
@@ -1268,7 +1317,7 @@ export default function InventoryItemForm({
                             <img
                                 src={url}
                                 alt=""
-                                className="h-16 w-16 rounded-lg object-cover border border-gray-200"
+                                className="h-16 w-16 rounded-lg object-contain border border-gray-200 bg-gray-50"
                             />
                             <button
                                 type="button"

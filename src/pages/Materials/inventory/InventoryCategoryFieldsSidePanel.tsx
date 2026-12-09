@@ -13,6 +13,7 @@ import {
     inventoryInheritedDepthColor,
     isInventoryQuantityFormField,
     removeInventoryCategoryImage,
+    resolveInventoryCategoryImage,
     updateInventoryCategoryFormConfig,
     updateInventoryCategoryImage,
     withInventoryDefaultQuantityField,
@@ -172,6 +173,14 @@ export default function InventoryCategoryFieldsSidePanel({
         ? getInventoryCategoryDepth(categories, category.id)
         : 0;
     const ownDepthColor = inventoryInheritedDepthColor(ownDepth);
+    const appearanceImage = category
+        ? resolveInventoryCategoryImage(categories, category.id)
+        : {
+              url: null,
+              inherited: false,
+              sourceCategoryId: null,
+              sourceCategoryName: null,
+          };
 
     if (open && category && loadedForId !== category.id) {
         setLoadedForId(category.id);
@@ -718,8 +727,13 @@ export default function InventoryCategoryFieldsSidePanel({
             <div className="flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-5">
                 {/* 생김새 사진 */}
                 <CategoryAppearanceImageBox
-                    imageUrl={category?.imageUrl ?? null}
+                    imageUrl={appearanceImage.url}
                     alt={`${category?.name ?? "카테고리"} 생김새`}
+                    subtitle={
+                        appearanceImage.inherited && appearanceImage.sourceCategoryName
+                            ? `${appearanceImage.sourceCategoryName}에서 상속`
+                            : undefined
+                    }
                     canEdit={canEdit}
                     disabled={saving}
                     boxClassName="aspect-[4/3]"

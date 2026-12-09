@@ -78,7 +78,7 @@ export default function MaterialStatusPage() {
     }, [setSidebarOpen]);
     const { showError } = useToast();
 
-    const [mainTab, setMainTab] = useState<MainTab>("list");
+    const [mainTab, setMainTab] = useState<MainTab>("category");
     const [viewMode, setViewMode] = useState<ViewMode>("list");
     const [search, setSearch] = useState("");
     const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -324,9 +324,9 @@ export default function MaterialStatusPage() {
                             <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
                                 <Tabs
                                     items={[
-                                        { value: "list", label: "자재 리스트" },
                                         { value: "category", label: "카테고리별" },
                                         { value: "location", label: "보관 위치별" },
+                                        { value: "list", label: "자재 리스트" },
                                     ]}
                                     value={mainTab}
                                     onChange={(value) => {
@@ -367,7 +367,7 @@ export default function MaterialStatusPage() {
                                     <Input
                                         value={search}
                                         onChange={setSearch}
-                                        placeholder="자재명, 규격, 코드로 검색"
+                                        placeholder="자재명(초성), 규격, 코드로 검색"
                                         icon={searchIcon}
                                         iconPosition="left"
                                         className="min-w-0 flex-1"
@@ -480,10 +480,10 @@ export default function MaterialStatusPage() {
                                     items={items}
                                     selectedCategoryId={selectedCategoryId}
                                     onSelectCategory={setSelectedCategoryId}
-                                    onSelectItem={(item) => {
+                                    onSelectItem={(itemId, stockId) => {
                                         setCreateMode(false);
-                                        setSelectedItemId(item.id);
-                                        setSelectedStockId(null);
+                                        setSelectedItemId(itemId);
+                                        setSelectedStockId(stockId);
                                     }}
                                     canManage
                                     onEditMasters={() => setMasterManageKind("category")}
@@ -498,10 +498,10 @@ export default function MaterialStatusPage() {
                                     items={items}
                                     selectedLocationId={selectedLocationId}
                                     onSelectLocation={setSelectedLocationId}
-                                    onSelectItem={(item) => {
+                                    onSelectItem={(itemId, stockId) => {
                                         setCreateMode(false);
-                                        setSelectedItemId(item.id);
-                                        setSelectedStockId(null);
+                                        setSelectedItemId(itemId);
+                                        setSelectedStockId(stockId);
                                     }}
                                     canManage
                                     onEditMasters={() => setMasterManageKind("location")}
@@ -533,6 +533,19 @@ export default function MaterialStatusPage() {
                 itemId={selectedItemId}
                 focusStockId={selectedStockId}
                 createMode={createMode}
+                createPresetCategoryId={
+                    mainTab === "category" ? selectedCategoryId : null
+                }
+                createPresetLocationId={
+                    mainTab === "location" &&
+                    selectedLocationId &&
+                    selectedLocationId !== "__unlocated__"
+                        ? selectedLocationId
+                        : null
+                }
+                createStayOpen={
+                    mainTab === "category" || mainTab === "location"
+                }
                 categories={categories}
                 locations={allLocations}
                 preferredLocationSite={statusSite}
