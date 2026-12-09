@@ -1,3 +1,4 @@
+import { matchesKoreanSearch } from "../utils/koreanChosung";
 import { supabase } from "./supabase";
 import { compressReceiptImage } from "./workLogApi";
 
@@ -539,22 +540,79 @@ export function resolveInventoryCategoryImageUrl(
     categories: InventoryCategory[],
     categoryId: string | null | undefined
 ): string | null {
-    if (!categoryId) return null;
+    return resolveInventoryCategoryImage(categories, categoryId).url;
+}
+
+/** 카테고리 생김새: 자신 사진 없으면 상위 카테고리 사진을 상속 */
+export function resolveInventoryCategoryImage(
+    categories: InventoryCategory[],
+    categoryId: string | null | undefined
+): {
+    url: string | null;
+    inherited: boolean;
+    sourceCategoryId: string | null;
+    sourceCategoryName: string | null;
+} {
+    if (!categoryId) {
+        return {
+            url: null,
+            inherited: false,
+            sourceCategoryId: null,
+            sourceCategoryName: null,
+        };
+    }
     const byId = new Map(categories.map((c) => [c.id, c]));
     let current: string | null | undefined = categoryId;
     const seen = new Set<string>();
     while (current && !seen.has(current)) {
         seen.add(current);
         const cat = byId.get(current);
-        if (cat?.imageUrl) return cat.imageUrl;
+        if (cat?.imageUrl) {
+            const inherited = cat.id !== categoryId;
+            return {
+                url: cat.imageUrl,
+                inherited,
+                sourceCategoryId: cat.id,
+                sourceCategoryName: inherited ? cat.name : null,
+            };
+        }
         current = cat?.parentId ?? null;
     }
-    return null;
+    return {
+        url: null,
+        inherited: false,
+        sourceCategoryId: null,
+        sourceCategoryName: null,
+    };
+}
+
+/**
+ * 선택된 버튼 id를 카테고리 버튼 정의 순서(그룹 → 버튼)로 고정.
+ * 클릭/입력 순서와 무관하게 동일 스펙이 같은 문자열이 되게 한다.
+ */
+export function normalizeInventoryActiveButtonIds(
+    activeButtonIds: string[],
+    groups: InventoryCategoryFormButtonGroup[]
+): string[] {
+    if (activeButtonIds.length === 0) return [];
+    const active = new Set(activeButtonIds);
+    const ordered: string[] = [];
+    for (const group of groups) {
+        for (const btn of group.buttons) {
+            if (active.has(btn.id)) ordered.push(btn.id);
+        }
+    }
+    // 정의에 없는 id는 뒤에 안정적으로 유지
+    for (const id of activeButtonIds) {
+        if (!ordered.includes(id)) ordered.push(id);
+    }
+    return ordered;
 }
 
 /**
  * 목록·검색용 규격 표시 문자열.
  * 카테고리 입력란(수량 제외) + 선택된 버튼 라벨을 합친다. 예: "12 mm · 3/4\""
+ * 입력란·버튼 모두 카테고리 정의 순서로 고정 (입력/클릭 순서 무시).
  */
 export function buildInventoryItemSpecLabel(
     formData: InventoryItemFormData,
@@ -574,10 +632,14 @@ export function buildInventoryItemSpecLabel(
         parts.push(unit ? `${raw} ${unit}` : raw);
     }
 
+    const orderedButtonIds = normalizeInventoryActiveButtonIds(
+        formData.activeButtonIds,
+        groups
+    );
     const buttonById = new Map(
         flattenInventoryCategoryFormButtons(groups).map((btn) => [btn.id, btn.label])
     );
-    for (const id of formData.activeButtonIds) {
+    for (const id of orderedButtonIds) {
         const label = buttonById.get(id)?.trim();
         if (label) parts.push(label);
     }
@@ -1777,18 +1839,90 @@ export function filterInventoryItems(
     filters: InventoryListFilters
 ): InventoryItemListRow[] {
     let items = source;
-    const search = filters.search?.trim().toLowerCase();
+    const search = filters.search?.trim();
     if (search) {
-        items = items.filter(
-            (item) =>
-                item.name.toLowerCase().includes(search) ||
-                item.spec.toLowerCase().includes(search) ||
-                (item.categoryName ?? "").toLowerCase().includes(search) ||
-                item.primaryLocationLabel.toLowerCase().includes(search) ||
+        const flat = flattenInventoryCategories(categories);
+        const flatById = new Map(flat.map((c) => [c.id, c]));
+
+        // 카테고리명·경로·해시태그가 검색어와 맞으면 해당 카테고리(+하위) 자재 포함
+        const categoryIdsMatchingSearch = new Set<string>();
+        for (const cat of flat) {
+            const hashtags = resolveInventoryCategoryFormHashtags(cat, categories);
+            const hit =
+                matchesKoreanSearch(cat.name, search) ||
+                matchesKoreanSearch(cat.pathLabel, search) ||
+                hashtags.some(
+                    (tag) =>
+                        matchesKoreanSearch(tag.label, search) ||
+                        matchesKoreanSearch(tag.label.replace(/^#+/, ""), search)
+                );
+            if (!hit) continue;
+            for (const id of getInventoryCategoryDescendantIds(categories, cat.id)) {
+                categoryIdsMatchingSearch.add(id);
+            }
+        }
+
+        items = items.filter((item) => {
+            if (matchesKoreanSearch(item.name, search)) return true;
+            if (matchesKoreanSearch(item.spec, search)) return true;
+            if (matchesKoreanSearch(item.categoryName ?? "", search)) return true;
+            if (
+                item.categoryId &&
+                categoryIdsMatchingSearch.has(item.categoryId)
+            ) {
+                return true;
+            }
+            if (matchesKoreanSearch(item.primaryLocationLabel, search)) return true;
+            if (
                 item.stocks.some((s) =>
-                    (s.locationName ?? "").toLowerCase().includes(search)
+                    matchesKoreanSearch(s.locationName ?? "", search)
                 )
-        );
+            ) {
+                return true;
+            }
+            if (matchesKoreanSearch(item.formData.manufacturer ?? "", search)) {
+                return true;
+            }
+            for (const value of Object.values(item.formData.fieldValues)) {
+                if (matchesKoreanSearch(value, search)) return true;
+            }
+
+            const cat = item.categoryId
+                ? flatById.get(item.categoryId) ?? null
+                : null;
+            if (cat) {
+                const buttons = flattenInventoryCategoryFormButtons(
+                    resolveInventoryCategoryFormButtonGroups(cat, categories)
+                );
+                const active = new Set(item.formData.activeButtonIds);
+                if (
+                    buttons.some(
+                        (btn) =>
+                            active.has(btn.id) &&
+                            matchesKoreanSearch(btn.label, search)
+                    )
+                ) {
+                    return true;
+                }
+                const hashtags = resolveInventoryCategoryFormHashtags(
+                    cat,
+                    categories
+                );
+                if (
+                    hashtags.some(
+                        (tag) =>
+                            matchesKoreanSearch(tag.label, search) ||
+                            matchesKoreanSearch(
+                                tag.label.replace(/^#+/, ""),
+                                search
+                            )
+                    )
+                ) {
+                    return true;
+                }
+            }
+            return false;
+        });
     }
     if (filters.categoryId) {
         // 상위 선택 시 하위 카테고리 품목도 포함
@@ -1880,7 +2014,31 @@ export function expandInventoryItemsByStock(
             });
         }
     }
-    return rows;
+    return mergeInventoryStockListRows(rows);
+}
+
+/**
+ * 이름·스펙·장소(라벨)가 모두 같으면 수량 합산해 한 행으로.
+ * 장소만 다르면 스펙이 같아도 분리 유지.
+ */
+export function mergeInventoryStockListRows(
+    rows: InventoryItemStockListRow[]
+): InventoryItemStockListRow[] {
+    const map = new Map<string, InventoryItemStockListRow>();
+    for (const row of rows) {
+        const key = [
+            row.name.trim(),
+            (row.spec || "").trim(),
+            row.locationLabel,
+        ].join("\0");
+        const existing = map.get(key);
+        if (existing) {
+            existing.quantity += row.quantity;
+            continue;
+        }
+        map.set(key, { ...row, rowKey: key });
+    }
+    return [...map.values()];
 }
 
 export async function fetchInventoryItems(

@@ -11,10 +11,18 @@ interface InventoryLocationViewProps {
     items: InventoryItemListRow[];
     selectedLocationId: string | null;
     onSelectLocation: (locationId: string | null) => void;
-    onSelectItem: (item: InventoryItemListRow) => void;
+    onSelectItem: (itemId: string, stockId: string | null) => void;
     canManage?: boolean;
     onEditMasters?: () => void;
 }
+
+type LocationRow = {
+    key: string;
+    item: InventoryItemListRow;
+    stockId: string | null;
+    quantity: number;
+    detailLabel: string;
+};
 
 export default function InventoryLocationView({
     locations,
@@ -66,16 +74,76 @@ export default function InventoryLocationView({
         );
     };
 
+    /** 같은 장소 안에서는 이름·스펙이 같으면 수량 합산 */
+    const mergeRowsForGroup = (
+        groupId: string,
+        groupItems: InventoryItemListRow[]
+    ): LocationRow[] => {
+        const idSet =
+            groupId === "__unlocated__" ? null : new Set(descendantIds(groupId));
+        const map = new Map<string, LocationRow>();
+        for (const item of groupItems) {
+            const matchedStocks =
+                groupId === "__unlocated__"
+                    ? item.stocks.filter((s) => !s.locationId)
+                    : item.stocks.filter(
+                          (s) => s.locationId && idSet?.has(s.locationId)
+                      );
+            const stocks =
+                matchedStocks.length > 0
+                    ? matchedStocks
+                    : groupId === "__unlocated__"
+                      ? [
+                            {
+                                id: `${item.id}__empty`,
+                                locationId: null,
+                                locationName: null,
+                                locationSite: item.site,
+                                slotCode: "",
+                                quantity: item.totalQuantity,
+                            },
+                        ]
+                      : [];
+            for (const stock of stocks) {
+                const key = [
+                    item.name.trim(),
+                    (item.spec || "").trim(),
+                    stock.locationId ?? "",
+                    (stock.slotCode || "").trim(),
+                ].join("\0");
+                const detailLabel = stock.locationId
+                    ? locationName(stock.locationId)
+                    : stock.slotCode || item.primaryLocationLabel;
+                const existing = map.get(key);
+                if (existing) {
+                    existing.quantity += stock.quantity;
+                    continue;
+                }
+                map.set(key, {
+                    key,
+                    item,
+                    stockId: stock.id.endsWith("__empty") ? null : stock.id,
+                    quantity: stock.quantity,
+                    detailLabel,
+                });
+            }
+        }
+        return [...map.values()];
+    };
+
     const groups =
         selectedLocationId === "__unlocated__"
             ? [
                   {
                       id: "__unlocated__",
                       name: "위치 미지정",
-                      items: items.filter(
-                          (item) =>
-                              item.stocks.length === 0 ||
-                              item.stocks.some((s) => !s.locationId && s.quantity > 0)
+                      rows: mergeRowsForGroup(
+                          "__unlocated__",
+                          items.filter(
+                              (item) =>
+                                  item.stocks.length === 0 ||
+                                  item.stocks.some((s) => !s.locationId && s.quantity > 0)
+                          )
                       ),
                   },
               ]
@@ -84,22 +152,30 @@ export default function InventoryLocationView({
                     {
                         id: selectedLocationId,
                         name: locationName(selectedLocationId),
-                        items: itemsForLocation(selectedLocationId),
+                        rows: mergeRowsForGroup(
+                            selectedLocationId,
+                            itemsForLocation(selectedLocationId)
+                        ),
                     },
                 ]
               : [
                     ...rootLocations.map((loc) => ({
                         id: loc.id,
                         name: loc.name,
-                        items: itemsForLocation(loc.id),
+                        rows: mergeRowsForGroup(loc.id, itemsForLocation(loc.id)),
                     })),
                     {
                         id: "__unlocated__",
                         name: "위치 미지정",
-                        items: items.filter(
-                            (item) =>
-                                item.stocks.length === 0 ||
-                                item.stocks.some((s) => !s.locationId && s.quantity > 0)
+                        rows: mergeRowsForGroup(
+                            "__unlocated__",
+                            items.filter(
+                                (item) =>
+                                    item.stocks.length === 0 ||
+                                    item.stocks.some(
+                                        (s) => !s.locationId && s.quantity > 0
+                                    )
+                            )
                         ),
                     },
                 ];
@@ -235,13 +311,13 @@ export default function InventoryLocationView({
             </aside>
 
             <div className="flex-1 min-w-0 flex flex-col gap-4">
-                {groups.every((g) => g.items.length === 0) ? (
+                {groups.every((g) => g.rows.length === 0) ? (
                     <div className="rounded-2xl border border-gray-200 px-4 py-12 text-center text-gray-400">
                         해당 위치에 자재가 없습니다.
                     </div>
                 ) : (
                     groups
-                        .filter((g) => g.items.length > 0)
+                        .filter((g) => g.rows.length > 0)
                         .map((group) => (
                             <details
                                 key={group.id}
@@ -252,7 +328,7 @@ export default function InventoryLocationView({
                                     <span className="font-semibold text-gray-900">
                                         {group.name}{" "}
                                         <span className="text-gray-400 font-normal">
-                                            {group.items.length}개
+                                            {group.rows.length}개
                                         </span>
                                     </span>
                                 </summary>
@@ -272,52 +348,47 @@ export default function InventoryLocationView({
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {group.items.map((item) => {
+                                            {group.rows.map((row) => {
                                                 const status = inventoryStatusLabel(
-                                                    item.status,
-                                                    item.site
+                                                    row.item.status,
+                                                    row.item.site
                                                 );
-                                                const idSet =
-                                                    group.id === "__unlocated__"
-                                                        ? null
-                                                        : new Set(descendantIds(group.id));
-                                                const stock =
-                                                    group.id === "__unlocated__"
-                                                        ? item.stocks.find((s) => !s.locationId)
-                                                        : item.stocks.find(
-                                                              (s) =>
-                                                                  s.locationId &&
-                                                                  idSet?.has(s.locationId)
-                                                          );
                                                 return (
                                                     <tr
-                                                        key={item.id}
+                                                        key={row.key}
                                                         className="border-b border-gray-50 last:border-0 hover:bg-gray-50 cursor-pointer"
-                                                        onClick={() => onSelectItem(item)}
+                                                        onClick={() =>
+                                                            onSelectItem(
+                                                                row.item.id,
+                                                                row.stockId
+                                                            )
+                                                        }
                                                     >
                                                         <td className="px-4 py-2.5">
-                                                            {item.thumbUrl ? (
+                                                            {row.item.thumbUrl ? (
                                                                 <img
-                                                                    src={item.thumbUrl}
-                                                                    alt={item.name}
+                                                                    src={row.item.thumbUrl}
+                                                                    alt={row.item.name}
                                                                     loading="lazy"
                                                                     decoding="async"
-                                                                    className="h-10 w-10 rounded-lg object-cover"
+                                                                    className="h-10 w-10 rounded-lg object-contain bg-gray-100"
                                                                 />
                                                             ) : (
                                                                 <div className="h-10 w-10 rounded-lg bg-gray-100" />
                                                             )}
                                                         </td>
                                                         <td className="px-4 py-2.5 font-medium text-gray-900">
-                                                            {item.name}
+                                                            {row.item.name}
                                                         </td>
                                                         <td className="px-4 py-2.5 text-gray-600">
-                                                            {item.spec || "—"}
+                                                            {row.item.spec || "—"}
                                                         </td>
                                                         <td className="px-4 py-2.5 text-right">
-                                                            {stock?.quantity ?? item.totalQuantity}
+                                                            {row.quantity}
                                                         </td>
-                                                        <td className="px-4 py-2.5">{item.unit}</td>
+                                                        <td className="px-4 py-2.5">
+                                                            {row.item.unit}
+                                                        </td>
                                                         <td className="px-4 py-2.5">
                                                             <Chip
                                                                 color={status.color}
@@ -328,10 +399,7 @@ export default function InventoryLocationView({
                                                             </Chip>
                                                         </td>
                                                         <td className="px-4 py-2.5 text-gray-600">
-                                                            {stock?.locationId
-                                                                ? locationName(stock.locationId)
-                                                                : stock?.slotCode ||
-                                                                  item.primaryLocationLabel}
+                                                            {row.detailLabel}
                                                         </td>
                                                     </tr>
                                                 );

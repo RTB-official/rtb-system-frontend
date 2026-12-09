@@ -29,7 +29,7 @@ function Thumb({ url, name }: { url: string | null; name: string }) {
             alt={name}
             loading="lazy"
             decoding="async"
-            className="h-12 w-12 rounded-lg object-cover bg-gray-100 shrink-0"
+            className="h-12 w-12 rounded-lg object-contain bg-gray-100 shrink-0"
         />
     );
 }
@@ -196,7 +196,7 @@ export default function InventoryListView({
                                                 alt={row.name}
                                                 loading="lazy"
                                                 decoding="async"
-                                                className="h-full w-full object-cover"
+                                                className="h-full w-full object-contain"
                                             />
                                         ) : (
                                             <div className="h-full w-full flex items-center justify-center text-sm text-gray-400">

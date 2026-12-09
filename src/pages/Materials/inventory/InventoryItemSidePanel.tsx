@@ -16,6 +16,7 @@ import {
     formatInventoryPrimaryLocationLabel,
     inventoryStatusLabel,
     isInventoryQuantityFormField,
+    normalizeInventoryActiveButtonIds,
     resolveInventoryCategoryFormButtonGroups,
     resolveInventoryCategoryFormFields,
     resolveInventoryCategoryImageUrl,
@@ -45,6 +46,12 @@ interface InventoryItemSidePanelProps {
     focusStockId?: string | null;
     /** true면 등록 사이드패널 오픈 */
     createMode: boolean;
+    /** 등록 시작 시 카테고리 미리 채움 (카테고리별 탭) */
+    createPresetCategoryId?: string | null;
+    /** 등록 시작 시 보관 위치 미리 채움 (보관 위치별 탭) */
+    createPresetLocationId?: string | null;
+    /** 등록 성공 후 패널 유지 + 자재명·카테고리·위치 이어가기 */
+    createStayOpen?: boolean;
     categories: InventoryCategory[];
     locations: InventoryLocation[];
     /** 위치 선택 1차 기본값 (현재 페이지 사이트) */
@@ -113,6 +120,9 @@ export default function InventoryItemSidePanel({
     itemId,
     focusStockId = null,
     createMode,
+    createPresetCategoryId = null,
+    createPresetLocationId = null,
+    createStayOpen = false,
     categories,
     locations,
     preferredLocationSite,
@@ -174,20 +184,41 @@ export default function InventoryItemSidePanel({
         };
     }, []);
 
+    const buildCreateForm = (
+        carry?: Partial<
+            Pick<InventoryItemFormValues, "name" | "categoryId">
+        > & { locationId?: string; locationSite?: InventorySite }
+    ): InventoryItemFormValues => {
+        const blank = createEmptyInventoryItemFormValues();
+        const locId =
+            carry?.locationId ?? createPresetLocationId ?? "";
+        const loc =
+            locId ? locations.find((l) => l.id === locId) : null;
+        const stockSite =
+            carry?.locationSite ??
+            loc?.site ??
+            preferredLocationSite ??
+            site;
+        return {
+            ...blank,
+            name: carry?.name ?? "",
+            categoryId: carry?.categoryId ?? createPresetCategoryId ?? "",
+            stocks: blank.stocks.map((s) => ({
+                ...s,
+                site: stockSite,
+                locationId: locId,
+                quantity: "1",
+            })),
+        };
+    };
+
     // 등록 모드 진입 시에만 폼 초기화 (의존성 변경으로 카메라 복귀 후 폼이 리셋되지 않게)
     useEffect(() => {
         if (createMode) {
             if (!wasCreateModeRef.current) {
                 setDetail(null);
                 setEditing(true);
-                const blank = createEmptyInventoryItemFormValues();
-                setForm({
-                    ...blank,
-                    stocks: blank.stocks.map((s) => ({
-                        ...s,
-                        site: preferredLocationSite ?? site,
-                    })),
-                });
+                setForm(buildCreateForm());
                 setLoading(false);
                 setCategoryManageOpen(false);
             }
@@ -195,6 +226,7 @@ export default function InventoryItemSidePanel({
             return;
         }
         wasCreateModeRef.current = false;
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- 등록 진입 시에만 초기화
     }, [createMode]);
 
     useEffect(() => {
@@ -316,16 +348,23 @@ export default function InventoryItemSidePanel({
 
         setSaving(true);
         try {
-            const formData = {
-                fieldValues: form.fieldValues,
-                activeButtonIds: form.activeButtonIds,
-                manufacturer: form.manufacturer,
-            };
             const selectedCategory = form.categoryId
                 ? flattenInventoryCategories(categories).find(
                       (c) => c.id === form.categoryId
                   ) ?? null
                 : null;
+            const orderedButtonIds = normalizeInventoryActiveButtonIds(
+                form.activeButtonIds,
+                resolveInventoryCategoryFormButtonGroups(
+                    selectedCategory,
+                    categories
+                )
+            );
+            const formData = {
+                fieldValues: form.fieldValues,
+                activeButtonIds: orderedButtonIds,
+                manufacturer: form.manufacturer,
+            };
             const spec = buildInventoryItemSpecLabel(
                 formData,
                 selectedCategory,
@@ -352,9 +391,25 @@ export default function InventoryItemSidePanel({
                 });
                 showSuccess("자재가 등록되었습니다.");
                 revokePreviews(form);
-                setForm(createEmptyInventoryItemFormValues());
                 onChanged();
-                onClose();
+                if (createStayOpen) {
+                    // 연속 등록: 자재명·카테고리·보관위치 유지, 수량·사진 등은 초기화
+                    const keptLocationId =
+                        form.stocks[0]?.locationId ||
+                        createPresetLocationId ||
+                        "";
+                    setForm(
+                        buildCreateForm({
+                            name: form.name,
+                            categoryId: form.categoryId,
+                            locationId: keptLocationId,
+                            locationSite: form.stocks[0]?.site,
+                        })
+                    );
+                } else {
+                    setForm(createEmptyInventoryItemFormValues());
+                    onClose();
+                }
                 return;
             }
 
@@ -399,12 +454,41 @@ export default function InventoryItemSidePanel({
         }
     };
 
+    const canDeleteOnlyFocusedStock =
+        !!focusStockId &&
+        !!detail &&
+        detail.stocks.length > 1 &&
+        detail.stocks.some((s) => s.id === focusStockId);
+
     const handleDelete = async () => {
         if (!detail) return;
         setDeleting(true);
         try {
-            await deleteInventoryItem(detail.id);
-            showSuccess("삭제되었습니다.");
+            // 목록에서 특정 위치 행으로 연 경우: 그 위치 재고만 제거하고 다른 위치는 유지
+            if (canDeleteOnlyFocusedStock && focusStockId) {
+                const remaining = detail.stocks
+                    .filter((s) => s.id !== focusStockId)
+                    .map((s) => ({
+                        id: s.id,
+                        locationId: s.locationId,
+                        slotCode: s.slotCode,
+                        quantity: s.quantity,
+                    }));
+                await updateInventoryItem(detail.id, {
+                    name: detail.name,
+                    spec: detail.spec,
+                    categoryId: detail.categoryId,
+                    unit: detail.unit,
+                    minQuantity: detail.minQuantity,
+                    note: detail.note,
+                    formData: detail.formData,
+                    stocks: remaining,
+                });
+                showSuccess("해당 위치 재고가 삭제되었습니다.");
+            } else {
+                await deleteInventoryItem(detail.id);
+                showSuccess("삭제되었습니다.");
+            }
             setDeleteOpen(false);
             onChanged();
             onClose();
@@ -618,19 +702,18 @@ export default function InventoryItemSidePanel({
                         <h2 className="text-lg font-semibold text-gray-900 truncate">
                             {title}
                         </h2>
-                        <div className="relative flex min-w-0 flex-wrap items-center gap-1.5 shrink-0">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5 shrink-0">
                             {headerLocationBadges.map((badge, index) => {
                                 const stockForBadge =
                                     !showForm && detailStocksForHeader.length > 0
                                         ? detailStocksForHeader[index] ?? null
                                         : null;
-                                const popoverOpen =
+                                const badgeActive =
                                     !!stockForBadge &&
                                     locationPopoverStockId === stockForBadge.id;
                                 return (
                                     <div
                                         key={`loc-${index}-${badge.label}`}
-                                        className="relative"
                                         {...(stockForBadge
                                             ? { "data-location-badge": true }
                                             : {})}
@@ -645,7 +728,11 @@ export default function InventoryItemSidePanel({
                                             size="sm"
                                             className={
                                                 stockForBadge
-                                                    ? "cursor-pointer"
+                                                    ? `cursor-pointer ${
+                                                          badgeActive
+                                                              ? "ring-2 ring-gray-900/20 ring-offset-1"
+                                                              : ""
+                                                      }`
                                                     : undefined
                                             }
                                             onClick={
@@ -663,24 +750,6 @@ export default function InventoryItemSidePanel({
                                         >
                                             {badge.label}
                                         </Chip>
-                                        {stockForBadge ? (
-                                            <InventoryLocationMovePopover
-                                                open={popoverOpen}
-                                                onClose={() =>
-                                                    setLocationPopoverStockId(null)
-                                                }
-                                                locations={locations}
-                                                preferredSite={
-                                                    preferredLocationSite ?? site
-                                                }
-                                                stocks={detail!.stocks}
-                                                sourceStock={stockForBadge}
-                                                unit={detail!.unit}
-                                                disabled={locationMoving}
-                                                saving={locationMoving}
-                                                onConfirm={handleLocationMove}
-                                            />
-                                        ) : null}
                                     </div>
                                 );
                             })}
@@ -733,6 +802,30 @@ export default function InventoryItemSidePanel({
                     </div>
                 </div>
 
+                {(() => {
+                    const moveStock =
+                        !showForm && detail && locationPopoverStockId
+                            ? detail.stocks.find(
+                                  (s) => s.id === locationPopoverStockId
+                              ) ?? null
+                            : null;
+                    if (!moveStock || !detail) return null;
+                    return (
+                        <InventoryLocationMovePopover
+                            open
+                            onClose={() => setLocationPopoverStockId(null)}
+                            locations={locations}
+                            preferredSite={preferredLocationSite ?? site}
+                            stocks={detail.stocks}
+                            sourceStock={moveStock}
+                            unit={detail.unit}
+                            disabled={locationMoving}
+                            saving={locationMoving}
+                            onConfirm={handleLocationMove}
+                        />
+                    );
+                })()}
+
                 <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
                     {!isCreate && (loading || !detail) ? (
                         <div className="text-gray-400 py-10 text-center">불러오는 중...</div>
@@ -755,7 +848,7 @@ export default function InventoryItemSidePanel({
                                             key={photo.id}
                                             src={photo.url}
                                             alt=""
-                                            className="w-full aspect-square rounded-xl object-cover bg-gray-50"
+                                            className="w-full aspect-square rounded-xl object-contain bg-gray-50"
                                         />
                                     ))}
                                 </div>
@@ -968,7 +1061,11 @@ export default function InventoryItemSidePanel({
                 }}
                 onConfirm={handleDelete}
                 title="삭제 확인"
-                message="이 자재를 삭제하시겠습니까?"
+                message={
+                    canDeleteOnlyFocusedStock
+                        ? "이 위치의 재고만 삭제합니다. 다른 위치에 있는 동일 자재는 남습니다. 계속할까요?"
+                        : "이 자재를 삭제하시겠습니까?"
+                }
                 confirmText="삭제"
                 cancelText="취소"
                 confirmVariant="danger"
