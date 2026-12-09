@@ -430,6 +430,7 @@ export default function InventoryItemSidePanel({
                     locations={locations}
                     itemCountByCategoryId={itemCountByCategoryId}
                     itemCountByLocationId={itemCountByLocationId}
+                    canEditCategory={isAdmin}
                     onClose={() => setCategoryManageOpen(false)}
                     onChanged={onChanged}
                     stackParent={{

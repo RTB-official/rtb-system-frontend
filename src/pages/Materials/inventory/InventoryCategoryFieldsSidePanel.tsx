@@ -105,6 +105,8 @@ interface InventoryCategoryFieldsSidePanelProps {
     categories: InventoryCategory[];
     onClose: () => void;
     onSaved: () => void;
+    /** false면 조회만 (staff) — 저장·편집 UI 비활성 */
+    canEdit?: boolean;
     /** 모바일 헤더 경로 (마지막은 현재 카테고리로 자동 추가) */
     mobileCrumbs?: SidePanelCrumb[];
 }
@@ -115,6 +117,7 @@ export default function InventoryCategoryFieldsSidePanel({
     categories,
     onClose,
     onSaved,
+    canEdit = false,
     mobileCrumbs = [],
 }: InventoryCategoryFieldsSidePanelProps) {
     const { showError, showSuccess } = useToast();
@@ -138,6 +141,7 @@ export default function InventoryCategoryFieldsSidePanel({
         string[]
     >([]);
     const [saving, setSaving] = useState(false);
+    const controlsDisabled = saving || !canEdit;
     const [loadedForId, setLoadedForId] = useState<string | null>(null);
     /** 입력 폼으로 열린 그룹 id (없으면 카드 표시) */
     const [editingGroupIds, setEditingGroupIds] = useState<string[]>([]);
@@ -599,6 +603,10 @@ export default function InventoryCategoryFieldsSidePanel({
     };
 
     const handleSave = async () => {
+        if (!canEdit) {
+            showError("카테고리 설정은 관리자만 저장할 수 있습니다.");
+            return;
+        }
         if (!category) return;
         const draftLabelTrimmed = draftLabel.trim();
         const draftUnitTrimmed = draftUnit.trim();
@@ -712,16 +720,16 @@ export default function InventoryCategoryFieldsSidePanel({
                 <CategoryAppearanceImageBox
                     imageUrl={category?.imageUrl ?? null}
                     alt={`${category?.name ?? "카테고리"} 생김새`}
-                    canEdit
+                    canEdit={canEdit}
                     disabled={saving}
                     boxClassName="aspect-[4/3]"
                     onUpload={async (file) => {
-                        if (!category) return;
+                        if (!canEdit || !category) return;
                         await updateInventoryCategoryImage(category.id, file);
                         onSaved();
                     }}
                     onRemove={
-                        category?.imagePath
+                        canEdit && category?.imagePath
                             ? async () => {
                                   await removeInventoryCategoryImage(category.id);
                                   onSaved();
@@ -740,7 +748,7 @@ export default function InventoryCategoryFieldsSidePanel({
                             type="button"
                             variant="ghost"
                             size="sm"
-                            disabled={saving}
+                            disabled={controlsDisabled}
                             onClick={() => setDraftUnitFirst((v) => !v)}
                             title="라벨과 단위 입력 위치 바꾸기"
                         >
@@ -761,7 +769,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                     value={draftUnit}
                                     onChange={setDraftUnit}
                                     placeholder="예: M"
-                                    disabled={saving}
+                                    disabled={controlsDisabled}
                                     onKeyDown={(e) => {
                                         if (e.key === "Enter") {
                                             e.preventDefault();
@@ -774,7 +782,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                     value={draftLabel}
                                     onChange={setDraftLabel}
                                     placeholder="예: 나사규격"
-                                    disabled={saving}
+                                    disabled={controlsDisabled}
                                     onKeyDown={(e) => {
                                         if (e.key === "Enter") {
                                             e.preventDefault();
@@ -790,7 +798,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                     value={draftLabel}
                                     onChange={setDraftLabel}
                                     placeholder="예: 토크"
-                                    disabled={saving}
+                                    disabled={controlsDisabled}
                                     onKeyDown={(e) => {
                                         if (e.key === "Enter") {
                                             e.preventDefault();
@@ -803,7 +811,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                     value={draftUnit}
                                     onChange={setDraftUnit}
                                     placeholder="예: Nm"
-                                    disabled={saving}
+                                    disabled={controlsDisabled}
                                     onKeyDown={(e) => {
                                         if (e.key === "Enter") {
                                             e.preventDefault();
@@ -820,7 +828,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                 type="button"
                                 variant="ghost"
                                 size="md"
-                                disabled={saving}
+                                disabled={controlsDisabled}
                                 onClick={clearFieldDraft}
                                 className="shrink-0"
                             >
@@ -831,7 +839,7 @@ export default function InventoryCategoryFieldsSidePanel({
                             type="button"
                             variant={editingFieldId ? "primary" : "outline"}
                             size="md"
-                            disabled={saving}
+                            disabled={controlsDisabled}
                             icon={
                                 editingFieldId ? undefined : <IconPlus className="w-4 h-4" />
                             }
@@ -866,10 +874,9 @@ export default function InventoryCategoryFieldsSidePanel({
                                                         on
                                                             ? "hover:brightness-110 hover:shadow-sm hover:ring-2 hover:ring-black/10"
                                                             : "hover:border-gray-500 hover:bg-gray-50 hover:text-gray-700"
-                                                    } ${saving ? "pointer-events-none opacity-60" : ""}`}
+                                                    } ${controlsDisabled ? "pointer-events-none opacity-60" : ""}`}
                                                     onClick={
-                                                        saving
-                                                            ? undefined
+                                                        controlsDisabled ? undefined
                                                             : () =>
                                                                   toggleInheritedField(
                                                                       field.id
@@ -899,15 +906,13 @@ export default function InventoryCategoryFieldsSidePanel({
                                                     isEditing
                                                         ? "ring-2 ring-gray-900 ring-offset-1"
                                                         : ""
-                                                } ${saving ? "pointer-events-none opacity-60" : ""}`}
+                                                } ${controlsDisabled ? "pointer-events-none opacity-60" : ""}`}
                                                 onClick={
-                                                    saving
-                                                        ? undefined
+                                                    controlsDisabled ? undefined
                                                         : () => startEditField(field)
                                                 }
                                                 onRemove={
-                                                    saving
-                                                        ? undefined
+                                                    controlsDisabled ? undefined
                                                         : () => removeField(field.id)
                                                 }
                                             >
@@ -933,7 +938,7 @@ export default function InventoryCategoryFieldsSidePanel({
                             type="button"
                             variant="ghost"
                             size="sm"
-                            disabled={saving}
+                            disabled={controlsDisabled}
                             icon={<IconPlus className="w-4 h-4" />}
                             onClick={addButtonGroup}
                         >
@@ -976,7 +981,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                     </label>
                                                     <button
                                                         type="button"
-                                                        disabled={saving}
+                                                        disabled={controlsDisabled}
                                                         className="p-1 rounded-md text-gray-400 hover:text-gray-700 hover:bg-gray-200/80 disabled:opacity-50"
                                                         onClick={() =>
                                                             cancelEditInheritedButtonGroup(
@@ -996,7 +1001,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                         })
                                                     }
                                                     placeholder="예: 상태, 검교정"
-                                                    disabled={saving}
+                                                    disabled={controlsDisabled}
                                                 />
                                             </div>
                                             <Select
@@ -1019,7 +1024,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                     },
                                                 ]}
                                                 fullWidth
-                                                disabled={saving}
+                                                disabled={controlsDisabled}
                                             />
                                             <Input
                                                 label="버튼명"
@@ -1031,7 +1036,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                     }))
                                                 }
                                                 placeholder='예: 3/8", 1/2", 3/4"'
-                                                disabled={saving}
+                                                disabled={controlsDisabled}
                                                 onKeyDown={(e) => {
                                                     if (e.key === "Enter") {
                                                         e.preventDefault();
@@ -1045,7 +1050,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                 type="button"
                                                 variant="outline"
                                                 size="md"
-                                                disabled={saving}
+                                                disabled={controlsDisabled}
                                                 icon={<IconPlus className="w-4 h-4" />}
                                                 onClick={() =>
                                                     addButtonToInheritedGroupDraft(group.id)
@@ -1063,8 +1068,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                             variant="outline"
                                                             size="md"
                                                             onRemove={
-                                                                saving
-                                                                    ? undefined
+                                                                controlsDisabled ? undefined
                                                                     : () =>
                                                                           removeButtonFromInheritedGroupDraft(
                                                                               group.id,
@@ -1081,7 +1085,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                 type="button"
                                                 variant="primary"
                                                 size="md"
-                                                disabled={saving}
+                                                disabled={controlsDisabled}
                                                 onClick={() =>
                                                     void commitInheritedButtonGroup(group.id)
                                                 }
@@ -1105,7 +1109,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                         <div className="flex items-start justify-between gap-2">
                                             <button
                                                 type="button"
-                                                disabled={saving}
+                                                disabled={controlsDisabled}
                                                 onClick={() =>
                                                     toggleInheritedButtonGroup(group.id)
                                                 }
@@ -1131,7 +1135,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                             <div className="flex items-center gap-0.5 shrink-0">
                                                 <button
                                                     type="button"
-                                                    disabled={saving}
+                                                    disabled={controlsDisabled}
                                                     className={`p-1 rounded-md disabled:opacity-50 ${
                                                         on
                                                             ? "text-white/80 hover:text-white hover:bg-white/15"
@@ -1146,7 +1150,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    disabled={saving}
+                                                    disabled={controlsDisabled}
                                                     className={`p-1 rounded-md disabled:opacity-50 ${
                                                         on
                                                             ? "text-white/80 hover:text-white hover:bg-white/15"
@@ -1165,7 +1169,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                         </div>
                                         <button
                                             type="button"
-                                            disabled={saving}
+                                            disabled={controlsDisabled}
                                             onClick={() =>
                                                 toggleInheritedButtonGroup(group.id)
                                             }
@@ -1211,7 +1215,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                 <div className="flex items-center gap-0.5 shrink-0">
                                                     <button
                                                         type="button"
-                                                        disabled={saving}
+                                                        disabled={controlsDisabled}
                                                         className="p-1 rounded-md text-white/80 hover:text-white hover:bg-white/15 disabled:opacity-50"
                                                         onClick={() =>
                                                             startEditButtonGroup(group.id)
@@ -1222,7 +1226,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                     </button>
                                                     <button
                                                         type="button"
-                                                        disabled={saving}
+                                                        disabled={controlsDisabled}
                                                         className="p-1 rounded-md text-white/80 hover:text-white hover:bg-white/15 disabled:opacity-50"
                                                         onClick={() =>
                                                             removeButtonGroup(group.id)
@@ -1262,7 +1266,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                 </label>
                                                 <button
                                                     type="button"
-                                                    disabled={saving}
+                                                    disabled={controlsDisabled}
                                                     className="p-1 rounded-md text-gray-400 hover:text-gray-700 hover:bg-gray-200/80 disabled:opacity-50"
                                                     onClick={() =>
                                                         cancelEditButtonGroup(group.id)
@@ -1278,7 +1282,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                     updateButtonGroup(group.id, { name })
                                                 }
                                                 placeholder="예: 상태, 검교정"
-                                                disabled={saving}
+                                                disabled={controlsDisabled}
                                             />
                                         </div>
                                         <Select
@@ -1301,7 +1305,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                 },
                                             ]}
                                             fullWidth
-                                            disabled={saving}
+                                            disabled={controlsDisabled}
                                         />
                                         <Input
                                             label="버튼명"
@@ -1313,7 +1317,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                 }))
                                             }
                                             placeholder='예: 3/8", 1/2", 3/4"'
-                                            disabled={saving}
+                                            disabled={controlsDisabled}
                                             onKeyDown={(e) => {
                                                 if (e.key === "Enter") {
                                                     e.preventDefault();
@@ -1325,7 +1329,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                             type="button"
                                             variant="outline"
                                             size="md"
-                                            disabled={saving}
+                                            disabled={controlsDisabled}
                                             icon={<IconPlus className="w-4 h-4" />}
                                             onClick={() => addButtonToGroup(group.id)}
                                             className="w-full"
@@ -1341,8 +1345,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                         variant="outline"
                                                         size="md"
                                                         onRemove={
-                                                            saving
-                                                                ? undefined
+                                                            controlsDisabled ? undefined
                                                                 : () =>
                                                                       removeButtonFromGroup(
                                                                           group.id,
@@ -1359,7 +1362,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                             type="button"
                                             variant="primary"
                                             size="md"
-                                            disabled={saving}
+                                            disabled={controlsDisabled}
                                             onClick={() => commitButtonGroup(group.id)}
                                             className="w-full"
                                         >
@@ -1381,7 +1384,7 @@ export default function InventoryCategoryFieldsSidePanel({
                         value={draftHashtag}
                         onChange={setDraftHashtag}
                         placeholder="예: 전동, 정밀"
-                        disabled={saving}
+                        disabled={controlsDisabled}
                         onKeyDown={(e) => {
                             if (e.key === "Enter") {
                                 e.preventDefault();
@@ -1393,7 +1396,7 @@ export default function InventoryCategoryFieldsSidePanel({
                         type="button"
                         variant="outline"
                         size="md"
-                        disabled={saving}
+                        disabled={controlsDisabled}
                         icon={<IconPlus className="w-4 h-4" />}
                         onClick={addHashtagAsChip}
                         className="w-full"
@@ -1425,10 +1428,9 @@ export default function InventoryCategoryFieldsSidePanel({
                                                         on
                                                             ? "hover:brightness-110 hover:shadow-sm"
                                                             : "hover:border-gray-500 hover:bg-gray-50"
-                                                    } ${saving ? "pointer-events-none opacity-60" : ""}`}
+                                                    } ${controlsDisabled ? "pointer-events-none opacity-60" : ""}`}
                                                     onClick={
-                                                        saving
-                                                            ? undefined
+                                                        controlsDisabled ? undefined
                                                             : () =>
                                                                   toggleInheritedHashtag(
                                                                       tag.id
@@ -1454,8 +1456,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                             size="md"
                                             className="w-full min-w-0 max-w-full overflow-hidden"
                                             onRemove={
-                                                saving
-                                                    ? undefined
+                                                controlsDisabled ? undefined
                                                     : () => removeHashtag(tag.id)
                                             }
                                         >
@@ -1480,14 +1481,16 @@ export default function InventoryCategoryFieldsSidePanel({
                 >
                     닫기
                 </Button>
-                <Button
-                    variant="primary"
-                    size="lg"
-                    loading={saving}
-                    onClick={() => void handleSave()}
-                >
-                    저장
-                </Button>
+                {canEdit ? (
+                    <Button
+                        variant="primary"
+                        size="lg"
+                        loading={saving}
+                        onClick={() => void handleSave()}
+                    >
+                        저장
+                    </Button>
+                ) : null}
             </div>
         </aside>
     );

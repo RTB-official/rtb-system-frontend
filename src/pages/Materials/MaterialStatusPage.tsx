@@ -59,8 +59,6 @@ const filterIcon = (
     </svg>
 );
 
-const MATERIALS_STATUS_ALLOWED_IDS = ["mw.park", "brian.ko"] as const;
-
 export default function MaterialStatusPage() {
     const { site } = useParams<{ site: string }>();
     const statusSite: InventorySite | null =
@@ -68,14 +66,6 @@ export default function MaterialStatusPage() {
     const siteMeta = statusSite ? SITE_META[statusSite] : SITE_META.factory;
     const { profile } = useAuth();
     const isAdmin = profile?.role === "admin";
-    const accountId = (
-        localStorage.getItem("sidebarLoginId") ||
-        profile?.email?.split("@")[0] ||
-        ""
-    ).toLowerCase();
-    const canAccessMaterialsStatus = (MATERIALS_STATUS_ALLOWED_IDS as readonly string[]).includes(
-        accountId
-    );
     const [sidebarOpen, setSidebarOpen] = useSidebarOpen();
     useEffect(() => {
         setSidebarOpen(false);
@@ -245,10 +235,6 @@ export default function MaterialStatusPage() {
         setCreateMode(false);
         setSelectedItemId(null);
     }, []);
-
-    if (!canAccessMaterialsStatus) {
-        return <Navigate to={PATHS.materialsList} replace />;
-    }
 
     if (!statusSite) {
         return <Navigate to={PATHS.materialsStatusFactory} replace />;
@@ -527,6 +513,7 @@ export default function MaterialStatusPage() {
                 locations={locations}
                 itemCountByCategoryId={itemCountByCategoryId}
                 itemCountByLocationId={itemCountByLocationId}
+                canEditCategory={!!isAdmin}
                 onClose={() => setMasterManageKind(null)}
                 onChanged={refresh}
             />
