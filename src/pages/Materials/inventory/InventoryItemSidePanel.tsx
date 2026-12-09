@@ -3,10 +3,11 @@ import { createPortal } from "react-dom";
 import Button from "../../../components/common/Button";
 import Chip from "../../../components/ui/Chip";
 import ConfirmDialog from "../../../components/ui/ConfirmDialog";
-import { IconClose } from "../../../components/icons/Icons";
+import { IconCategory, IconClose } from "../../../components/icons/Icons";
 import { useToast } from "../../../components/ui/ToastProvider";
 import { useAuth } from "../../../store/auth";
 import {
+    buildInventoryItemSpecLabel,
     createInventoryItem,
     deleteInventoryItem,
     fetchInventoryItemDetail,
@@ -15,6 +16,7 @@ import {
     isInventoryQuantityFormField,
     resolveInventoryCategoryFormButtonGroups,
     resolveInventoryCategoryFormFields,
+    resolveInventoryCategoryImageUrl,
     updateInventoryItem,
     type InventoryCategory,
     type InventoryItemDetail,
@@ -25,6 +27,9 @@ import InventoryItemForm, {
     createEmptyInventoryItemFormValues,
     type InventoryItemFormValues,
 } from "./InventoryItemForm";
+import InventoryMasterManageSidePanel, {
+    type InventoryMasterManageHandle,
+} from "./InventoryMasterManageSidePanel";
 
 interface InventoryItemSidePanelProps {
     site: InventorySite;
@@ -34,6 +39,8 @@ interface InventoryItemSidePanelProps {
     createMode: boolean;
     categories: InventoryCategory[];
     locations: InventoryLocation[];
+    itemCountByCategoryId: Map<string, number>;
+    itemCountByLocationId: Map<string, number>;
     isAdmin: boolean;
     onClose: () => void;
     onChanged: () => void;
@@ -47,6 +54,7 @@ function detailToFormValues(detail: InventoryItemDetail): InventoryItemFormValue
         unit: detail.unit,
         minQuantity: String(detail.minQuantity),
         note: detail.note,
+        manufacturer: detail.formData.manufacturer ?? "",
         fieldValues: { ...detail.formData.fieldValues },
         activeButtonIds: [...detail.formData.activeButtonIds],
         stocks:
@@ -83,6 +91,8 @@ export default function InventoryItemSidePanel({
     createMode,
     categories,
     locations,
+    itemCountByCategoryId,
+    itemCountByLocationId,
     isAdmin,
     onClose,
     onChanged,
@@ -98,13 +108,17 @@ export default function InventoryItemSidePanel({
     );
     const [deleteOpen, setDeleteOpen] = useState(false);
     const [deleting, setDeleting] = useState(false);
+    const [categoryManageOpen, setCategoryManageOpen] = useState(false);
     const wasCreateModeRef = useRef(false);
     const pickingFileRef = useRef(false);
     const pickingFileTimerRef = useRef<number | null>(null);
+    const categoryManageRef = useRef<InventoryMasterManageHandle>(null);
     const onCloseRef = useRef(onClose);
     const showErrorRef = useRef(showError);
+    const categoriesRef = useRef(categories);
     onCloseRef.current = onClose;
     showErrorRef.current = showError;
+    categoriesRef.current = categories;
 
     const isOpen = createMode || !!itemId;
     const isCreate = createMode;
@@ -139,6 +153,7 @@ export default function InventoryItemSidePanel({
                 setEditing(true);
                 setForm(createEmptyInventoryItemFormValues());
                 setLoading(false);
+                setCategoryManageOpen(false);
             }
             wasCreateModeRef.current = true;
             return;
@@ -147,16 +162,35 @@ export default function InventoryItemSidePanel({
     }, [createMode]);
 
     useEffect(() => {
+        if (!isOpen) setCategoryManageOpen(false);
+    }, [isOpen]);
+
+    // 모바일에서 배경 스크롤이 전환을 끊지 않도록
+    useEffect(() => {
+        if (!isOpen) return;
+        const prevOverflow = document.body.style.overflow;
+        document.body.style.overflow = "hidden";
+        return () => {
+            document.body.style.overflow = prevOverflow;
+        };
+    }, [isOpen]);
+
+    useEffect(() => {
         if (createMode) return;
         if (!itemId) {
             setDetail(null);
             setEditing(false);
+            setCategoryManageOpen(false);
             return;
         }
         let cancelled = false;
         setLoading(true);
         setEditing(false);
-        fetchInventoryItemDetail(itemId)
+        const knownCategories = categoriesRef.current;
+        fetchInventoryItemDetail(
+            itemId,
+            knownCategories.length > 0 ? { categories: knownCategories } : {}
+        )
             .then((next) => {
                 if (cancelled) return;
                 if (next.site !== site) {
@@ -215,6 +249,10 @@ export default function InventoryItemSidePanel({
             showError("자재명을 입력해 주세요.");
             return;
         }
+        if (!form.categoryId.trim()) {
+            showError("카테고리를 선택해 주세요. 「미분류」를 선택할 수 있습니다.");
+            return;
+        }
         for (const stock of form.stocks) {
             const qty = Number(stock.quantity.replace(/,/g, ""));
             if (!Number.isFinite(qty) || qty < 0) {
@@ -225,19 +263,33 @@ export default function InventoryItemSidePanel({
 
         setSaving(true);
         try {
+            const formData = {
+                fieldValues: form.fieldValues,
+                activeButtonIds: form.activeButtonIds,
+                manufacturer: form.manufacturer,
+            };
+            const selectedCategory = form.categoryId
+                ? flattenInventoryCategories(categories).find(
+                      (c) => c.id === form.categoryId
+                  ) ?? null
+                : null;
+            const spec = buildInventoryItemSpecLabel(
+                formData,
+                selectedCategory,
+                categories,
+                form.spec
+            );
+
             if (isCreate) {
                 await createInventoryItem({
                     site,
                     name: form.name,
-                    spec: form.spec,
+                    spec,
                     categoryId: form.categoryId || null,
                     unit: form.unit,
                     minQuantity: Number(form.minQuantity) || 0,
                     note: form.note,
-                    formData: {
-                        fieldValues: form.fieldValues,
-                        activeButtonIds: form.activeButtonIds,
-                    },
+                    formData,
                     stocks: form.stocks.map((s) => ({
                         locationId: s.locationId || null,
                         slotCode: s.slotCode,
@@ -256,15 +308,12 @@ export default function InventoryItemSidePanel({
             if (!detail) return;
             await updateInventoryItem(detail.id, {
                 name: form.name,
-                spec: form.spec,
+                spec,
                 categoryId: form.categoryId || null,
                 unit: form.unit,
                 minQuantity: Number(form.minQuantity) || 0,
                 note: form.note,
-                formData: {
-                    fieldValues: form.fieldValues,
-                    activeButtonIds: form.activeButtonIds,
-                },
+                formData,
                 stocks: form.stocks.map((s) => ({
                     id: s.id,
                     locationId: s.locationId || null,
@@ -274,7 +323,10 @@ export default function InventoryItemSidePanel({
                 newPhotos: form.newPhotos,
                 removePhotoIds: form.removePhotoIds,
             });
-            const refreshed = await fetchInventoryItemDetail(detail.id);
+            const refreshed = await fetchInventoryItemDetail(
+                detail.id,
+                categories.length > 0 ? { categories } : {}
+            );
             revokePreviews(form);
             setDetail(refreshed);
             setForm(createEmptyInventoryItemFormValues());
@@ -327,12 +379,15 @@ export default function InventoryItemSidePanel({
         detailCategory,
         categories
     );
+    const categoryFallbackImageUrl = detail
+        ? resolveInventoryCategoryImageUrl(categories, detail.categoryId)
+        : null;
 
     return createPortal(
         <>
             <button
                 type="button"
-                className={`fixed inset-0 z-[90] bg-black/30 transition-opacity duration-300 ease-in-out ${
+                className={`fixed inset-0 z-[90] bg-black/30 transition-opacity duration-300 ease-out ${
                     isOpen ? "opacity-100" : "opacity-0 pointer-events-none"
                 }`}
                 aria-label="닫기"
@@ -348,17 +403,45 @@ export default function InventoryItemSidePanel({
                     ) {
                         return;
                     }
+                    // 모바일 스택: 3단 → 2단 → 1단 순으로 닫기
+                    if (categoryManageOpen) {
+                        if (categoryManageRef.current?.popStack()) return;
+                        setCategoryManageOpen(false);
+                        return;
+                    }
                     onClose();
                 }}
             />
-            <aside
-                className={`fixed inset-y-0 right-0 z-[91] w-full sm:w-[480px] md:w-[560px] bg-white shadow-xl flex flex-col border-l border-gray-200 transition-transform duration-300 ease-in-out ${
-                    isOpen
-                        ? "translate-x-0"
-                        : "translate-x-full pointer-events-none"
-                }`}
+            <div
+                className="fixed inset-y-0 right-0 z-[91] flex max-w-[100vw] shadow-xl will-change-transform"
+                style={{
+                    transform: isOpen ? "translate3d(0,0,0)" : "translate3d(100%,0,0)",
+                    transition: "transform 320ms cubic-bezier(0.32, 0.72, 0, 1)",
+                    pointerEvents: isOpen ? "auto" : "none",
+                }}
                 aria-hidden={!isOpen}
             >
+                <InventoryMasterManageSidePanel
+                    ref={categoryManageRef}
+                    embedded
+                    site={site}
+                    kind={categoryManageOpen && isOpen ? "category" : null}
+                    categories={categories}
+                    locations={locations}
+                    itemCountByCategoryId={itemCountByCategoryId}
+                    itemCountByLocationId={itemCountByLocationId}
+                    onClose={() => setCategoryManageOpen(false)}
+                    onChanged={onChanged}
+                    stackParent={{
+                        label: title,
+                        onClick: () => setCategoryManageOpen(false),
+                    }}
+                />
+                <aside
+                    className={`h-full w-[calc(100vw-3.5rem)] sm:w-[480px] md:w-[560px] max-w-[100vw] shrink-0 bg-white flex flex-col border-l border-gray-200 min-w-0 ${
+                        categoryManageOpen ? "max-md:hidden" : ""
+                    }`}
+                >
                 <div className="flex items-center justify-between gap-3 border-b border-gray-200 px-4 py-4 sm:px-6">
                     <div className="min-w-0">
                         <h2 className="text-lg font-semibold text-gray-900 truncate">
@@ -372,17 +455,40 @@ export default function InventoryItemSidePanel({
                             </div>
                         )}
                     </div>
-                    <button
-                        type="button"
-                        className="p-2 rounded-lg hover:bg-gray-100 text-gray-500"
-                        onClick={() => {
-                            if (saving) return;
-                            if (showForm) cancelEdit();
-                            else onClose();
-                        }}
-                    >
-                        <IconClose className="w-5 h-5" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                        <button
+                            type="button"
+                            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors ${
+                                categoryManageOpen
+                                    ? "bg-gray-900 text-white"
+                                    : "text-gray-600 hover:bg-gray-100"
+                            }`}
+                            title="카테고리 상세"
+                            onClick={() => setCategoryManageOpen((open) => !open)}
+                        >
+                            <IconCategory className="w-4 h-4" />
+                            <span className="hidden sm:inline">카테고리</span>
+                        </button>
+                        <button
+                            type="button"
+                            className="p-2 rounded-lg hover:bg-gray-100 text-gray-500"
+                            onClick={() => {
+                                if (saving) return;
+                                if (categoryManageOpen) {
+                                    if (categoryManageRef.current?.popStack()) return;
+                                    setCategoryManageOpen(false);
+                                    return;
+                                }
+                                if (showForm && !isCreate) {
+                                    cancelEdit();
+                                } else {
+                                    onClose();
+                                }
+                            }}
+                        >
+                            <IconClose className="w-5 h-5" />
+                        </button>
+                    </div>
                 </div>
 
                 <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
@@ -410,6 +516,17 @@ export default function InventoryItemSidePanel({
                                         />
                                     ))}
                                 </div>
+                            ) : categoryFallbackImageUrl ? (
+                                <div className="rounded-xl bg-gray-50 overflow-hidden">
+                                    <img
+                                        src={categoryFallbackImageUrl}
+                                        alt=""
+                                        className="w-full aspect-[4/3] object-contain"
+                                    />
+                                    <p className="px-3 py-2 text-xs text-gray-400 text-center">
+                                        카테고리 생김새 사진
+                                    </p>
+                                </div>
                             ) : (
                                 <div className="rounded-xl bg-gray-50 py-10 text-center text-sm text-gray-400">
                                     등록된 사진이 없습니다.
@@ -421,12 +538,11 @@ export default function InventoryItemSidePanel({
                                     <dd className="mt-1 font-medium text-gray-900">
                                         {detailCategory?.pathLabel ||
                                             detail.categoryName ||
-                                            "미분류"}
+                                            "—"}
                                     </dd>
                                 </div>
                                 {detailFields.length > 0 && (
-                                    <div className="flex flex-col gap-2">
-                                        <dt className="text-gray-500">입력란</dt>
+                                    <div className="grid grid-cols-2 gap-2">
                                         {detailFields.map((field) => {
                                             const isQty =
                                                 isInventoryQuantityFormField(field);
@@ -444,12 +560,12 @@ export default function InventoryItemSidePanel({
                                             return (
                                                 <dd
                                                     key={field.id}
-                                                    className="rounded-xl border border-gray-100 px-3 py-2 flex justify-between gap-2"
+                                                    className="rounded-xl border border-gray-100 px-3 py-2 flex flex-col gap-0.5 min-w-0"
                                                 >
-                                                    <span className="text-gray-600">
+                                                    <span className="text-xs text-gray-500">
                                                         {field.label}
                                                     </span>
-                                                    <span className="font-medium text-gray-900 shrink-0">
+                                                    <span className="font-medium text-gray-900 truncate">
                                                         {value}
                                                         {unit && value !== "—"
                                                             ? ` ${unit}`
@@ -463,9 +579,6 @@ export default function InventoryItemSidePanel({
                                 {detailButtonGroups.map((group) =>
                                     group.buttons.length === 0 ? null : (
                                         <div key={group.id}>
-                                            <dt className="text-gray-500 mb-2">
-                                                {group.name}
-                                            </dt>
                                             <dd className="flex flex-wrap gap-1.5">
                                                 {group.buttons.map((btn) => {
                                                     const active =
@@ -493,6 +606,12 @@ export default function InventoryItemSidePanel({
                                         </div>
                                     )
                                 )}
+                                <div>
+                                    <dt className="text-gray-500">제조사</dt>
+                                    <dd className="mt-1 font-medium text-gray-900">
+                                        {detail.formData.manufacturer?.trim() || "—"}
+                                    </dd>
+                                </div>
                                 <div className="grid grid-cols-2 gap-3">
                                     <div>
                                         <dt className="text-gray-500">총 수량</dt>
@@ -590,6 +709,7 @@ export default function InventoryItemSidePanel({
                     )}
                 </div>
             </aside>
+            </div>
 
             <ConfirmDialog
                 isOpen={deleteOpen}

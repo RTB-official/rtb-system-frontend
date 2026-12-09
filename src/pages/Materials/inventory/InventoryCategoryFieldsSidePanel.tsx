@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Button from "../../../components/common/Button";
 import Input from "../../../components/common/Input";
 import Select from "../../../components/common/Select";
@@ -12,7 +12,9 @@ import {
     getInventoryInheritedFormHashtags,
     inventoryInheritedDepthColor,
     isInventoryQuantityFormField,
+    removeInventoryCategoryImage,
     updateInventoryCategoryFormConfig,
+    updateInventoryCategoryImage,
     withInventoryDefaultQuantityField,
     type InventoryCategory,
     type InventoryCategoryFormButtonGroup,
@@ -20,10 +22,20 @@ import {
     type InventoryCategoryFormField,
     type InventoryCategoryFormHashtag,
 } from "../../../lib/inventoryApi";
+import CategoryAppearanceImageBox from "./CategoryAppearanceImageBox";
+import SidePanelBreadcrumb, { type SidePanelCrumb } from "./SidePanelBreadcrumb";
 
 function normalizeHashtagInput(value: string) {
     const trimmed = value.trim().replace(/^#+/, "").trim();
     return trimmed ? `#${trimmed}` : "";
+}
+
+/** "가, 나, 다" → ["가", "나", "다"] — 쉼표로 여러 버튼명 일괄 추가 */
+function parseButtonLabels(raw: string): string[] {
+    return raw
+        .split(",")
+        .map((part) => part.trim())
+        .filter(Boolean);
 }
 
 function cloneButtonGroups(
@@ -62,16 +74,27 @@ function groupByDepth<T extends { sourceDepth: number }>(
 function DepthChipRow({
     depth,
     children,
+    uniform = false,
 }: {
     depth: number;
     children: ReactNode;
+    /** true면 가로 3열 균일 배지 */
+    uniform?: boolean;
 }) {
     return (
         <div className="flex flex-col gap-1">
             <span className="w-fit rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-gray-600">
                 {depth}단
             </span>
-            <div className="flex flex-wrap gap-1.5">{children}</div>
+            <div
+                className={
+                    uniform
+                        ? "grid grid-cols-3 gap-1.5"
+                        : "flex flex-wrap gap-1.5"
+                }
+            >
+                {children}
+            </div>
         </div>
     );
 }
@@ -82,6 +105,8 @@ interface InventoryCategoryFieldsSidePanelProps {
     categories: InventoryCategory[];
     onClose: () => void;
     onSaved: () => void;
+    /** 모바일 헤더 경로 (마지막은 현재 카테고리로 자동 추가) */
+    mobileCrumbs?: SidePanelCrumb[];
 }
 
 export default function InventoryCategoryFieldsSidePanel({
@@ -90,6 +115,7 @@ export default function InventoryCategoryFieldsSidePanel({
     categories,
     onClose,
     onSaved,
+    mobileCrumbs = [],
 }: InventoryCategoryFieldsSidePanelProps) {
     const { showError, showSuccess } = useToast();
     const [fields, setFields] = useState<InventoryCategoryFormField[]>([]);
@@ -97,6 +123,10 @@ export default function InventoryCategoryFieldsSidePanel({
     const [hashtags, setHashtags] = useState<InventoryCategoryFormHashtag[]>([]);
     const [draftLabel, setDraftLabel] = useState("");
     const [draftUnit, setDraftUnit] = useState("");
+    /** 입력란 추가 시 단위를 라벨 앞에 둘지 */
+    const [draftUnitFirst, setDraftUnitFirst] = useState(false);
+    /** 배지 클릭으로 수정 중인 입력란 id */
+    const [editingFieldId, setEditingFieldId] = useState<string | null>(null);
     const [draftButtonLabels, setDraftButtonLabels] = useState<Record<string, string>>({});
     const [draftHashtag, setDraftHashtag] = useState("");
     const [disabledInheritedFieldIds, setDisabledInheritedFieldIds] = useState<
@@ -111,6 +141,10 @@ export default function InventoryCategoryFieldsSidePanel({
     const [loadedForId, setLoadedForId] = useState<string | null>(null);
     /** 입력 폼으로 열린 그룹 id (없으면 카드 표시) */
     const [editingGroupIds, setEditingGroupIds] = useState<string[]>([]);
+    /** 수정 시작 시점 스냅샷 — null이면 새로 추가한 미저장 그룹 */
+    const buttonGroupSnapshotsRef = useRef<
+        Record<string, InventoryCategoryFormButtonGroup | null>
+    >({});
     /** 상위(상속) 버튼 그룹 수정 중인 id */
     const [editingInheritedGroupIds, setEditingInheritedGroupIds] = useState<string[]>([]);
     /** 상위 버튼 그룹 수정 초안 (groupId → draft) */
@@ -152,6 +186,7 @@ export default function InventoryCategoryFieldsSidePanel({
         setEditingGroupIds([]);
         setEditingInheritedGroupIds([]);
         setInheritedGroupDrafts({});
+        buttonGroupSnapshotsRef.current = {};
         setHashtags(category.formHashtags.map((h) => ({ ...h })));
         setDisabledInheritedFieldIds(nextDisabledFields);
         setDisabledInheritedButtonGroupIds([
@@ -160,6 +195,8 @@ export default function InventoryCategoryFieldsSidePanel({
         setDisabledInheritedHashtagIds([...category.disabledInheritedHashtagIds]);
         setDraftLabel("");
         setDraftUnit("");
+        setDraftUnitFirst(false);
+        setEditingFieldId(null);
         setDraftButtonLabels({});
         setDraftHashtag("");
     }
@@ -200,11 +237,44 @@ export default function InventoryCategoryFieldsSidePanel({
         return () => window.removeEventListener("keydown", onKey);
     }, [open, saving, onClose]);
 
-    const addFieldAsChips = () => {
+    const formatFieldChipLabel = (field: InventoryCategoryFormField) => {
+        if (!field.unit) return field.label;
+        return field.unitFirst
+            ? `${field.unit} · ${field.label}`
+            : `${field.label} · ${field.unit}`;
+    };
+
+    const clearFieldDraft = () => {
+        setEditingFieldId(null);
+        setDraftLabel("");
+        setDraftUnit("");
+        setDraftUnitFirst(false);
+    };
+
+    const startEditField = (field: InventoryCategoryFormField) => {
+        setEditingFieldId(field.id);
+        setDraftLabel(field.label);
+        setDraftUnit(field.unit);
+        setDraftUnitFirst(!!field.unitFirst);
+    };
+
+    const addOrUpdateField = () => {
         const label = draftLabel.trim();
         const unit = draftUnit.trim();
         if (!label) {
             showError("라벨을 입력해 주세요.");
+            return;
+        }
+        if (editingFieldId) {
+            setFields((current) =>
+                current.map((field) => {
+                    if (field.id !== editingFieldId) return field;
+                    const next: InventoryCategoryFormField = { id: field.id, label, unit };
+                    if (draftUnitFirst) next.unitFirst = true;
+                    return next;
+                })
+            );
+            clearFieldDraft();
             return;
         }
         setFields((current) => [
@@ -213,14 +283,15 @@ export default function InventoryCategoryFieldsSidePanel({
                 id: crypto.randomUUID(),
                 label,
                 unit,
+                ...(draftUnitFirst ? { unitFirst: true } : {}),
             },
         ]);
-        setDraftLabel("");
-        setDraftUnit("");
+        clearFieldDraft();
     };
 
     const addButtonGroup = () => {
         const next = createEmptyButtonGroup();
+        buttonGroupSnapshotsRef.current[next.id] = null;
         setButtonGroups((current) => [...current, next]);
         setEditingGroupIds((current) => [...current, next.id]);
     };
@@ -235,6 +306,7 @@ export default function InventoryCategoryFieldsSidePanel({
     };
 
     const removeButtonGroup = (groupId: string) => {
+        delete buttonGroupSnapshotsRef.current[groupId];
         setButtonGroups((current) => current.filter((g) => g.id !== groupId));
         setEditingGroupIds((current) => current.filter((id) => id !== groupId));
         setDraftButtonLabels((current) => {
@@ -245,8 +317,8 @@ export default function InventoryCategoryFieldsSidePanel({
     };
 
     const addButtonToGroup = (groupId: string) => {
-        const label = (draftButtonLabels[groupId] ?? "").trim();
-        if (!label) {
+        const labels = parseButtonLabels(draftButtonLabels[groupId] ?? "");
+        if (labels.length === 0) {
             showError("버튼명을 입력해 주세요.");
             return;
         }
@@ -257,7 +329,10 @@ export default function InventoryCategoryFieldsSidePanel({
                           ...g,
                           buttons: [
                               ...g.buttons,
-                              { id: crypto.randomUUID(), label },
+                              ...labels.map((label) => ({
+                                  id: crypto.randomUUID(),
+                                  label,
+                              })),
                           ],
                       }
                     : g
@@ -269,10 +344,17 @@ export default function InventoryCategoryFieldsSidePanel({
     const commitButtonGroup = (groupId: string) => {
         const group = buttonGroups.find((g) => g.id === groupId);
         if (!group) return;
-        const pendingLabel = (draftButtonLabels[groupId] ?? "").trim();
-        const nextButtons = pendingLabel
-            ? [...group.buttons, { id: crypto.randomUUID(), label: pendingLabel }]
-            : group.buttons;
+        const pendingLabels = parseButtonLabels(draftButtonLabels[groupId] ?? "");
+        const nextButtons =
+            pendingLabels.length > 0
+                ? [
+                      ...group.buttons,
+                      ...pendingLabels.map((label) => ({
+                          id: crypto.randomUUID(),
+                          label,
+                      })),
+                  ]
+                : group.buttons;
         if (!group.name.trim()) {
             showError("그룹명을 입력해 주세요.");
             return;
@@ -288,12 +370,48 @@ export default function InventoryCategoryFieldsSidePanel({
         );
         setDraftButtonLabels((current) => ({ ...current, [groupId]: "" }));
         setEditingGroupIds((current) => current.filter((id) => id !== groupId));
+        delete buttonGroupSnapshotsRef.current[groupId];
     };
 
     const startEditButtonGroup = (groupId: string) => {
+        const group = buttonGroups.find((g) => g.id === groupId);
+        if (group && !(groupId in buttonGroupSnapshotsRef.current)) {
+            buttonGroupSnapshotsRef.current[groupId] = cloneButtonGroups([group])[0];
+        }
         setEditingGroupIds((current) =>
             current.includes(groupId) ? current : [...current, groupId]
         );
+    };
+
+    const cancelEditButtonGroup = (groupId: string) => {
+        const snapshot = buttonGroupSnapshotsRef.current[groupId];
+        delete buttonGroupSnapshotsRef.current[groupId];
+        setDraftButtonLabels((current) => {
+            const next = { ...current };
+            delete next[groupId];
+            return next;
+        });
+        setEditingGroupIds((current) => current.filter((id) => id !== groupId));
+        if (snapshot == null) {
+            // 새로 추가 후 저장 전 → 그룹 자체 제거
+            setButtonGroups((current) => current.filter((g) => g.id !== groupId));
+            return;
+        }
+        setButtonGroups((current) =>
+            current.map((g) => (g.id === groupId ? cloneButtonGroups([snapshot])[0] : g))
+        );
+    };
+
+    const cancelEditInheritedButtonGroup = (groupId: string) => {
+        setEditingInheritedGroupIds((current) => current.filter((id) => id !== groupId));
+        setInheritedGroupDrafts((current) => {
+            const { [groupId]: _, ...rest } = current;
+            return rest;
+        });
+        setDraftButtonLabels((current) => {
+            const { [groupId]: _, ...rest } = current;
+            return rest;
+        });
     };
 
     const startEditInheritedButtonGroup = (
@@ -326,15 +444,18 @@ export default function InventoryCategoryFieldsSidePanel({
     };
 
     const addButtonToInheritedGroupDraft = (groupId: string) => {
-        const label = (draftButtonLabels[groupId] ?? "").trim();
-        if (!label) {
+        const labels = parseButtonLabels(draftButtonLabels[groupId] ?? "");
+        if (labels.length === 0) {
             showError("버튼명을 입력해 주세요.");
             return;
         }
         updateInheritedGroupDraft(groupId, {
             buttons: [
                 ...(inheritedGroupDrafts[groupId]?.buttons ?? []),
-                { id: crypto.randomUUID(), label },
+                ...labels.map((label) => ({
+                    id: crypto.randomUUID(),
+                    label,
+                })),
             ],
         });
         setDraftButtonLabels((current) => ({ ...current, [groupId]: "" }));
@@ -368,12 +489,19 @@ export default function InventoryCategoryFieldsSidePanel({
         const sourceMeta = inheritedButtonGroups.find((g) => g.id === groupId);
         const draft = inheritedGroupDrafts[groupId];
         if (!sourceMeta || !draft) return;
-        const pendingLabel = (draftButtonLabels[groupId] ?? "").trim();
+        const pendingLabels = parseButtonLabels(draftButtonLabels[groupId] ?? "");
         const nextDraft: InventoryCategoryFormButtonGroup = {
             ...draft,
-            buttons: pendingLabel
-                ? [...draft.buttons, { id: crypto.randomUUID(), label: pendingLabel }]
-                : draft.buttons,
+            buttons:
+                pendingLabels.length > 0
+                    ? [
+                          ...draft.buttons,
+                          ...pendingLabels.map((label) => ({
+                              id: crypto.randomUUID(),
+                              label,
+                          })),
+                      ]
+                    : draft.buttons,
         };
         setSaving(true);
         try {
@@ -463,6 +591,7 @@ export default function InventoryCategoryFieldsSidePanel({
 
     const removeField = (id: string) => {
         setFields((current) => current.filter((f) => f.id !== id));
+        if (editingFieldId === id) clearFieldDraft();
     };
 
     const removeHashtag = (id: string) => {
@@ -471,22 +600,40 @@ export default function InventoryCategoryFieldsSidePanel({
 
     const handleSave = async () => {
         if (!category) return;
+        const draftLabelTrimmed = draftLabel.trim();
+        const draftUnitTrimmed = draftUnit.trim();
+        // 수정 중이면 패널 저장 시 초안을 해당 필드에 반영
+        const fieldsForSave =
+            editingFieldId && draftLabelTrimmed
+                ? fields.map((field) => {
+                      if (field.id !== editingFieldId) return field;
+                      const next: InventoryCategoryFormField = {
+                          id: field.id,
+                          label: draftLabelTrimmed,
+                          unit: draftUnitTrimmed,
+                      };
+                      if (draftUnitFirst) next.unitFirst = true;
+                      return next;
+                  })
+                : fields;
         const pendingFields =
-            draftLabel.trim().length > 0
+            !editingFieldId && draftLabelTrimmed.length > 0
                 ? [
                       {
                           id: crypto.randomUUID(),
-                          label: draftLabel.trim(),
-                          unit: draftUnit.trim(),
+                          label: draftLabelTrimmed,
+                          unit: draftUnitTrimmed,
+                          ...(draftUnitFirst ? { unitFirst: true as const } : {}),
                       },
                   ]
                 : [];
 
         const groupsToSave = buttonGroups.map((group) => {
-            const pendingLabel = (draftButtonLabels[group.id] ?? "").trim();
-            const pendingButtons = pendingLabel
-                ? [{ id: crypto.randomUUID(), label: pendingLabel }]
-                : [];
+            const pendingLabels = parseButtonLabels(draftButtonLabels[group.id] ?? "");
+            const pendingButtons = pendingLabels.map((label) => ({
+                id: crypto.randomUUID(),
+                label,
+            }));
             return {
                 ...group,
                 buttons: [...group.buttons, ...pendingButtons],
@@ -506,7 +653,7 @@ export default function InventoryCategoryFieldsSidePanel({
         setSaving(true);
         try {
             await updateInventoryCategoryFormConfig(category.id, {
-                formFields: [...fields, ...pendingFields],
+                formFields: [...fieldsForSave, ...pendingFields],
                 formButtonGroups: groupsToSave,
                 formHashtags: [...hashtags, ...pendingHashtags],
                 disabledInheritedFieldIds,
@@ -514,8 +661,10 @@ export default function InventoryCategoryFieldsSidePanel({
                 disabledInheritedHashtagIds,
             });
             showSuccess("입력 항목 설정이 저장되었습니다.");
-            setDraftLabel("");
-            setDraftUnit("");
+            if (editingFieldId && draftLabelTrimmed) {
+                setFields(fieldsForSave);
+            }
+            clearFieldDraft();
             setDraftButtonLabels({});
             setDraftHashtag("");
             onSaved();
@@ -532,13 +681,22 @@ export default function InventoryCategoryFieldsSidePanel({
 
     return (
         <aside
-            className="h-full w-[min(100vw,360px)] shrink-0 border-r border-gray-200 bg-white flex flex-col animate-[fadeSlideIn_280ms_ease-out]"
+            className="h-full w-[calc(100vw-3.5rem)] md:w-[360px] md:max-w-[360px] shrink-0 border-r border-gray-200 bg-white flex flex-col animate-[fadeSlideIn_280ms_ease-out] max-md:border-r-0"
             aria-hidden={false}
         >
             <div className="flex items-center justify-between gap-2 border-b border-gray-200 px-4 py-4">
-                <h3 className="min-w-0 text-lg font-semibold text-gray-900 truncate">
-                    {category?.name ?? "카테고리"}
-                </h3>
+                <div className="min-w-0 flex-1">
+                    <SidePanelBreadcrumb
+                        className="md:hidden"
+                        items={[
+                            ...mobileCrumbs,
+                            { label: category?.name ?? "카테고리" },
+                        ]}
+                    />
+                    <h3 className="hidden min-w-0 truncate text-lg font-semibold text-gray-900 md:block">
+                        {category?.name ?? "카테고리"}
+                    </h3>
+                </div>
                 <button
                     type="button"
                     className="p-2 rounded-lg hover:bg-gray-100 text-gray-500 shrink-0"
@@ -550,53 +708,148 @@ export default function InventoryCategoryFieldsSidePanel({
             </div>
 
             <div className="flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-5">
+                {/* 생김새 사진 */}
+                <CategoryAppearanceImageBox
+                    imageUrl={category?.imageUrl ?? null}
+                    alt={`${category?.name ?? "카테고리"} 생김새`}
+                    canEdit
+                    disabled={saving}
+                    boxClassName="aspect-[4/3]"
+                    onUpload={async (file) => {
+                        if (!category) return;
+                        await updateInventoryCategoryImage(category.id, file);
+                        onSaved();
+                    }}
+                    onRemove={
+                        category?.imagePath
+                            ? async () => {
+                                  await removeInventoryCategoryImage(category.id);
+                                  onSaved();
+                              }
+                            : undefined
+                    }
+                />
+
+                <div className="border-t border-gray-200" aria-hidden />
+
                 {/* 입력란(라벨·단위) */}
                 <section className="flex flex-col gap-3">
-                    <p className="text-sm font-semibold text-gray-900">입력란</p>
-                    <div className="grid grid-cols-[1fr_minmax(5.5rem,7rem)] gap-2">
-                        <Input
-                            label="라벨"
-                            value={draftLabel}
-                            onChange={setDraftLabel}
-                            placeholder="예: 토크"
+                    <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-semibold text-gray-900">입력란</p>
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
                             disabled={saving}
-                            onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                    e.preventDefault();
-                                    addFieldAsChips();
-                                }
-                            }}
-                        />
-                        <Input
-                            label="단위"
-                            value={draftUnit}
-                            onChange={setDraftUnit}
-                            placeholder="예: Nm"
-                            disabled={saving}
-                            onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                    e.preventDefault();
-                                    addFieldAsChips();
-                                }
-                            }}
-                        />
+                            onClick={() => setDraftUnitFirst((v) => !v)}
+                            title="라벨과 단위 입력 위치 바꾸기"
+                        >
+                            {draftUnitFirst ? "단위 ↔ 라벨" : "라벨 ↔ 단위"}
+                        </Button>
                     </div>
-                    <Button
-                        type="button"
-                        variant="outline"
-                        size="md"
-                        disabled={saving}
-                        icon={<IconPlus className="w-4 h-4" />}
-                        onClick={addFieldAsChips}
-                        className="w-full"
+                    <div
+                        className={`grid gap-2 ${
+                            draftUnitFirst
+                                ? "grid-cols-[minmax(5.5rem,7rem)_1fr]"
+                                : "grid-cols-[1fr_minmax(5.5rem,7rem)]"
+                        }`}
                     >
-                        추가
-                    </Button>
+                        {draftUnitFirst ? (
+                            <>
+                                <Input
+                                    label="단위"
+                                    value={draftUnit}
+                                    onChange={setDraftUnit}
+                                    placeholder="예: M"
+                                    disabled={saving}
+                                    onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                            e.preventDefault();
+                                            addOrUpdateField();
+                                        }
+                                    }}
+                                />
+                                <Input
+                                    label="라벨"
+                                    value={draftLabel}
+                                    onChange={setDraftLabel}
+                                    placeholder="예: 나사규격"
+                                    disabled={saving}
+                                    onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                            e.preventDefault();
+                                            addOrUpdateField();
+                                        }
+                                    }}
+                                />
+                            </>
+                        ) : (
+                            <>
+                                <Input
+                                    label="라벨"
+                                    value={draftLabel}
+                                    onChange={setDraftLabel}
+                                    placeholder="예: 토크"
+                                    disabled={saving}
+                                    onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                            e.preventDefault();
+                                            addOrUpdateField();
+                                        }
+                                    }}
+                                />
+                                <Input
+                                    label="단위"
+                                    value={draftUnit}
+                                    onChange={setDraftUnit}
+                                    placeholder="예: Nm"
+                                    disabled={saving}
+                                    onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                            e.preventDefault();
+                                            addOrUpdateField();
+                                        }
+                                    }}
+                                />
+                            </>
+                        )}
+                    </div>
+                    <div className="flex gap-2">
+                        {editingFieldId ? (
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="md"
+                                disabled={saving}
+                                onClick={clearFieldDraft}
+                                className="shrink-0"
+                            >
+                                취소
+                            </Button>
+                        ) : null}
+                        <Button
+                            type="button"
+                            variant={editingFieldId ? "primary" : "outline"}
+                            size="md"
+                            disabled={saving}
+                            icon={
+                                editingFieldId ? undefined : <IconPlus className="w-4 h-4" />
+                            }
+                            onClick={addOrUpdateField}
+                            className="min-w-0 flex-1"
+                        >
+                            {editingFieldId ? "수정 저장" : "추가"}
+                        </Button>
+                    </div>
                     {(inheritedFields.length > 0 || fields.length > 0) && (
                         <div className="flex flex-col gap-1.5">
                             {groupByDepth(inheritedFields).map(
                                 ({ depth, items: depthFields }) => (
-                                    <DepthChipRow key={`fields-${depth}`} depth={depth}>
+                                    <DepthChipRow
+                                        key={`fields-${depth}`}
+                                        depth={depth}
+                                        uniform
+                                    >
                                         {depthFields.map((field) => {
                                             const on = !disabledFieldSet.has(field.id);
                                             const depthColor =
@@ -609,9 +862,9 @@ export default function InventoryCategoryFieldsSidePanel({
                                                     color={on ? depthColor : "gray-400"}
                                                     variant={on ? "filled" : "outline"}
                                                     size="md"
-                                                    className={`transition-all duration-150 ${
+                                                    className={`w-full min-w-0 max-w-full overflow-hidden transition-all duration-150 ${
                                                         on
-                                                            ? "hover:brightness-110 hover:shadow-sm"
+                                                            ? "hover:brightness-110 hover:shadow-sm hover:ring-2 hover:ring-black/10"
                                                             : "hover:border-gray-500 hover:bg-gray-50 hover:text-gray-700"
                                                     } ${saving ? "pointer-events-none opacity-60" : ""}`}
                                                     onClick={
@@ -623,9 +876,9 @@ export default function InventoryCategoryFieldsSidePanel({
                                                                   )
                                                     }
                                                 >
-                                                    {field.unit
-                                                        ? `${field.label} · ${field.unit}`
-                                                        : field.label}
+                                                    <span className="min-w-0 truncate">
+                                                        {formatFieldChipLabel(field)}
+                                                    </span>
                                                 </Chip>
                                             );
                                         })}
@@ -633,24 +886,37 @@ export default function InventoryCategoryFieldsSidePanel({
                                 )
                             )}
                             {fields.length > 0 && (
-                                <DepthChipRow depth={ownDepth}>
-                                    {fields.map((field) => (
-                                        <Chip
-                                            key={field.id}
-                                            color={ownDepthColor}
-                                            variant="filled"
-                                            size="md"
-                                            onRemove={
-                                                saving
-                                                    ? undefined
-                                                    : () => removeField(field.id)
-                                            }
-                                        >
-                                            {field.unit
-                                                ? `${field.label} · ${field.unit}`
-                                                : field.label}
-                                        </Chip>
-                                    ))}
+                                <DepthChipRow depth={ownDepth} uniform>
+                                    {fields.map((field) => {
+                                        const isEditing = editingFieldId === field.id;
+                                        return (
+                                            <Chip
+                                                key={field.id}
+                                                color={ownDepthColor}
+                                                variant="filled"
+                                                size="md"
+                                                className={`w-full min-w-0 max-w-full overflow-hidden transition-all duration-150 hover:brightness-110 hover:shadow-sm hover:ring-2 hover:ring-black/15 ${
+                                                    isEditing
+                                                        ? "ring-2 ring-gray-900 ring-offset-1"
+                                                        : ""
+                                                } ${saving ? "pointer-events-none opacity-60" : ""}`}
+                                                onClick={
+                                                    saving
+                                                        ? undefined
+                                                        : () => startEditField(field)
+                                                }
+                                                onRemove={
+                                                    saving
+                                                        ? undefined
+                                                        : () => removeField(field.id)
+                                                }
+                                            >
+                                                <span className="min-w-0 truncate">
+                                                    {formatFieldChipLabel(field)}
+                                                </span>
+                                            </Chip>
+                                        );
+                                    })}
                                 </DepthChipRow>
                             )}
                         </div>
@@ -713,11 +979,11 @@ export default function InventoryCategoryFieldsSidePanel({
                                                         disabled={saving}
                                                         className="p-1 rounded-md text-gray-400 hover:text-gray-700 hover:bg-gray-200/80 disabled:opacity-50"
                                                         onClick={() =>
-                                                            void deleteInheritedButtonGroup(
+                                                            cancelEditInheritedButtonGroup(
                                                                 group.id
                                                             )
                                                         }
-                                                        aria-label="그룹 삭제"
+                                                        aria-label="수정 취소"
                                                     >
                                                         <IconClose className="w-4 h-4" />
                                                     </button>
@@ -764,7 +1030,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                         [group.id]: v,
                                                     }))
                                                 }
-                                                placeholder="예: 정상, 점검필요"
+                                                placeholder='예: 3/8", 1/2", 3/4"'
                                                 disabled={saving}
                                                 onKeyDown={(e) => {
                                                     if (e.key === "Enter") {
@@ -999,9 +1265,9 @@ export default function InventoryCategoryFieldsSidePanel({
                                                     disabled={saving}
                                                     className="p-1 rounded-md text-gray-400 hover:text-gray-700 hover:bg-gray-200/80 disabled:opacity-50"
                                                     onClick={() =>
-                                                        removeButtonGroup(group.id)
+                                                        cancelEditButtonGroup(group.id)
                                                     }
-                                                    aria-label="그룹 삭제"
+                                                    aria-label="수정 취소"
                                                 >
                                                     <IconClose className="w-4 h-4" />
                                                 </button>
@@ -1046,7 +1312,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                     [group.id]: v,
                                                 }))
                                             }
-                                            placeholder="예: 정상, 점검필요"
+                                            placeholder='예: 3/8", 1/2", 3/4"'
                                             disabled={saving}
                                             onKeyDown={(e) => {
                                                 if (e.key === "Enter") {
@@ -1138,7 +1404,11 @@ export default function InventoryCategoryFieldsSidePanel({
                         <div className="flex flex-col gap-1.5">
                             {groupByDepth(inheritedHashtags).map(
                                 ({ depth, items: depthTags }) => (
-                                    <DepthChipRow key={`tags-${depth}`} depth={depth}>
+                                    <DepthChipRow
+                                        key={`tags-${depth}`}
+                                        depth={depth}
+                                        uniform
+                                    >
                                         {depthTags.map((tag) => {
                                             const on = !disabledHashtagSet.has(tag.id);
                                             const depthColor =
@@ -1151,7 +1421,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                                     color={on ? depthColor : "gray-400"}
                                                     variant={on ? "filled" : "outline"}
                                                     size="md"
-                                                    className={`transition-all duration-150 ${
+                                                    className={`w-full min-w-0 max-w-full overflow-hidden transition-all duration-150 ${
                                                         on
                                                             ? "hover:brightness-110 hover:shadow-sm"
                                                             : "hover:border-gray-500 hover:bg-gray-50"
@@ -1165,7 +1435,9 @@ export default function InventoryCategoryFieldsSidePanel({
                                                                   )
                                                     }
                                                 >
-                                                    {tag.label}
+                                                    <span className="min-w-0 truncate">
+                                                        {tag.label}
+                                                    </span>
                                                 </Chip>
                                             );
                                         })}
@@ -1173,20 +1445,23 @@ export default function InventoryCategoryFieldsSidePanel({
                                 )
                             )}
                             {hashtags.length > 0 && (
-                                <DepthChipRow depth={ownDepth}>
+                                <DepthChipRow depth={ownDepth} uniform>
                                     {hashtags.map((tag) => (
                                         <Chip
                                             key={tag.id}
                                             color={ownDepthColor}
                                             variant="filled"
                                             size="md"
+                                            className="w-full min-w-0 max-w-full overflow-hidden"
                                             onRemove={
                                                 saving
                                                     ? undefined
                                                     : () => removeHashtag(tag.id)
                                             }
                                         >
-                                            {tag.label}
+                                            <span className="min-w-0 truncate">
+                                                {tag.label}
+                                            </span>
                                         </Chip>
                                     ))}
                                 </DepthChipRow>

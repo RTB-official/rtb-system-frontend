@@ -13,17 +13,17 @@ import { useToast } from "../../components/ui/ToastProvider";
 import { useAuth } from "../../store/auth";
 import { PATHS } from "../../utils/paths";
 import {
+    computeInventoryStats,
     fetchInventoryCategories,
     fetchInventoryItems,
     fetchInventoryLocations,
-    fetchInventoryStats,
+    filterInventoryItems,
     flattenInventoryCategories,
     type InventoryCategory,
     type InventoryItemListRow,
     type InventoryItemStatus,
     type InventoryLocation,
     type InventorySite,
-    type InventoryStats,
 } from "../../lib/inventoryApi";
 import InventoryStatsCards from "./inventory/InventoryStatsCards";
 import InventoryListView from "./inventory/InventoryListView";
@@ -37,14 +37,12 @@ const SEARCH_DEBOUNCE_MS = 300;
 
 type MainTab = "list" | "category" | "location";
 type ViewMode = "list" | "card";
-const SITE_META: Record<InventorySite, { title: string; description: string }> = {
+const SITE_META: Record<InventorySite, { title: string }> = {
     factory: {
         title: "공구·자재현황 · 공장",
-        description: "공장 내 자재·공구 재고를 관리합니다.",
     },
     ulsan: {
         title: "공구·자재현황 · 울산",
-        description: "울산 현장 자재·공구 재고를 관리합니다.",
     },
 };
 
@@ -52,6 +50,12 @@ const searchIcon = (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
         <circle cx="11" cy="11" r="7" />
         <line x1="16.65" y1="16.65" x2="21" y2="21" />
+    </svg>
+);
+
+const filterIcon = (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+        <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
     </svg>
 );
 
@@ -85,44 +89,64 @@ export default function MaterialStatusPage() {
     const [categoryFilter, setCategoryFilter] = useState("");
     const [statusFilter, setStatusFilter] = useState<InventoryItemStatus | "all" | "">("");
     const [locationFilter, setLocationFilter] = useState("");
+    const [filterOpen, setFilterOpen] = useState(false);
     const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
     const [selectedLocationId, setSelectedLocationId] = useState<string | null>(null);
     const [page, setPage] = useState(1);
 
     const [categories, setCategories] = useState<InventoryCategory[]>([]);
     const [locations, setLocations] = useState<InventoryLocation[]>([]);
-    const [items, setItems] = useState<InventoryItemListRow[]>([]);
-    const [stats, setStats] = useState<InventoryStats>({
-        totalItems: 0,
-        lowStockItems: 0,
-        unlocatedItems: 0,
-        categoryCount: 0,
-    });
+    /** 현장 전체 자재 (서버에서 1번만 받음). 필터는 아래 items에서 화면 계산 */
+    const [allItems, setAllItems] = useState<InventoryItemListRow[]>([]);
     const [loading, setLoading] = useState(true);
     const [createMode, setCreateMode] = useState(false);
     const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
     const [masterManageKind, setMasterManageKind] = useState<"category" | "location" | null>(null);
     const [listVersion, setListVersion] = useState(0);
 
+    const items = useMemo(
+        () =>
+            filterInventoryItems(allItems, categories, {
+                search: debouncedSearch,
+                categoryId: categoryFilter || null,
+                locationId: locationFilter || null,
+                status: (statusFilter || "all") as InventoryItemStatus | "all",
+            }),
+        [allItems, categories, debouncedSearch, categoryFilter, locationFilter, statusFilter]
+    );
+
+    const stats = useMemo(
+        () => computeInventoryStats(allItems, categories),
+        [allItems, categories]
+    );
+
+    const activeFilterCount = useMemo(() => {
+        let count = 0;
+        if (categoryFilter) count += 1;
+        if (statusFilter && statusFilter !== "all") count += 1;
+        if (locationFilter) count += 1;
+        return count;
+    }, [categoryFilter, statusFilter, locationFilter]);
+
     const itemCountByCategoryId = useMemo(() => {
         const map = new Map<string, number>();
-        for (const item of items) {
+        for (const item of allItems) {
             if (!item.categoryId) continue;
             map.set(item.categoryId, (map.get(item.categoryId) ?? 0) + 1);
         }
         return map;
-    }, [items]);
+    }, [allItems]);
 
     const itemCountByLocationId = useMemo(() => {
         const map = new Map<string, number>();
-        for (const item of items) {
+        for (const item of allItems) {
             for (const stock of item.stocks) {
                 if (!stock.locationId) continue;
                 map.set(stock.locationId, (map.get(stock.locationId) ?? 0) + 1);
             }
         }
         return map;
-    }, [items]);
+    }, [allItems]);
 
     useEffect(() => {
         const timer = window.setTimeout(() => {
@@ -135,7 +159,7 @@ export default function MaterialStatusPage() {
     const loadMasters = useCallback(async () => {
         if (!statusSite) return;
         const [nextCategories, nextLocations] = await Promise.all([
-            fetchInventoryCategories(),
+            fetchInventoryCategories({ force: true }),
             fetchInventoryLocations(statusSite),
         ]);
         setCategories(nextCategories);
@@ -146,26 +170,21 @@ export default function MaterialStatusPage() {
         if (!statusSite) return;
         setLoading(true);
         try {
-            const [nextItems, allItems] = await Promise.all([
-                fetchInventoryItems({
-                    site: statusSite,
-                    search: debouncedSearch,
-                    categoryId: categoryFilter || null,
-                    locationId: locationFilter || null,
-                    status: (statusFilter || "all") as InventoryItemStatus | "all",
-                }),
-                fetchInventoryItems({ site: statusSite }),
-            ]);
-            setItems(nextItems);
-            setStats(await fetchInventoryStats(allItems));
+            // loadMasters와 같은 카테고리 요청을 공유 (중복 조회 안 함)
+            const nextCategories = await fetchInventoryCategories();
+            const nextItems = await fetchInventoryItems(
+                { site: statusSite },
+                { categories: nextCategories }
+            );
+            setAllItems(nextItems);
         } catch (error) {
             console.error(error);
-            setItems([]);
+            setAllItems([]);
             showError(error instanceof Error ? error.message : "목록을 불러오지 못했습니다.");
         } finally {
             setLoading(false);
         }
-    }, [statusSite, debouncedSearch, categoryFilter, locationFilter, statusFilter, showError]);
+    }, [statusSite, showError]);
 
     useEffect(() => {
         setSearch("");
@@ -173,15 +192,20 @@ export default function MaterialStatusPage() {
         setCategoryFilter("");
         setStatusFilter("");
         setLocationFilter("");
+        setFilterOpen(false);
         setSelectedCategoryId(null);
         setSelectedLocationId(null);
         setSelectedItemId(null);
         setCreateMode(false);
         setMasterManageKind(null);
         setPage(1);
-        setItems([]);
+        setAllItems([]);
         setLocations([]);
     }, [statusSite]);
+
+    useEffect(() => {
+        setPage(1);
+    }, [categoryFilter, locationFilter, statusFilter]);
 
     useEffect(() => {
         loadMasters().catch((error) => {
@@ -197,7 +221,6 @@ export default function MaterialStatusPage() {
     useEffect(() => {
         if (
             selectedCategoryId &&
-            selectedCategoryId !== "__none__" &&
             categories.length > 0 &&
             !categories.some((c) => c.id === selectedCategoryId)
         ) {
@@ -280,10 +303,6 @@ export default function MaterialStatusPage() {
 
                 <div className="flex-1 overflow-y-auto">
                     <PageContainer className="py-4 md:py-6 pb-24">
-                        <p className="text-sm text-gray-500 mb-4 md:mb-5">
-                            {siteMeta.description}
-                        </p>
-
                         <InventoryStatsCards stats={stats} loading={loading && items.length === 0} />
 
                         <div className="mt-5 md:mt-6 flex flex-col gap-4">
@@ -328,78 +347,97 @@ export default function MaterialStatusPage() {
                                 )}
                             </div>
 
-                            <div className="flex flex-col lg:flex-row gap-2 lg:gap-3">
-                                <Input
-                                    value={search}
-                                    onChange={setSearch}
-                                    placeholder="자재명, 규격, 코드로 검색"
-                                    icon={searchIcon}
-                                    iconPosition="left"
-                                    className="w-full lg:flex-1"
-                                />
-                                <div className="grid grid-cols-2 md:grid-cols-4 gap-2 lg:contents">
-                                    <Select
-                                        placeholder="카테고리"
-                                        value={categoryFilter}
-                                        onChange={(value) => {
-                                            setCategoryFilter(value);
-                                            setPage(1);
-                                        }}
-                                        options={flattenInventoryCategories(categories).map(
-                                            (c) => ({
-                                                value: c.id,
-                                                label: c.pathLabel,
-                                            })
-                                        )}
-                                        className="lg:w-40"
-                                    />
-                                    <Select
-                                        placeholder="상태"
-                                        value={statusFilter}
-                                        onChange={(value) => {
-                                            setStatusFilter(
-                                                value as InventoryItemStatus | "all" | ""
-                                            );
-                                            setPage(1);
-                                        }}
-                                        options={[
-                                            { value: "all", label: "전체 상태" },
-                                            { value: "normal", label: "정상" },
-                                            { value: "low", label: "부족" },
-                                            { value: "unlocated", label: "위치 미지정" },
-                                        ]}
-                                        className="lg:w-36"
-                                    />
-                                    <Select
-                                        placeholder="보관 위치"
-                                        value={locationFilter}
-                                        onChange={(value) => {
-                                            setLocationFilter(value);
-                                            setPage(1);
-                                        }}
-                                        options={locations.map((l) => ({
-                                            value: l.id,
-                                            label: l.name,
-                                        }))}
-                                        className="lg:w-40"
+                            <div className="flex flex-col gap-2">
+                                <div className="flex gap-2">
+                                    <Input
+                                        value={search}
+                                        onChange={setSearch}
+                                        placeholder="자재명, 규격, 코드로 검색"
+                                        icon={searchIcon}
+                                        iconPosition="left"
+                                        className="min-w-0 flex-1"
                                     />
                                     <Button
-                                        variant="outline"
-                                        size="md"
-                                        onClick={() => {
-                                            setSearch("");
-                                            setDebouncedSearch("");
-                                            setCategoryFilter("");
-                                            setStatusFilter("");
-                                            setLocationFilter("");
-                                            setSelectedCategoryId(null);
-                                            setSelectedLocationId(null);
-                                            setPage(1);
-                                        }}
+                                        type="button"
+                                        variant={filterOpen || activeFilterCount > 0 ? "primary" : "outline"}
+                                        size="lg"
+                                        icon={filterIcon}
+                                        aria-expanded={filterOpen}
+                                        aria-label="필터"
+                                        onClick={() => setFilterOpen((open) => !open)}
+                                        className="relative shrink-0 px-3 sm:px-4"
                                     >
-                                        초기화
+                                        <span className="hidden sm:inline">필터</span>
+                                        {activeFilterCount > 0 ? (
+                                            <span className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1 text-[11px] font-semibold text-white">
+                                                {activeFilterCount}
+                                            </span>
+                                        ) : null}
                                     </Button>
                                 </div>
+
+                                {filterOpen ? (
+                                    <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+                                        <Select
+                                            placeholder="카테고리"
+                                            value={categoryFilter}
+                                            onChange={(value) => {
+                                                setCategoryFilter(value);
+                                                setPage(1);
+                                            }}
+                                            options={flattenInventoryCategories(categories).map(
+                                                (c) => ({
+                                                    value: c.id,
+                                                    label: c.pathLabel,
+                                                })
+                                            )}
+                                        />
+                                        <Select
+                                            placeholder="상태"
+                                            value={statusFilter}
+                                            onChange={(value) => {
+                                                setStatusFilter(
+                                                    value as InventoryItemStatus | "all" | ""
+                                                );
+                                                setPage(1);
+                                            }}
+                                            options={[
+                                                { value: "all", label: "전체 상태" },
+                                                { value: "normal", label: "정상" },
+                                                { value: "low", label: "부족" },
+                                                { value: "unlocated", label: "위치 미지정" },
+                                            ]}
+                                        />
+                                        <Select
+                                            placeholder="보관 위치"
+                                            value={locationFilter}
+                                            onChange={(value) => {
+                                                setLocationFilter(value);
+                                                setPage(1);
+                                            }}
+                                            options={locations.map((l) => ({
+                                                value: l.id,
+                                                label: l.name,
+                                            }))}
+                                        />
+                                        <Button
+                                            variant="outline"
+                                            size="md"
+                                            onClick={() => {
+                                                setSearch("");
+                                                setDebouncedSearch("");
+                                                setCategoryFilter("");
+                                                setStatusFilter("");
+                                                setLocationFilter("");
+                                                setSelectedCategoryId(null);
+                                                setSelectedLocationId(null);
+                                                setPage(1);
+                                            }}
+                                        >
+                                            초기화
+                                        </Button>
+                                    </div>
+                                ) : null}
                             </div>
 
                             {loading && items.length === 0 ? (
@@ -430,6 +468,10 @@ export default function MaterialStatusPage() {
                                     }}
                                     canManage
                                     onEditMasters={() => setMasterManageKind("category")}
+                                    onCategoriesChanged={() => {
+                                        void loadMasters();
+                                        void loadItems();
+                                    }}
                                 />
                             ) : (
                                 <InventoryLocationView
@@ -471,6 +513,8 @@ export default function MaterialStatusPage() {
                 createMode={createMode}
                 categories={categories}
                 locations={locations}
+                itemCountByCategoryId={itemCountByCategoryId}
+                itemCountByLocationId={itemCountByLocationId}
                 isAdmin={!!isAdmin}
                 onClose={handleItemPanelClose}
                 onChanged={refresh}

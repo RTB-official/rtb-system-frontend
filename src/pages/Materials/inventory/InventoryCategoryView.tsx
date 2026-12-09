@@ -1,10 +1,16 @@
+import { useMemo } from "react";
 import {
+    findInventoryUncategorizedCategory,
     flattenInventoryCategories,
     getInventoryCategoryDescendantIds,
+    isInventoryUncategorizedCategory,
+    removeInventoryCategoryImage,
+    updateInventoryCategoryImage,
     type InventoryCategory,
     type InventoryItemListRow,
 } from "../../../lib/inventoryApi";
 import Button from "../../../components/common/Button";
+import CategoryAppearanceImageBox from "./CategoryAppearanceImageBox";
 
 interface InventoryCategoryViewProps {
     categories: InventoryCategory[];
@@ -14,6 +20,7 @@ interface InventoryCategoryViewProps {
     onSelectItem: (item: InventoryItemListRow) => void;
     canManage?: boolean;
     onEditMasters?: () => void;
+    onCategoriesChanged?: () => void;
 }
 
 export default function InventoryCategoryView({
@@ -24,15 +31,24 @@ export default function InventoryCategoryView({
     onSelectItem,
     canManage = false,
     onEditMasters,
+    onCategoriesChanged,
 }: InventoryCategoryViewProps) {
     const flat = flattenInventoryCategories(categories);
+    const uncategorized = findInventoryUncategorizedCategory(categories);
+
+    const selectedCategory = useMemo(() => {
+        if (!selectedCategoryId) return null;
+        return categories.find((c) => c.id === selectedCategoryId) ?? null;
+    }, [categories, selectedCategoryId]);
 
     const countIncludingDescendants = (categoryId: string) => {
         const ids = new Set(getInventoryCategoryDescendantIds(categories, categoryId));
         return items.filter((i) => i.categoryId != null && ids.has(i.categoryId)).length;
     };
 
-    const uncategorizedCount = items.filter((i) => !i.categoryId).length;
+    const uncategorizedCount = uncategorized
+        ? items.filter((i) => i.categoryId === uncategorized.id || !i.categoryId).length
+        : items.filter((i) => !i.categoryId).length;
 
     const groups: Array<{
         category: InventoryCategory;
@@ -40,25 +56,17 @@ export default function InventoryCategoryView({
         items: InventoryItemListRow[];
     }> = [];
 
-    if (selectedCategoryId === "__none__") {
-        groups.push({
-            category: {
-                id: "__none__",
-                parentId: null,
-                name: "미분류",
-                sortOrder: 9999,
-                isActive: true,
-            },
-            pathLabel: "미분류",
-            items: items.filter((i) => !i.categoryId),
-        });
-    } else if (selectedCategoryId) {
+    if (selectedCategoryId && selectedCategory) {
         const selectedIds = new Set(
             getInventoryCategoryDescendantIds(categories, selectedCategoryId)
         );
         const relevant = flat.filter((c) => selectedIds.has(c.id));
         for (const category of relevant) {
-            const catItems = items.filter((i) => i.categoryId === category.id);
+            const catItems = items.filter(
+                (i) =>
+                    i.categoryId === category.id ||
+                    (isInventoryUncategorizedCategory(category) && !i.categoryId)
+            );
             if (catItems.length === 0) continue;
             groups.push({
                 category,
@@ -68,7 +76,9 @@ export default function InventoryCategoryView({
         }
     } else {
         // 전체: 루트 카테고리별로 하위 포함 품목 미리보기
-        for (const category of flat.filter((c) => c.depth === 1)) {
+        for (const category of flat.filter(
+            (c) => c.depth === 1 && !isInventoryUncategorizedCategory(c)
+        )) {
             const ids = new Set(getInventoryCategoryDescendantIds(categories, category.id));
             const catItems = items.filter((i) => i.categoryId != null && ids.has(i.categoryId));
             groups.push({
@@ -77,20 +87,21 @@ export default function InventoryCategoryView({
                 items: catItems,
             });
         }
-        if (uncategorizedCount > 0) {
+        if (uncategorized && uncategorizedCount > 0) {
+            const uncFlat = flat.find((c) => c.id === uncategorized.id);
             groups.push({
-                category: {
-                    id: "__none__",
-                    parentId: null,
-                    name: "미분류",
-                    sortOrder: 9999,
-                    isActive: true,
-                },
-                pathLabel: "미분류",
-                items: items.filter((i) => !i.categoryId),
+                category: uncategorized,
+                pathLabel: uncFlat?.pathLabel || uncategorized.name,
+                items: items.filter(
+                    (i) => i.categoryId === uncategorized.id || !i.categoryId
+                ),
             });
         }
     }
+
+    const sidebarCategories = flat.filter(
+        (c) => !isInventoryUncategorizedCategory(c) || c.id === uncategorized?.id
+    );
 
     return (
         <div className="flex flex-col lg:flex-row gap-4 md:gap-6">
@@ -103,7 +114,7 @@ export default function InventoryCategoryView({
                             className="text-xs font-medium text-gray-600 hover:text-gray-900"
                             onClick={onEditMasters}
                         >
-                            상세
+                            관리
                         </button>
                     )}
                 </div>
@@ -121,119 +132,153 @@ export default function InventoryCategoryView({
                         {items.length}
                     </span>
                 </button>
-                {flat.map((category) => {
-                    const count = countIncludingDescendants(category.id);
+                {sidebarCategories.map((category) => {
                     const active = selectedCategoryId === category.id;
-                    const pad = (category.depth - 1) * 12;
+                    const count = isInventoryUncategorizedCategory(category)
+                        ? uncategorizedCount
+                        : countIncludingDescendants(category.id);
+                    const pad = Math.max(0, (category.depth - 1) * 12);
                     return (
                         <button
                             key={category.id}
                             type="button"
                             onClick={() => onSelectCategory(category.id)}
-                            style={{ paddingLeft: `${12 + pad}px` }}
-                            className={`w-full flex items-center justify-between rounded-xl pr-3 py-2.5 text-sm ${
-                                active ? "bg-gray-900 text-white" : "text-gray-700 hover:bg-gray-50"
+                            style={{ paddingLeft: 12 + pad }}
+                            className={`w-full flex items-center justify-between rounded-xl py-2.5 pr-3 text-sm ${
+                                active
+                                    ? "bg-gray-900 text-white"
+                                    : "text-gray-700 hover:bg-gray-50"
                             }`}
                         >
-                            <span className="truncate text-left">
-                                {category.depth > 1 ? (
-                                    <span className={active ? "text-white/50" : "text-gray-300"}>└ </span>
+                            <span className="flex min-w-0 items-center gap-2">
+                                {category.imageUrl ? (
+                                    <img
+                                        src={category.imageUrl}
+                                        alt=""
+                                        loading="lazy"
+                                        decoding="async"
+                                        className={`h-7 w-7 shrink-0 rounded-md object-cover ${
+                                            active ? "ring-1 ring-white/40" : ""
+                                        }`}
+                                    />
                                 ) : null}
-                                {category.name}
+                                <span className="truncate">{category.name}</span>
                             </span>
-                            <span className={active ? "text-white/70" : "text-gray-400"}>{count}</span>
+                            <span className={active ? "text-white/70" : "text-gray-400"}>
+                                {count}
+                            </span>
                         </button>
                     );
                 })}
-                {uncategorizedCount > 0 && (
-                    <button
-                        type="button"
-                        onClick={() => onSelectCategory("__none__")}
-                        className={`w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-sm ${
-                            selectedCategoryId === "__none__"
-                                ? "bg-gray-900 text-white"
-                                : "text-gray-700 hover:bg-gray-50"
-                        }`}
-                    >
-                        <span>미분류</span>
-                        <span
-                            className={
-                                selectedCategoryId === "__none__" ? "text-white/70" : "text-gray-400"
-                            }
-                        >
-                            {uncategorizedCount}
-                        </span>
-                    </button>
-                )}
             </aside>
 
             <div className="flex-1 min-w-0 flex flex-col gap-6">
-                {groups.every((g) => g.items.length === 0) ? (
+                {selectedCategory && (
+                    <div className="rounded-2xl border border-gray-200 bg-white p-4">
+                        <CategoryAppearanceImageBox
+                            imageUrl={selectedCategory.imageUrl}
+                            alt={`${selectedCategory.name} 생김새`}
+                            subtitle={`${selectedCategory.name} 대표 사진`}
+                            canEdit={canManage}
+                            onUpload={async (file) => {
+                                await updateInventoryCategoryImage(selectedCategory.id, file);
+                                onCategoriesChanged?.();
+                            }}
+                            onRemove={
+                                selectedCategory.imagePath
+                                    ? async () => {
+                                          await removeInventoryCategoryImage(
+                                              selectedCategory.id
+                                          );
+                                          onCategoriesChanged?.();
+                                      }
+                                    : undefined
+                            }
+                        />
+                    </div>
+                )}
+
+                {groups.every((g) => g.items.length === 0) && !selectedCategory ? (
+                    <div className="rounded-2xl border border-gray-200 px-4 py-12 text-center text-gray-400">
+                        등록된 자재가 없습니다.
+                    </div>
+                ) : groups.every((g) => g.items.length === 0) ? (
                     <div className="rounded-2xl border border-gray-200 px-4 py-12 text-center text-gray-400">
                         해당 카테고리에 자재가 없습니다.
                     </div>
                 ) : (
-                    groups
-                        .filter((g) => g.items.length > 0)
-                        .map((group) => (
-                            <section key={group.category.id} className="flex flex-col gap-3">
-                                <div className="flex items-center justify-between gap-2">
-                                    <h3 className="text-base font-semibold text-gray-900">
-                                        {group.pathLabel}{" "}
-                                        <span className="text-gray-400 font-normal">
-                                            {group.items.length}개
-                                        </span>
+                    groups.map((group) => (
+                        <section key={group.category.id} className="flex flex-col gap-3">
+                            {selectedCategoryId == null &&
+                            !isInventoryUncategorizedCategory(group.category) ? (
+                                <button
+                                    type="button"
+                                    className="flex items-center gap-2 text-left"
+                                    onClick={() => onSelectCategory(group.category.id)}
+                                >
+                                    {group.category.imageUrl ? (
+                                        <img
+                                            src={group.category.imageUrl}
+                                            alt=""
+                                            loading="lazy"
+                                            decoding="async"
+                                            className="h-8 w-8 shrink-0 rounded-lg object-cover bg-gray-100"
+                                        />
+                                    ) : null}
+                                    <h3 className="text-sm font-semibold text-gray-900">
+                                        {group.pathLabel}
                                     </h3>
-                                    {selectedCategoryId == null &&
-                                        group.category.id !== "__none__" &&
-                                        group.items.length > 4 && (
-                                            <Button
-                                                variant="ghost"
-                                                size="sm"
-                                                onClick={() => onSelectCategory(group.category.id)}
-                                            >
-                                                전체 보기
-                                            </Button>
-                                        )}
-                                </div>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-                                    {(selectedCategoryId == null
-                                        ? group.items.slice(0, 4)
-                                        : group.items
-                                    ).map((item) => (
-                                        <button
-                                            key={item.id}
-                                            type="button"
-                                            onClick={() => onSelectItem(item)}
-                                            className="text-left rounded-2xl border border-gray-200 bg-white p-3 hover:border-gray-300 transition"
-                                        >
-                                            <div className="aspect-[4/3] rounded-xl bg-gray-50 overflow-hidden mb-2">
-                                                {item.thumbUrl ? (
-                                                    <img
-                                                        src={item.thumbUrl}
-                                                        alt={item.name}
-                                                        className="h-full w-full object-cover"
-                                                    />
-                                                ) : (
-                                                    <div className="h-full w-full flex items-center justify-center text-xs text-gray-400">
-                                                        사진 없음
-                                                    </div>
-                                                )}
-                                            </div>
-                                            <p className="font-medium text-gray-900 truncate">
+                                </button>
+                            ) : (
+                                <h3 className="text-sm font-semibold text-gray-900">
+                                    {group.pathLabel}
+                                </h3>
+                            )}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                                {(selectedCategoryId == null
+                                    ? group.items.slice(0, 6)
+                                    : group.items
+                                ).map((item) => (
+                                    <button
+                                        key={item.id}
+                                        type="button"
+                                        onClick={() => onSelectItem(item)}
+                                        className="flex items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 text-left hover:border-gray-300"
+                                    >
+                                        <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-gray-100">
+                                            {item.thumbUrl ? (
+                                                <img
+                                                    src={item.thumbUrl}
+                                                    alt={item.name}
+                                                    loading="lazy"
+                                                    decoding="async"
+                                                    className="h-full w-full object-cover"
+                                                />
+                                            ) : null}
+                                        </div>
+                                        <div className="min-w-0">
+                                            <p className="truncate font-medium text-gray-900">
                                                 {item.name}
                                             </p>
-                                            <p className="text-xs text-gray-500 mt-1">
-                                                수량 {item.totalQuantity} {item.unit}
+                                            <p className="truncate text-xs text-gray-500">
+                                                {item.spec || "—"}
                                             </p>
-                                            <p className="text-xs text-gray-400 mt-0.5 truncate">
-                                                {item.primaryLocationLabel}
-                                            </p>
-                                        </button>
-                                    ))}
-                                </div>
-                            </section>
-                        ))
+                                        </div>
+                                    </button>
+                                ))}
+                            </div>
+                            {selectedCategoryId == null && group.items.length > 6 ? (
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => onSelectCategory(group.category.id)}
+                                >
+                                    더 보기
+                                </Button>
+                            ) : null}
+                        </section>
+                    ))
                 )}
             </div>
         </div>

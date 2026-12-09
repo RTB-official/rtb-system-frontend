@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+    forwardRef,
+    useCallback,
+    useEffect,
+    useImperativeHandle,
+    useMemo,
+    useRef,
+    useState,
+    type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import Button from "../../../components/common/Button";
 import Input from "../../../components/common/Input";
@@ -16,12 +25,14 @@ import {
 import { useToast } from "../../../components/ui/ToastProvider";
 import {
     INVENTORY_CATEGORY_MAX_DEPTH,
-    INVENTORY_FORM_CONFIG_MIN_DEPTH,
     createInventoryCategory,
     createInventoryLocation,
     deleteInventoryCategory,
     deleteInventoryLocation,
+    findInventoryUncategorizedCategory,
     getInventoryCategoryDescendantIds,
+    inventoryCategoryAllowsFormConfig,
+    isInventoryUncategorizedCategory,
     moveInventoryCategory,
     resolveInventoryCategoryFormHashtags,
     updateInventoryCategoryName,
@@ -30,6 +41,8 @@ import {
     type InventorySite,
 } from "../../../lib/inventoryApi";
 import InventoryCategoryFieldsSidePanel from "./InventoryCategoryFieldsSidePanel";
+import CategoryOrgMapViewport from "./CategoryOrgMapViewport";
+import SidePanelBreadcrumb, { type SidePanelCrumb } from "./SidePanelBreadcrumb";
 
 type MasterKind = "category" | "location";
 
@@ -52,7 +65,19 @@ interface InventoryMasterManageSidePanelProps {
     itemCountByLocationId: Map<string, number>;
     onClose: () => void;
     onChanged: () => void;
+    /**
+     * 자재 등록 패널 왼쪽에 붙일 때.
+     * 백드롭/포털 없이 패널 본문만 렌더한다.
+     */
+    embedded?: boolean;
+    /** 모바일 경로용 상위(예: 자재명). 클릭 시 이 패널을 닫고 상위로 */
+    stackParent?: SidePanelCrumb | null;
 }
+
+/** 모바일 스택: 내부 패널을 한 단계 닫음. 더 없으면 false */
+export type InventoryMasterManageHandle = {
+    popStack: () => boolean;
+};
 
 /** 카드 고정 높이 — 가로 연결선 Y를 부모/자식 모두 동일하게 */
 const ORG_CARD_HEIGHT = 52;
@@ -77,6 +102,8 @@ function categoryMatchesSearchQuery(
     allCategories: InventoryCategory[],
     query: string
 ) {
+    // 「미분류」는 모든 검색에 포함
+    if (isInventoryUncategorizedCategory(category)) return true;
     const q = normalizeCategorySearchText(query);
     if (!q) return true;
     if (normalizeCategorySearchText(category.name).includes(q)) return true;
@@ -506,16 +533,24 @@ function OrgBranchRow({
     );
 }
 
-export default function InventoryMasterManageSidePanel({
-    site,
-    kind,
-    categories,
-    locations,
-    itemCountByCategoryId,
-    itemCountByLocationId,
-    onClose,
-    onChanged,
-}: InventoryMasterManageSidePanelProps) {
+const InventoryMasterManageSidePanel = forwardRef<
+    InventoryMasterManageHandle,
+    InventoryMasterManageSidePanelProps
+>(function InventoryMasterManageSidePanel(
+    {
+        site,
+        kind,
+        categories,
+        locations,
+        itemCountByCategoryId,
+        itemCountByLocationId,
+        onClose,
+        onChanged,
+        embedded = false,
+        stackParent = null,
+    },
+    ref
+) {
     const { showError, showSuccess } = useToast();
     const [newName, setNewName] = useState("");
     const [busy, setBusy] = useState(false);
@@ -533,6 +568,8 @@ export default function InventoryMasterManageSidePanel({
     const [categorySearch, setCategorySearch] = useState("");
     const [searchMatchIndex, setSearchMatchIndex] = useState(0);
     const [fieldsCategoryId, setFieldsCategoryId] = useState<string | null>(null);
+    const fieldsCategoryIdRef = useRef<string | null>(null);
+    fieldsCategoryIdRef.current = fieldsCategoryId;
     const addRootPanelRef = useRef<HTMLDivElement>(null);
     const categorySearchInputRef = useRef<HTMLInputElement>(null);
     const searchQueryRef = useRef("");
@@ -542,6 +579,16 @@ export default function InventoryMasterManageSidePanel({
         childCount: number;
         itemCount: number;
     } | null>(null);
+
+    const isOpen = kind != null;
+    /** 닫힘 애니메이션 동안에도 마지막 kind로 내용 유지 */
+    const [displayKind, setDisplayKind] = useState<MasterKind | null>(kind);
+    if (kind != null && displayKind !== kind) {
+        setDisplayKind(kind);
+    }
+    const effectiveKind = kind ?? displayKind;
+    const title = effectiveKind === "category" ? "카테고리 상세" : "보관 위치 상세";
+    const isCategory = effectiveKind === "category";
 
     const handleExpandNode = useCallback((node: CategoryTreeNode, mode: "self" | "subtree") => {
         setExpandedIds((prev) => {
@@ -563,15 +610,21 @@ export default function InventoryMasterManageSidePanel({
         });
     }, []);
 
-    const isOpen = kind != null;
-    /** 닫힘 애니메이션 동안에도 마지막 kind로 내용 유지 */
-    const [displayKind, setDisplayKind] = useState<MasterKind | null>(kind);
-    if (kind != null && displayKind !== kind) {
-        setDisplayKind(kind);
-    }
-    const effectiveKind = kind ?? displayKind;
-    const title = effectiveKind === "category" ? "카테고리 상세" : "보관 위치 상세";
-    const isCategory = effectiveKind === "category";
+    const popStack = useCallback(() => {
+        if (fieldsCategoryIdRef.current != null) {
+            setFieldsCategoryId(null);
+            setSelectedNodeId(null);
+            return true;
+        }
+        return false;
+    }, []);
+
+    useImperativeHandle(ref, () => ({ popStack }), [popStack]);
+
+    const handleRequestClose = useCallback(() => {
+        if (popStack()) return;
+        onClose();
+    }, [popStack, onClose]);
 
     const categoryTrees = useMemo(() => {
         const childrenMap = new Map<string | null, InventoryCategory[]>();
@@ -666,7 +719,8 @@ export default function InventoryMasterManageSidePanel({
                 return ids;
             });
             setSelectedNodeId(match.id);
-            if (match.pathIds.length >= INVENTORY_FORM_CONFIG_MIN_DEPTH) {
+            const matched = categories.find((c) => c.id === match.id);
+            if (matched && inventoryCategoryAllowsFormConfig(categories, matched)) {
                 setFieldsCategoryId(match.id);
             } else {
                 setFieldsCategoryId(null);
@@ -678,7 +732,7 @@ export default function InventoryMasterManageSidePanel({
                 el?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
             });
         },
-        [searchMatches]
+        [categories, searchMatches]
     );
 
     useEffect(() => {
@@ -728,30 +782,37 @@ export default function InventoryMasterManageSidePanel({
             setDraftChildName("");
             setExpandedIds(new Set(collectSubtreeIds(root)));
             window.requestAnimationFrame(() => {
-                if (chartAreaRef.current) chartAreaRef.current.scrollTop = 0;
-                if (chartScrollRef.current) chartScrollRef.current.scrollLeft = 0;
+                if (chartScrollRef.current) {
+                    chartScrollRef.current.scrollTop = 0;
+                    chartScrollRef.current.scrollLeft = 0;
+                } else if (chartAreaRef.current) {
+                    chartAreaRef.current.scrollTop = 0;
+                }
             });
         },
         [activeRootId]
     );
 
-    const handleActivateNode = useCallback((node: CategoryTreeNode | null) => {
-        if (!node) {
-            // 카드 밖 클릭: 2단 패널이 열려 있으면 카드 on 유지
+    const handleActivateNode = useCallback(
+        (node: CategoryTreeNode | null) => {
+            if (!node) {
+                // 카드 밖 클릭: 상세 패널이 열려 있으면 카드 on 유지
+                if (fieldsCategoryId != null) return;
+                setSelectedNodeId(null);
+                return;
+            }
+            const category = categories.find((c) => c.id === node.id);
+            // 폼 설정 가능 깊이 또는 「미분류」→ 입력란·버튼 설정 패널
+            if (category && inventoryCategoryAllowsFormConfig(categories, category)) {
+                setSelectedNodeId(node.id);
+                setFieldsCategoryId(node.id);
+                return;
+            }
             if (fieldsCategoryId != null) return;
-            setSelectedNodeId(null);
-            return;
-        }
-        // 4단계 이상 → 입력란·버튼 설정 패널 (하위는 상속)
-        if (node.depth >= INVENTORY_FORM_CONFIG_MIN_DEPTH) {
             setSelectedNodeId(node.id);
-            setFieldsCategoryId(node.id);
-            return;
-        }
-        // 3단계 이하: 2단이 열려 있으면 해당 카드 on 유지
-        if (fieldsCategoryId != null) return;
-        setSelectedNodeId(node.id);
-    }, [fieldsCategoryId]);
+        },
+        [categories, fieldsCategoryId]
+    );
 
     const fieldsCategory = useMemo(
         () => categories.find((c) => c.id === fieldsCategoryId) ?? null,
@@ -786,13 +847,12 @@ export default function InventoryMasterManageSidePanel({
         []
     );
 
-    /** 2차 노드를 차트 영역 세로 상단(가로도 보이도록)에 맞춤 — 트리 구조는 유지 */
+    /** 지도 뷰포트에서 해당 노드가 보이도록 맞춤 */
     const scrollToOrgNode = useCallback(
         (nodeId: string) => {
             const tryScroll = (attempt: number) => {
-                const area = chartAreaRef.current;
-                const chart = chartScrollRef.current;
-                const scope = chart ?? area ?? document.body;
+                const viewport = chartScrollRef.current ?? chartAreaRef.current;
+                const scope = viewport ?? document.body;
                 const target = scope.querySelector(
                     `[data-org-node-id="${CSS.escape(nodeId)}"]`
                 ) as HTMLElement | null;
@@ -800,26 +860,19 @@ export default function InventoryMasterManageSidePanel({
                     if (attempt < 10) window.setTimeout(() => tryScroll(attempt + 1), 16);
                     return;
                 }
+                if (!viewport) return;
 
-                if (area) {
-                    const areaRect = area.getBoundingClientRect();
-                    const targetRect = target.getBoundingClientRect();
-                    const nextTop = Math.max(
-                        0,
-                        area.scrollTop + (targetRect.top - areaRect.top)
-                    );
-                    animateScroll(area, { top: nextTop }, 400);
-                }
-
-                if (chart) {
-                    const chartRect = chart.getBoundingClientRect();
-                    const targetRect = target.getBoundingClientRect();
-                    const nextLeft = Math.max(
-                        0,
-                        chart.scrollLeft + (targetRect.left - chartRect.left) - 40
-                    );
-                    animateScroll(chart, { left: nextLeft }, 400);
-                }
+                const viewportRect = viewport.getBoundingClientRect();
+                const targetRect = target.getBoundingClientRect();
+                const nextTop = Math.max(
+                    0,
+                    viewport.scrollTop + (targetRect.top - viewportRect.top) - 16
+                );
+                const nextLeft = Math.max(
+                    0,
+                    viewport.scrollLeft + (targetRect.left - viewportRect.left) - 40
+                );
+                animateScroll(viewport, { top: nextTop, left: nextLeft }, 400);
             };
             window.requestAnimationFrame(() => tryScroll(0));
         },
@@ -870,10 +923,19 @@ export default function InventoryMasterManageSidePanel({
         setSearchMatchIndex(0);
         searchQueryRef.current = "";
         setFieldsCategoryId(null);
-        if (openSessionKey === "category" && categoryTrees[0]) {
-            const first = categoryTrees[0];
-            setActiveRootId(first.id);
-            setExpandedIds(new Set(collectSubtreeIds(first)));
+        if (openSessionKey === "category") {
+            const first =
+                categoryTrees.find((root) => {
+                    const cat = categories.find((c) => c.id === root.id);
+                    return !cat || !isInventoryUncategorizedCategory(cat);
+                }) ?? null;
+            if (first) {
+                setActiveRootId(first.id);
+                setExpandedIds(new Set(collectSubtreeIds(first)));
+            } else {
+                setActiveRootId(null);
+                setExpandedIds(new Set());
+            }
         } else {
             setActiveRootId(null);
             setExpandedIds(new Set());
@@ -987,60 +1049,85 @@ export default function InventoryMasterManageSidePanel({
         }
     };
 
-    return createPortal(
+    const fadeStyle = (
+        <style>{`
+            @keyframes fadeSlideIn {
+                from { opacity: 0; transform: translateX(-10px); }
+                to { opacity: 1; transform: translateX(0); }
+            }
+        `}</style>
+    );
+
+    const panelChrome = (
         <>
-            <style>{`
-                @keyframes fadeSlideIn {
-                    from { opacity: 0; transform: translateX(-10px); }
-                    to { opacity: 1; transform: translateX(0); }
-                }
-            `}</style>
-            <button
-                type="button"
-                className={`fixed inset-0 z-[90] bg-black/30 transition-opacity duration-300 ease-in-out ${
-                    isOpen
-                        ? "opacity-100"
-                        : "opacity-0 pointer-events-none"
+            {isCategory && fieldsCategoryId != null && isOpen && (
+                <InventoryCategoryFieldsSidePanel
+                    open
+                    category={fieldsCategory}
+                    categories={categories}
+                    onClose={() => {
+                        setFieldsCategoryId(null);
+                        setSelectedNodeId(null);
+                    }}
+                    onSaved={onChanged}
+                    mobileCrumbs={[
+                        ...(stackParent?.label
+                            ? [
+                                  {
+                                      label: stackParent.label,
+                                      onClick: () => {
+                                          setFieldsCategoryId(null);
+                                          setSelectedNodeId(null);
+                                          stackParent.onClick?.();
+                                      },
+                                  },
+                              ]
+                            : []),
+                        {
+                            label: title,
+                            onClick: () => {
+                                setFieldsCategoryId(null);
+                                setSelectedNodeId(null);
+                            },
+                        },
+                    ]}
+                />
+            )}
+            {/* 1단 패널: 모바일에서 2단(필드) 열리면 숨기고 교체 */}
+            <aside
+                className={`h-full shrink-0 bg-white flex flex-col min-w-0 border-l border-gray-200 ${
+                    fieldsCategoryId != null ? "max-md:hidden" : ""
+                } ${
+                    isCategory
+                        ? embedded
+                            ? "w-[min(calc(100vw-3.5rem),640px)] sm:w-[640px] md:w-[780px] lg:w-[920px]"
+                            : "w-[calc(100vw-3.5rem)] sm:w-[640px] md:w-[780px] lg:w-[920px]"
+                        : embedded
+                          ? "w-[min(calc(100vw-3.5rem),420px)] sm:w-[420px] md:w-[480px]"
+                          : "w-[calc(100vw-3.5rem)] sm:w-[420px] md:w-[480px]"
                 }`}
-                aria-label="닫기"
-                aria-hidden={!isOpen}
-                tabIndex={isOpen ? 0 : -1}
-                onClick={() => {
-                    if (busy || !isOpen) return;
-                    onClose();
-                }}
-            />
-            <div
-                className={`fixed inset-y-0 right-0 z-[91] flex max-w-full shadow-xl transition-transform duration-300 ease-in-out ${
-                    isOpen ? "translate-x-0" : "translate-x-full pointer-events-none"
-                }`}
-                aria-hidden={!isOpen}
             >
-                {isCategory && fieldsCategoryId != null && isOpen && (
-                    <InventoryCategoryFieldsSidePanel
-                        open
-                        category={fieldsCategory}
-                        categories={categories}
-                        onClose={() => {
-                            setFieldsCategoryId(null);
-                            setSelectedNodeId(null);
-                        }}
-                        onSaved={onChanged}
-                    />
-                )}
-                {/* 1단 패널: 1차 카테고리 선택과 무관하게 가로폭 고정 */}
-                <aside
-                    className={`h-full shrink-0 bg-white flex flex-col min-w-0 border-l border-gray-200 ${
-                        isCategory
-                            ? "w-full sm:w-[640px] md:w-[780px] lg:w-[920px]"
-                            : "w-full sm:w-[420px] md:w-[480px]"
-                    }`}
-                >
                 <div className="relative flex items-center justify-between gap-3 border-b border-gray-200 px-4 py-4 sm:px-6">
-                    <h2 className="shrink-0 text-lg font-semibold text-gray-900 truncate">
-                        {title}
-                    </h2>
-                    <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
+                    <div className="min-w-0 flex-1 md:flex-none">
+                        <SidePanelBreadcrumb
+                            className="md:hidden"
+                            items={[
+                                ...(stackParent?.label
+                                    ? [
+                                          {
+                                              label: stackParent.label,
+                                              onClick: stackParent.onClick,
+                                          },
+                                      ]
+                                    : []),
+                                { label: title },
+                            ]}
+                        />
+                        <h2 className="hidden text-lg font-semibold text-gray-900 truncate md:block">
+                            {title}
+                        </h2>
+                    </div>
+                    <div className="flex min-w-0 shrink-0 items-center justify-end gap-1 md:flex-1">
                         {isCategory && (
                             <>
                                 <div
@@ -1182,7 +1269,7 @@ export default function InventoryMasterManageSidePanel({
                             className="p-2 rounded-lg hover:bg-gray-100 text-gray-500"
                             onClick={() => {
                                 if (busy) return;
-                                onClose();
+                                handleRequestClose();
                             }}
                         >
                             <IconClose className="w-5 h-5" />
@@ -1269,36 +1356,73 @@ export default function InventoryMasterManageSidePanel({
                     )}
 
                     {isCategory && (
-                        <div className="shrink-0 z-20 bg-white border-b border-gray-100 px-4 py-3 sm:px-6 flex flex-col gap-3">
+                        <div className="shrink-0 z-20 bg-white border-b border-gray-100 px-4 py-3 sm:px-6 flex flex-col gap-2.5 md:gap-3">
                             {displayCategoryTrees.length > 0 && (
                                 <>
-                                    {/* 1차: 가로 버튼 그리드 (한 줄 4개) */}
-                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 md:gap-3">
-                                        {displayCategoryTrees.map((root) => {
-                                            const isActive = activeRootId === root.id;
+                                    {/* 1차: 세그먼트 탭 (미분류 제외) + 우측 바로가기 */}
+                                    <div className="flex items-stretch gap-2">
+                                        <div className="grid min-w-0 flex-1 grid-cols-4 gap-1 rounded-xl bg-gray-100 p-1 md:gap-1.5 md:p-1.5">
+                                            {displayCategoryTrees
+                                                .filter((root) => {
+                                                    const cat = categories.find(
+                                                        (c) => c.id === root.id
+                                                    );
+                                                    return (
+                                                        !cat ||
+                                                        !isInventoryUncategorizedCategory(cat)
+                                                    );
+                                                })
+                                                .map((root) => {
+                                                    const isActive = activeRootId === root.id;
+                                                    return (
+                                                        <button
+                                                            key={root.id}
+                                                            type="button"
+                                                            disabled={busy}
+                                                            onClick={() => handleSelectRoot(root)}
+                                                            className={`w-full rounded-lg px-1.5 py-2 text-center transition-all md:px-3 md:py-2.5 ${
+                                                                isActive
+                                                                    ? "bg-white text-gray-900 shadow-sm font-semibold"
+                                                                    : "bg-transparent text-gray-500 hover:text-gray-800"
+                                                            }`}
+                                                        >
+                                                            <p className="truncate text-xs md:text-sm">
+                                                                {root.name}
+                                                            </p>
+                                                        </button>
+                                                    );
+                                                })}
+                                        </div>
+                                        {(() => {
+                                            const unc = findInventoryUncategorizedCategory(
+                                                categories
+                                            );
+                                            if (!unc) return null;
+                                            const active = fieldsCategoryId === unc.id;
                                             return (
                                                 <button
-                                                    key={root.id}
                                                     type="button"
                                                     disabled={busy}
-                                                    onClick={() => handleSelectRoot(root)}
-                                                    className={`w-full rounded-xl border px-3 py-3 text-center transition-all ${
-                                                        isActive
-                                                            ? "border-gray-900 bg-gray-900 text-white shadow-md"
-                                                            : "border-gray-200 bg-white text-gray-900 hover:border-gray-400 hover:shadow-sm"
+                                                    title="미분류 설정"
+                                                    onClick={() => {
+                                                        setSelectedNodeId(unc.id);
+                                                        setFieldsCategoryId(unc.id);
+                                                    }}
+                                                    className={`shrink-0 rounded-xl border px-2.5 text-xs font-medium transition-colors ${
+                                                        active
+                                                            ? "border-gray-900 bg-gray-900 text-white"
+                                                            : "border-gray-200 bg-white text-gray-600 hover:border-gray-400"
                                                     }`}
                                                 >
-                                                    <p className="font-medium text-sm truncate">
-                                                        {root.name}
-                                                    </p>
+                                                    미분류
                                                 </button>
                                             );
-                                        })}
+                                        })()}
                                     </div>
 
-                                    {/* 2차: 스크롤 시에도 상단 고정 */}
-                                    {activeRoot && activeRoot.children.length > 0 && (
-                                        <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5 md:gap-2">
+                                    {/* 2차: 칩 + 추가 */}
+                                    {activeRoot && (
+                                        <div className="flex flex-wrap items-center gap-1.5 md:gap-2">
                                             {activeRoot.children.map((child) => {
                                                 const isActive = selectedNodeId === child.id;
                                                 return (
@@ -1308,18 +1432,77 @@ export default function InventoryMasterManageSidePanel({
                                                         disabled={busy}
                                                         title={child.name}
                                                         onClick={() => handleSelectLevel2(child)}
-                                                        className={`w-full rounded-lg border px-2 py-2 text-center transition-all ${
+                                                        className={`max-w-full rounded-full border px-2.5 py-1 text-center transition-all md:px-3 md:py-1.5 ${
                                                             isActive
-                                                                ? "border-gray-900 bg-gray-900 text-white shadow-sm"
-                                                                : "border-gray-200 bg-white text-gray-900 hover:border-gray-400 hover:bg-gray-50"
+                                                                ? "border-gray-800 bg-gray-800 text-white"
+                                                                : "border-transparent bg-gray-50 text-gray-600 hover:bg-gray-100 hover:text-gray-900"
                                                         }`}
                                                     >
-                                                        <p className="font-medium text-xs truncate">
+                                                        <p className="truncate text-[11px] font-medium md:text-xs">
                                                             {child.name}
                                                         </p>
                                                     </button>
                                                 );
                                             })}
+                                            {addingParentId === activeRoot.id ? (
+                                                <div className="flex items-center gap-1.5">
+                                                    <input
+                                                        value={draftChildName}
+                                                        onChange={(e) =>
+                                                            setDraftChildName(e.target.value)
+                                                        }
+                                                        placeholder="2차 카테고리명"
+                                                        autoFocus
+                                                        disabled={busy}
+                                                        spellCheck={false}
+                                                        className="h-8 w-[148px] rounded-full border border-gray-200 bg-white px-3 text-xs text-gray-900 outline-none placeholder:text-gray-400 focus:border-gray-400 disabled:opacity-50"
+                                                        onKeyDown={(e) => {
+                                                            if (e.key === "Enter") {
+                                                                e.preventDefault();
+                                                                void handleConfirmChildAdd();
+                                                            }
+                                                            if (e.key === "Escape") {
+                                                                e.preventDefault();
+                                                                setAddingParentId(null);
+                                                                setDraftChildName("");
+                                                            }
+                                                        }}
+                                                    />
+                                                    <Button
+                                                        variant="primary"
+                                                        size="sm"
+                                                        disabled={busy || !draftChildName.trim()}
+                                                        onClick={() => void handleConfirmChildAdd()}
+                                                    >
+                                                        추가
+                                                    </Button>
+                                                    <button
+                                                        type="button"
+                                                        className="px-1 text-xs text-gray-400 hover:text-gray-700"
+                                                        disabled={busy}
+                                                        onClick={() => {
+                                                            setAddingParentId(null);
+                                                            setDraftChildName("");
+                                                        }}
+                                                    >
+                                                        취소
+                                                    </button>
+                                                </div>
+                                            ) : (
+                                                <button
+                                                    type="button"
+                                                    disabled={busy}
+                                                    title="2차 카테고리 추가"
+                                                    aria-label="2차 카테고리 추가"
+                                                    onClick={() => {
+                                                        setAddingParentId(activeRoot.id);
+                                                        setDraftChildName("");
+                                                    }}
+                                                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-dashed border-gray-300 text-gray-500 transition-colors hover:border-gray-500 hover:bg-white hover:text-gray-800 disabled:opacity-50 md:h-8 md:w-8"
+                                                >
+                                                    <IconPlus className="h-3.5 w-3.5 md:h-4 md:w-4" />
+                                                </button>
+                                            )}
                                         </div>
                                     )}
                                 </>
@@ -1329,7 +1512,11 @@ export default function InventoryMasterManageSidePanel({
 
                     <div
                         ref={chartAreaRef}
-                        className="flex-1 min-h-0 min-w-0 overflow-auto px-4 py-4 sm:px-6"
+                        className={`flex-1 min-h-0 min-w-0 px-4 py-4 sm:px-6 ${
+                            isCategory && activeRoot && activeRoot.children.length > 0
+                                ? "flex flex-col overflow-hidden"
+                                : "overflow-auto"
+                        }`}
                         onMouseDown={(e) => {
                             if (!isCategory) return;
                             const target = e.target as HTMLElement;
@@ -1353,20 +1540,19 @@ export default function InventoryMasterManageSidePanel({
                                     <div className="rounded-xl border border-gray-100 px-4 py-8 text-center text-sm text-gray-400">
                                         {searchOpen && categorySearch.trim()
                                             ? "검색된 하위 카테고리가 없습니다."
-                                            : "2차 카테고리가 없습니다."}
+                                            : "2차 카테고리가 없습니다. 위 + 버튼으로 추가하세요."}
                                     </div>
                                 ) : (
-                                    <div
-                                        ref={chartScrollRef}
-                                        className="w-full min-w-0 max-w-full overflow-x-auto overflow-y-hidden pl-10 pr-12 pb-4"
-                                        onMouseDown={(e) => {
-                                            const target = e.target as HTMLElement;
-                                            if (target.closest("[data-org-card]")) return;
-                                            handleActivateNode(null);
-                                        }}
-                                    >
-                                        {/* 1차는 상단 버튼만 — 조직도는 2차부터 */}
-                                        <div className="w-max flex flex-col gap-3">
+                                    <CategoryOrgMapViewport viewportRef={chartScrollRef}>
+                                        <div
+                                            className="w-max flex flex-col gap-3 p-4 pl-10 pr-12"
+                                            onMouseDown={(e) => {
+                                                const target = e.target as HTMLElement;
+                                                if (target.closest("[data-org-card]")) return;
+                                                handleActivateNode(null);
+                                            }}
+                                        >
+                                            {/* 1차는 상단 버튼만 — 조직도는 2차부터 */}
                                             {activeRoot.children.map((child, index) => (
                                                 <CategoryOrgNode
                                                     key={child.id}
@@ -1414,7 +1600,7 @@ export default function InventoryMasterManageSidePanel({
                                                 />
                                             ))}
                                         </div>
-                                    </div>
+                                    </CategoryOrgMapViewport>
                                 )
                             ) : (
                                 <div className="rounded-xl border border-gray-100 px-4 py-8 text-center text-sm text-gray-400">
@@ -1464,41 +1650,90 @@ export default function InventoryMasterManageSidePanel({
                     </div>
                 </div>
                 </aside>
-            </div>
+        </>
+    );
 
-            <ConfirmDialog
-                isOpen={deleteTarget != null}
-                onClose={() => {
-                    if (busy) return;
-                    setDeleteTarget(null);
+    const confirmDialog = (
+        <ConfirmDialog
+            isOpen={deleteTarget != null}
+            onClose={() => {
+                if (busy) return;
+                setDeleteTarget(null);
+            }}
+            onConfirm={handleDelete}
+            title={kind === "category" ? "카테고리 삭제" : "보관 위치 삭제"}
+            message={
+                deleteTarget
+                    ? kind === "category"
+                        ? `"${deleteTarget.name}" 카테고리를 삭제할까요?${
+                              deleteTarget.childCount > 0
+                                  ? ` 하위 카테고리 ${deleteTarget.childCount}개도 함께 삭제됩니다.`
+                                  : ""
+                          }${
+                              deleteTarget.itemCount > 0
+                                  ? ` 연결된 자재 ${deleteTarget.itemCount}개는 미분류로 남습니다.`
+                                  : ""
+                          }`
+                        : `"${deleteTarget.name}" 위치를 삭제할까요?${
+                              deleteTarget.itemCount > 0
+                                  ? ` (연결된 자재 ${deleteTarget.itemCount}개는 위치 미지정으로 남습니다.)`
+                                  : ""
+                          }`
+                    : ""
+            }
+            confirmText="삭제"
+            cancelText="취소"
+            confirmVariant="danger"
+            isLoading={busy}
+        />
+    );
+
+    if (embedded) {
+        if (!isOpen) return null;
+        return (
+            <>
+                <div
+                    className="flex h-full shrink-0 max-w-full animate-[fadeSlideIn_280ms_ease-out]"
+                    aria-hidden={false}
+                >
+                    {fadeStyle}
+                    {panelChrome}
+                </div>
+                {createPortal(confirmDialog, document.body)}
+            </>
+        );
+    }
+
+    return createPortal(
+        <>
+            {fadeStyle}
+            <button
+                type="button"
+                className={`fixed inset-0 z-[90] bg-black/30 transition-opacity duration-300 ease-in-out ${
+                    isOpen
+                        ? "opacity-100"
+                        : "opacity-0 pointer-events-none"
+                }`}
+                aria-label="닫기"
+                aria-hidden={!isOpen}
+                tabIndex={isOpen ? 0 : -1}
+                onClick={() => {
+                    if (busy || !isOpen) return;
+                    handleRequestClose();
                 }}
-                onConfirm={handleDelete}
-                title={kind === "category" ? "카테고리 삭제" : "보관 위치 삭제"}
-                message={
-                    deleteTarget
-                        ? kind === "category"
-                            ? `"${deleteTarget.name}" 카테고리를 삭제할까요?${
-                                  deleteTarget.childCount > 0
-                                      ? ` 하위 카테고리 ${deleteTarget.childCount}개도 함께 삭제됩니다.`
-                                      : ""
-                              }${
-                                  deleteTarget.itemCount > 0
-                                      ? ` 연결된 자재 ${deleteTarget.itemCount}개는 미분류로 남습니다.`
-                                      : ""
-                              }`
-                            : `"${deleteTarget.name}" 위치를 삭제할까요?${
-                                  deleteTarget.itemCount > 0
-                                      ? ` (연결된 자재 ${deleteTarget.itemCount}개는 위치 미지정으로 남습니다.)`
-                                      : ""
-                              }`
-                        : ""
-                }
-                confirmText="삭제"
-                cancelText="취소"
-                confirmVariant="danger"
-                isLoading={busy}
             />
+            <div
+                className={`fixed inset-y-0 right-0 z-[91] flex max-w-full shadow-xl transition-transform duration-300 ease-in-out ${
+                    isOpen ? "translate-x-0" : "translate-x-full pointer-events-none"
+                }`}
+                aria-hidden={!isOpen}
+            >
+                {panelChrome}
+            </div>
+            {confirmDialog}
         </>,
         document.body
     );
-}
+});
+
+export default InventoryMasterManageSidePanel;

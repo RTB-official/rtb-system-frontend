@@ -11,6 +11,8 @@ export interface InventoryCategoryFormField {
     id: string;
     label: string;
     unit: string;
+    /** true면 등록 폼에서 단위를 왼쪽, 라벨 입력란을 오른쪽에 배치 */
+    unitFirst?: boolean;
 }
 
 export interface InventoryCategoryFormButton {
@@ -51,6 +53,52 @@ export interface InventoryCategory {
     disabledInheritedButtonGroupIds: string[];
     /** 상위 상속 해시태그 중 off 한 id */
     disabledInheritedHashtagIds: string[];
+    /** 카테고리 생김새 사진 storage path (metadata.imagePath) */
+    imagePath: string | null;
+    /** 서명 URL (목록 조회 시 채워짐) */
+    imageUrl: string | null;
+    /** 시스템 카테고리 키 (예: uncategorized = 미분류) */
+    systemKey: string | null;
+}
+
+/** 미분류용 시스템 카테고리 */
+export const INVENTORY_UNCATEGORIZED_SYSTEM_KEY = "uncategorized";
+export const INVENTORY_UNCATEGORIZED_CATEGORY_NAME = "미분류";
+
+const INVENTORY_UNCATEGORIZED_LEGACY_NAMES = new Set([
+    "미분류",
+    "카테고리 미정",
+    "카테고리 없음",
+]);
+
+export function isInventoryUncategorizedCategory(
+    category: Pick<InventoryCategory, "name" | "systemKey"> | null | undefined
+): boolean {
+    if (!category) return false;
+    return (
+        category.systemKey === INVENTORY_UNCATEGORIZED_SYSTEM_KEY ||
+        INVENTORY_UNCATEGORIZED_LEGACY_NAMES.has(category.name)
+    );
+}
+
+/** 시스템 카테고리 표시명 정규화 (구명칭 포함) */
+export function normalizeInventoryCategoryDisplayName(
+    name: string,
+    systemKey: string | null | undefined
+): string {
+    if (
+        systemKey === INVENTORY_UNCATEGORIZED_SYSTEM_KEY ||
+        INVENTORY_UNCATEGORIZED_LEGACY_NAMES.has(name)
+    ) {
+        return INVENTORY_UNCATEGORIZED_CATEGORY_NAME;
+    }
+    return name;
+}
+
+export function findInventoryUncategorizedCategory(
+    categories: InventoryCategory[]
+): InventoryCategory | null {
+    return categories.find((c) => isInventoryUncategorizedCategory(c)) ?? null;
 }
 
 export function flattenInventoryCategoryFormButtons(
@@ -66,7 +114,12 @@ function parseCategoryFormFields(metadata: unknown): InventoryCategoryFormField[
     return raw
         .map((row, index) => {
             if (!row || typeof row !== "object") return null;
-            const item = row as { id?: unknown; label?: unknown; unit?: unknown };
+            const item = row as {
+                id?: unknown;
+                label?: unknown;
+                unit?: unknown;
+                unitFirst?: unknown;
+            };
             const label = typeof item.label === "string" ? item.label.trim() : "";
             if (!label) return null;
             return {
@@ -76,6 +129,7 @@ function parseCategoryFormFields(metadata: unknown): InventoryCategoryFormField[
                         : `field-${index}`,
                 label,
                 unit: typeof item.unit === "string" ? item.unit.trim() : "",
+                unitFirst: item.unitFirst === true,
             };
         })
         .filter((row): row is InventoryCategoryFormField => row != null);
@@ -180,6 +234,20 @@ function parseDisabledInheritedHashtagIds(metadata: unknown): string[] {
     return parseIdList(
         (metadata as { disabledInheritedHashtagIds?: unknown }).disabledInheritedHashtagIds
     );
+}
+
+function parseCategorySystemKey(metadata: unknown): string | null {
+    if (!metadata || typeof metadata !== "object") return null;
+    const raw = (metadata as { systemKey?: unknown }).systemKey;
+    return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+function parseCategoryImagePath(metadata: unknown): string | null {
+    if (!metadata || typeof metadata !== "object") return null;
+    const raw = (metadata as { imagePath?: unknown }).imagePath;
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    return trimmed || null;
 }
 
 function parseCategoryFormHashtags(metadata: unknown): InventoryCategoryFormHashtag[] {
@@ -336,6 +404,8 @@ export interface InventoryItemFormData {
     fieldValues: Record<string, string>;
     /** 선택된 카테고리 버튼 id 목록 */
     activeButtonIds: string[];
+    /** 제조사 */
+    manufacturer: string;
 }
 
 export interface InventoryItemListRow {
@@ -366,11 +436,12 @@ export interface InventoryItemDetail extends InventoryItemListRow {
 
 export function parseInventoryItemFormData(metadata: unknown): InventoryItemFormData {
     if (!metadata || typeof metadata !== "object") {
-        return { fieldValues: {}, activeButtonIds: [] };
+        return { fieldValues: {}, activeButtonIds: [], manufacturer: "" };
     }
     const raw = metadata as {
         fieldValues?: unknown;
         activeButtonIds?: unknown;
+        manufacturer?: unknown;
     };
     const fieldValues: Record<string, string> = {};
     if (raw.fieldValues && typeof raw.fieldValues === "object" && !Array.isArray(raw.fieldValues)) {
@@ -382,7 +453,65 @@ export function parseInventoryItemFormData(metadata: unknown): InventoryItemForm
     const activeButtonIds = Array.isArray(raw.activeButtonIds)
         ? raw.activeButtonIds.filter((id): id is string => typeof id === "string" && !!id)
         : [];
-    return { fieldValues, activeButtonIds };
+    const manufacturer =
+        typeof raw.manufacturer === "string"
+            ? raw.manufacturer
+            : raw.manufacturer != null
+              ? String(raw.manufacturer)
+              : "";
+    return { fieldValues, activeButtonIds, manufacturer };
+}
+
+/** 자재 사진 없을 때 쓸 카테고리 생김새 URL (자신 → 상위 순) */
+export function resolveInventoryCategoryImageUrl(
+    categories: InventoryCategory[],
+    categoryId: string | null | undefined
+): string | null {
+    if (!categoryId) return null;
+    const byId = new Map(categories.map((c) => [c.id, c]));
+    let current: string | null | undefined = categoryId;
+    const seen = new Set<string>();
+    while (current && !seen.has(current)) {
+        seen.add(current);
+        const cat = byId.get(current);
+        if (cat?.imageUrl) return cat.imageUrl;
+        current = cat?.parentId ?? null;
+    }
+    return null;
+}
+
+/**
+ * 목록·검색용 규격 표시 문자열.
+ * 카테고리 입력란(수량 제외) + 선택된 버튼 라벨을 합친다. 예: "12 mm · 3/4\""
+ */
+export function buildInventoryItemSpecLabel(
+    formData: InventoryItemFormData,
+    category: InventoryCategory | null | undefined,
+    allCategories?: InventoryCategory[],
+    fallbackSpec = ""
+): string {
+    const fields = resolveInventoryCategoryFormFields(category, allCategories);
+    const groups = resolveInventoryCategoryFormButtonGroups(category, allCategories);
+    const parts: string[] = [];
+
+    for (const field of fields) {
+        if (isInventoryQuantityFormField(field)) continue;
+        const raw = formData.fieldValues[field.id]?.trim();
+        if (!raw) continue;
+        const unit = field.unit?.trim();
+        parts.push(unit ? `${raw} ${unit}` : raw);
+    }
+
+    const buttonById = new Map(
+        flattenInventoryCategoryFormButtons(groups).map((btn) => [btn.id, btn.label])
+    );
+    for (const id of formData.activeButtonIds) {
+        const label = buttonById.get(id)?.trim();
+        if (label) parts.push(label);
+    }
+
+    if (parts.length > 0) return parts.join(" · ");
+    return fallbackSpec.trim();
 }
 
 export const INVENTORY_DEFAULT_QUANTITY_FIELD: InventoryCategoryFormField = {
@@ -428,13 +557,22 @@ export function getInventoryCategoryAncestorChain(
     return chain;
 }
 
-/** 4단계 이상 조상+자신의 설정만 (얕은→깊은) */
+/** 폼 설정 가능 깊이(또는 미분류 시스템) */
+export function inventoryCategoryAllowsFormConfig(
+    categories: InventoryCategory[],
+    category: InventoryCategory
+): boolean {
+    if (isInventoryUncategorizedCategory(category)) return true;
+    return getInventoryCategoryDepth(categories, category.id) >= INVENTORY_FORM_CONFIG_MIN_DEPTH;
+}
+
+/** 조상+자신 중 폼 설정 기여자 (얕은→깊은) */
 function getFormConfigContributors(
     categories: InventoryCategory[],
     categoryId: string
 ): InventoryCategory[] {
-    return getInventoryCategoryAncestorChain(categories, categoryId).filter(
-        (c) => getInventoryCategoryDepth(categories, c.id) >= INVENTORY_FORM_CONFIG_MIN_DEPTH
+    return getInventoryCategoryAncestorChain(categories, categoryId).filter((c) =>
+        inventoryCategoryAllowsFormConfig(categories, c)
     );
 }
 
@@ -692,6 +830,8 @@ export interface InventoryStats {
     lowStockItems: number;
     unlocatedItems: number;
     categoryCount: number;
+    /** 미분류 자재 수 */
+    uncategorizedItems: number;
 }
 
 export interface InventoryListFilters {
@@ -785,17 +925,76 @@ function locationLabel(locationName: string | null, slotCode: string) {
     return "위치 미지정";
 }
 
+const SIGNED_URL_TTL_SEC = 60 * 60 * 12;
+/** 만료 전 여유를 두고 재발급 */
+const SIGNED_URL_REUSE_MS = (SIGNED_URL_TTL_SEC - 60 * 30) * 1000;
+/**
+ * 서명 URL 캐시. 같은 path에 같은 URL을 돌려줘야 브라우저 이미지 캐시가 적중한다
+ * (매번 새로 서명하면 쿼리스트링이 바뀌어 다시 다운로드됨).
+ */
+const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
+
 async function signPaths(paths: string[]) {
     const map = new Map<string, string>();
-    if (paths.length === 0) return map;
-    const { data } = await supabase.storage.from(PHOTO_BUCKET).createSignedUrls(paths, 60 * 60);
+    const now = Date.now();
+    const missing: string[] = [];
+    for (const path of new Set(paths)) {
+        const cached = signedUrlCache.get(path);
+        if (cached && cached.expiresAt > now) map.set(path, cached.url);
+        else missing.push(path);
+    }
+    if (missing.length === 0) return map;
+    const { data } = await supabase.storage
+        .from(PHOTO_BUCKET)
+        .createSignedUrls(missing, SIGNED_URL_TTL_SEC);
     for (const row of data ?? []) {
-        if (row.path && row.signedUrl) map.set(row.path, row.signedUrl);
+        if (!row.path || !row.signedUrl) continue;
+        map.set(row.path, row.signedUrl);
+        signedUrlCache.set(row.path, {
+            url: row.signedUrl,
+            expiresAt: now + SIGNED_URL_REUSE_MS,
+        });
     }
     return map;
 }
 
-export async function fetchInventoryCategories(): Promise<InventoryCategory[]> {
+const CATEGORY_CACHE_MS = 30_000;
+let categoryCache: { data: InventoryCategory[]; at: number } | null = null;
+let categoryInFlight: Promise<InventoryCategory[]> | null = null;
+
+/** 카테고리 변경 후 호출 — 다음 조회는 서버에서 새로 받음 */
+export function invalidateInventoryCategoriesCache() {
+    categoryCache = null;
+    categoryInFlight = null;
+}
+
+/** 짧은 캐시 + 동시 요청 합치기 (목록·상세·패널이 동시에 불러도 1번만 조회) */
+export async function fetchInventoryCategories(
+    options: { force?: boolean } = {}
+): Promise<InventoryCategory[]> {
+    if (!options.force) {
+        if (categoryInFlight) return categoryInFlight;
+        if (categoryCache && Date.now() - categoryCache.at < CATEGORY_CACHE_MS) {
+            return categoryCache.data;
+        }
+    }
+    const request = fetchInventoryCategoriesFromServer()
+        .then((data) => {
+            if (categoryInFlight === request) {
+                categoryCache = { data, at: Date.now() };
+                categoryInFlight = null;
+            }
+            return data;
+        })
+        .catch((error) => {
+            if (categoryInFlight === request) categoryInFlight = null;
+            throw error;
+        });
+    categoryInFlight = request;
+    return request;
+}
+
+async function fetchInventoryCategoriesFromServer(): Promise<InventoryCategory[]> {
     const { data, error } = await supabase
         .from("inventory_categories")
         .select("id, parent_id, name, sort_order, is_active, metadata")
@@ -803,18 +1002,35 @@ export async function fetchInventoryCategories(): Promise<InventoryCategory[]> {
         .order("sort_order", { ascending: true })
         .order("name", { ascending: true });
     if (error) throw new Error(error.message || "카테고리를 불러오지 못했습니다.");
-    return (data ?? []).map((row) => ({
-        id: row.id,
-        parentId: row.parent_id ?? null,
-        name: row.name,
-        sortOrder: row.sort_order ?? 0,
-        isActive: row.is_active !== false,
-        formFields: parseCategoryFormFields(row.metadata),
-        formButtonGroups: parseCategoryFormButtonGroups(row.metadata),
-        formHashtags: parseCategoryFormHashtags(row.metadata),
-        disabledInheritedFieldIds: parseDisabledInheritedFieldIds(row.metadata),
-        disabledInheritedButtonGroupIds: parseDisabledInheritedButtonGroupIds(row.metadata),
-        disabledInheritedHashtagIds: parseDisabledInheritedHashtagIds(row.metadata),
+
+    const mapped = (data ?? []).map((row) => {
+        const imagePath = parseCategoryImagePath(row.metadata);
+        const systemKey = parseCategorySystemKey(row.metadata);
+        return {
+            id: row.id,
+            parentId: row.parent_id ?? null,
+            name: normalizeInventoryCategoryDisplayName(row.name, systemKey),
+            sortOrder: row.sort_order ?? 0,
+            isActive: row.is_active !== false,
+            formFields: parseCategoryFormFields(row.metadata),
+            formButtonGroups: parseCategoryFormButtonGroups(row.metadata),
+            formHashtags: parseCategoryFormHashtags(row.metadata),
+            disabledInheritedFieldIds: parseDisabledInheritedFieldIds(row.metadata),
+            disabledInheritedButtonGroupIds: parseDisabledInheritedButtonGroupIds(row.metadata),
+            disabledInheritedHashtagIds: parseDisabledInheritedHashtagIds(row.metadata),
+            imagePath,
+            imageUrl: null as string | null,
+            systemKey,
+        };
+    });
+
+    const imagePaths = mapped
+        .map((row) => row.imagePath)
+        .filter((path): path is string => !!path);
+    const signed = await signPaths(imagePaths);
+    return mapped.map((row) => ({
+        ...row,
+        imageUrl: row.imagePath ? signed.get(row.imagePath) ?? null : null,
     }));
 }
 
@@ -825,7 +1041,7 @@ export async function createInventoryCategory(
     const trimmed = name.trim();
     if (!trimmed) throw new Error("카테고리명을 입력해 주세요.");
 
-    const categories = await fetchInventoryCategories();
+    const categories = await fetchInventoryCategories({ force: true });
     if (parentId) {
         const parent = categories.find((c) => c.id === parentId);
         if (!parent) throw new Error("상위 카테고리를 찾을 수 없습니다.");
@@ -845,6 +1061,7 @@ export async function createInventoryCategory(
         .select("id, parent_id, name, sort_order, is_active")
         .single();
     if (error || !data) throw new Error(error?.message || "카테고리 추가에 실패했습니다.");
+    invalidateInventoryCategoriesCache();
     return {
         id: data.id,
         parentId: data.parent_id ?? null,
@@ -857,7 +1074,105 @@ export async function createInventoryCategory(
         disabledInheritedFieldIds: [],
         disabledInheritedButtonGroupIds: [],
         disabledInheritedHashtagIds: [],
+        imagePath: null,
+        imageUrl: null,
+        systemKey: null,
     };
+}
+
+/** 카테고리 생김새 사진 업로드/교체 */
+export async function updateInventoryCategoryImage(
+    categoryId: string,
+    file: File
+): Promise<{ imagePath: string; imageUrl: string }> {
+    const {
+        data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new Error("로그인 정보를 확인할 수 없습니다.");
+
+    const { data: existing, error: fetchError } = await supabase
+        .from("inventory_categories")
+        .select("metadata")
+        .eq("id", categoryId)
+        .single();
+    if (fetchError) throw new Error(fetchError.message || "카테고리를 불러오지 못했습니다.");
+
+    const prevMeta =
+        existing?.metadata && typeof existing.metadata === "object"
+            ? { ...(existing.metadata as Record<string, unknown>) }
+            : {};
+    const prevPath = parseCategoryImagePath(prevMeta);
+
+    const uploadFile = await compressReceiptImage(file);
+    const path = `${user.id}/categories/${categoryId}/${Date.now()}_${Math.random()
+        .toString(36)
+        .slice(2, 10)}.${fileExtension(uploadFile)}`;
+    const { error: uploadError } = await supabase.storage
+        .from(PHOTO_BUCKET)
+        .upload(path, uploadFile, {
+            contentType: uploadFile.type || "image/jpeg",
+            upsert: false,
+        });
+    if (uploadError) throw new Error(uploadError.message || "사진 업로드에 실패했습니다.");
+
+    const { error: updateError } = await supabase
+        .from("inventory_categories")
+        .update({
+            metadata: { ...prevMeta, imagePath: path },
+            updated_at: new Date().toISOString(),
+        })
+        .eq("id", categoryId);
+    if (updateError) {
+        await supabase.storage.from(PHOTO_BUCKET).remove([path]);
+        throw new Error(updateError.message || "사진 저장에 실패했습니다.");
+    }
+    invalidateInventoryCategoriesCache();
+
+    if (prevPath && prevPath !== path) {
+        signedUrlCache.delete(prevPath);
+        void supabase.storage.from(PHOTO_BUCKET).remove([prevPath]);
+    }
+
+    const signed = await signPaths([path]);
+    return {
+        imagePath: path,
+        imageUrl: signed.get(path) || "",
+    };
+}
+
+/** 카테고리 생김새 사진 삭제 */
+export async function removeInventoryCategoryImage(categoryId: string): Promise<void> {
+    const { data: existing, error: fetchError } = await supabase
+        .from("inventory_categories")
+        .select("metadata")
+        .eq("id", categoryId)
+        .single();
+    if (fetchError) throw new Error(fetchError.message || "카테고리를 불러오지 못했습니다.");
+
+    const prevMeta =
+        existing?.metadata && typeof existing.metadata === "object"
+            ? { ...(existing.metadata as Record<string, unknown>) }
+            : {};
+    const prevPath = parseCategoryImagePath(prevMeta);
+    if (!prevPath) return;
+
+    const { imagePath: _removed, ...restMeta } = prevMeta as Record<string, unknown> & {
+        imagePath?: unknown;
+    };
+    void _removed;
+
+    const { error: updateError } = await supabase
+        .from("inventory_categories")
+        .update({
+            metadata: restMeta,
+            updated_at: new Date().toISOString(),
+        })
+        .eq("id", categoryId);
+    if (updateError) throw new Error(updateError.message || "사진 삭제에 실패했습니다.");
+    invalidateInventoryCategoriesCache();
+    signedUrlCache.delete(prevPath);
+
+    void supabase.storage.from(PHOTO_BUCKET).remove([prevPath]);
 }
 
 export async function updateInventoryCategoryFormConfig(
@@ -883,6 +1198,7 @@ export async function updateInventoryCategoryFormConfig(
             id: field.id || crypto.randomUUID(),
             label: field.label.trim(),
             unit: field.unit.trim(),
+            ...(field.unitFirst ? { unitFirst: true as const } : {}),
         }))
         .filter((field) => field.label.length > 0);
 
@@ -954,6 +1270,7 @@ export async function updateInventoryCategoryFormConfig(
         })
         .eq("id", categoryId);
     if (error) throw new Error(error.message || "입력 항목 설정 저장에 실패했습니다.");
+    invalidateInventoryCategoriesCache();
     return {
         formFields,
         formButtonGroups,
@@ -999,10 +1316,14 @@ export async function updateInventoryCategoryName(
         .select("id, parent_id, name, sort_order, is_active, metadata")
         .single();
     if (error || !data) throw new Error(error?.message || "카테고리명 변경에 실패했습니다.");
+    invalidateInventoryCategoriesCache();
+    const imagePath = parseCategoryImagePath(data.metadata);
+    const systemKey = parseCategorySystemKey(data.metadata);
+    const signed = imagePath ? await signPaths([imagePath]) : new Map<string, string>();
     return {
         id: data.id,
         parentId: data.parent_id ?? null,
-        name: data.name,
+        name: normalizeInventoryCategoryDisplayName(data.name, systemKey),
         sortOrder: data.sort_order ?? 0,
         isActive: data.is_active !== false,
         formFields: parseCategoryFormFields(data.metadata),
@@ -1013,12 +1334,21 @@ export async function updateInventoryCategoryName(
             data.metadata
         ),
         disabledInheritedHashtagIds: parseDisabledInheritedHashtagIds(data.metadata),
+        imagePath,
+        imageUrl: imagePath ? signed.get(imagePath) ?? null : null,
+        systemKey,
     };
 }
 
 export async function deleteInventoryCategory(categoryId: string): Promise<void> {
+    const categories = await fetchInventoryCategories({ force: true });
+    const target = categories.find((c) => c.id === categoryId);
+    if (target && isInventoryUncategorizedCategory(target)) {
+        throw new Error("「미분류」는 삭제할 수 없습니다.");
+    }
     const { error } = await supabase.from("inventory_categories").delete().eq("id", categoryId);
     if (error) throw new Error(error.message || "카테고리 삭제에 실패했습니다.");
+    invalidateInventoryCategoriesCache();
 }
 
 /** 같은 부모(형제) 안에서 위/아래로 순서 교환 */
@@ -1026,7 +1356,7 @@ export async function moveInventoryCategory(
     categoryId: string,
     direction: "up" | "down"
 ): Promise<void> {
-    const categories = await fetchInventoryCategories();
+    const categories = await fetchInventoryCategories({ force: true });
     const current = categories.find((c) => c.id === categoryId);
     if (!current) throw new Error("카테고리를 찾을 수 없습니다.");
 
@@ -1047,12 +1377,18 @@ export async function moveInventoryCategory(
     const reordered = [...siblings];
     [reordered[index], reordered[swapIndex]] = [reordered[swapIndex], reordered[index]];
 
-    for (let i = 0; i < reordered.length; i += 1) {
-        const { error } = await supabase
-            .from("inventory_categories")
-            .update({ sort_order: (i + 1) * 10 })
-            .eq("id", reordered[i].id);
-        if (error) throw new Error(error.message || "카테고리 순서 변경에 실패했습니다.");
+    const results = await Promise.all(
+        reordered.map((cat, i) =>
+            supabase
+                .from("inventory_categories")
+                .update({ sort_order: (i + 1) * 10 })
+                .eq("id", cat.id)
+        )
+    );
+    invalidateInventoryCategoriesCache();
+    const failed = results.find((r) => r.error);
+    if (failed?.error) {
+        throw new Error(failed.error.message || "카테고리 순서 변경에 실패했습니다.");
     }
 }
 
@@ -1220,7 +1556,7 @@ const ITEM_SELECT = `
   inventory_item_photos ( id, storage_path, file_name, content_type, sort_order )
 `;
 
-const ITEM_DETAIL_SELECT = `
+const ITEM_SELECT_WITH_META = `
   id, name, spec, site, category_id, unit, min_quantity, note, metadata, created_by, updated_at,
   inventory_categories ( id, name ),
   inventory_stocks (
@@ -1230,38 +1566,36 @@ const ITEM_DETAIL_SELECT = `
   inventory_item_photos ( id, storage_path, file_name, content_type, sort_order )
 `;
 
-export async function fetchInventoryItems(
-    filters: InventoryListFilters = {}
-): Promise<InventoryItemListRow[]> {
+const ITEM_DETAIL_SELECT = ITEM_SELECT_WITH_META;
+
+async function queryInventoryItemRows(site?: InventorySite): Promise<RawItem[]> {
     let query = supabase
         .from("inventory_items")
-        .select(ITEM_SELECT)
+        .select(ITEM_SELECT_WITH_META)
         .order("updated_at", { ascending: false });
-    if (filters.site) query = query.eq("site", filters.site);
-    const { data, error } = await query;
-
+    if (site) query = query.eq("site", site);
+    let { data, error } = await query;
+    if (error && /metadata/i.test(error.message || "")) {
+        let fallback = supabase
+            .from("inventory_items")
+            .select(ITEM_SELECT)
+            .order("updated_at", { ascending: false });
+        if (site) fallback = fallback.eq("site", site);
+        const retry = await fallback;
+        data = retry.data;
+        error = retry.error;
+    }
     if (error) throw new Error(error.message || "자재 목록을 불러오지 못했습니다.");
+    return (data ?? []) as unknown as RawItem[];
+}
 
-    const rows = (data ?? []) as unknown as RawItem[];
-    const photoPaths = [
-        ...new Set(
-            rows.flatMap((row) =>
-                (row.inventory_item_photos ?? []).map((p) => p.storage_path).filter(Boolean)
-            )
-        ),
-    ];
-    const signed = await signPaths(photoPaths);
-    const categories = await fetchInventoryCategories();
-    let items = rows.map((row) => {
-        const mapped = mapRawItem(row, signed);
-        return {
-            ...mapped,
-            categoryName: mapped.categoryId
-                ? getInventoryCategoryPathLabel(categories, mapped.categoryId) || mapped.categoryName
-                : null,
-        };
-    });
-
+/** 이미 받은 목록에 검색·카테고리·위치·상태 필터 적용 (서버 재조회 없음) */
+export function filterInventoryItems(
+    source: InventoryItemListRow[],
+    categories: InventoryCategory[],
+    filters: InventoryListFilters
+): InventoryItemListRow[] {
+    let items = source;
     const search = filters.search?.trim().toLowerCase();
     if (search) {
         items = items.filter(
@@ -1285,34 +1619,90 @@ export async function fetchInventoryItems(
     if (filters.status && filters.status !== "all") {
         items = items.filter((item) => item.status === filters.status);
     }
-
     return items;
 }
 
-export async function fetchInventoryStats(items?: InventoryItemListRow[]): Promise<InventoryStats> {
-    const list = items ?? (await fetchInventoryItems());
-    const { count: categoryCount } = await supabase
-        .from("inventory_categories")
-        .select("id", { count: "exact", head: true })
-        .eq("is_active", true);
+export async function fetchInventoryItems(
+    filters: InventoryListFilters = {},
+    options: { categories?: InventoryCategory[] } = {}
+): Promise<InventoryItemListRow[]> {
+    // 자재 조회와 카테고리 조회를 동시에
+    const [rows, categories] = await Promise.all([
+        queryInventoryItemRows(filters.site),
+        options.categories ? Promise.resolve(options.categories) : fetchInventoryCategories(),
+    ]);
+    const photoPaths = [
+        ...new Set(
+            rows.flatMap((row) =>
+                (row.inventory_item_photos ?? []).map((p) => p.storage_path).filter(Boolean)
+            )
+        ),
+    ];
+    const signed = await signPaths(photoPaths);
+    const flatCategories = flattenInventoryCategories(categories);
+    const flatById = new Map(flatCategories.map((c) => [c.id, c]));
+    const items = rows.map((row) => {
+        const mapped = mapRawItem(row, signed);
+        const category = mapped.categoryId ? flatById.get(mapped.categoryId) ?? null : null;
+        return {
+            ...mapped,
+            spec: buildInventoryItemSpecLabel(
+                mapped.formData,
+                category,
+                categories,
+                mapped.spec
+            ),
+            // 자재 사진 없으면 카테고리 생김새로 대체
+            thumbUrl:
+                mapped.thumbUrl ||
+                resolveInventoryCategoryImageUrl(categories, mapped.categoryId),
+            categoryName: mapped.categoryId
+                ? category?.pathLabel ||
+                  getInventoryCategoryPathLabel(categories, mapped.categoryId) ||
+                  mapped.categoryName
+                : null,
+        };
+    });
 
+    return filterInventoryItems(items, categories, filters);
+}
+
+/** 목록·카테고리로 통계 계산 (추가 조회 없음) */
+export function computeInventoryStats(
+    items: InventoryItemListRow[],
+    categories: InventoryCategory[]
+): InventoryStats {
     return {
-        totalItems: list.length,
-        lowStockItems: list.filter((i) => i.status === "low").length,
-        unlocatedItems: list.filter((i) => i.status === "unlocated").length,
-        categoryCount: categoryCount ?? 0,
+        totalItems: items.length,
+        lowStockItems: items.filter((i) => i.status === "low").length,
+        unlocatedItems: items.filter((i) => i.status === "unlocated").length,
+        categoryCount: flattenInventoryCategories(categories).length,
+        uncategorizedItems: (() => {
+            const unc = findInventoryUncategorizedCategory(categories);
+            if (!unc) return items.filter((i) => !i.categoryId).length;
+            return items.filter((i) => i.categoryId === unc.id || !i.categoryId).length;
+        })(),
     };
 }
 
-export async function fetchInventoryItemDetail(itemId: string): Promise<InventoryItemDetail> {
+export async function fetchInventoryStats(items?: InventoryItemListRow[]): Promise<InventoryStats> {
+    const categories = await fetchInventoryCategories();
+    const list = items ?? (await fetchInventoryItems({}, { categories }));
+    return computeInventoryStats(list, categories);
+}
+
+export async function fetchInventoryItemDetail(
+    itemId: string,
+    options: { categories?: InventoryCategory[] } = {}
+): Promise<InventoryItemDetail> {
     let data: unknown = null;
     let error: { message?: string } | null = null;
 
-    const withMeta = await supabase
-        .from("inventory_items")
-        .select(ITEM_DETAIL_SELECT)
-        .eq("id", itemId)
-        .single();
+    // 상세 조회와 카테고리 조회를 동시에
+    const [withMeta, categories] = await Promise.all([
+        supabase.from("inventory_items").select(ITEM_DETAIL_SELECT).eq("id", itemId).single(),
+        options.categories ? Promise.resolve(options.categories) : fetchInventoryCategories(),
+    ]);
     if (withMeta.error && /metadata/i.test(withMeta.error.message || "")) {
         const fallback = await supabase
             .from("inventory_items")
@@ -1334,13 +1724,25 @@ export async function fetchInventoryItemDetail(itemId: string): Promise<Inventor
     );
     const signed = await signPaths(photoRows.map((p) => p.storage_path));
     const base = mapRawItem(row, signed);
-    const categories = await fetchInventoryCategories();
+    const flatCategories = flattenInventoryCategories(categories);
+    const category = base.categoryId
+        ? flatCategories.find((c) => c.id === base.categoryId) ?? null
+        : null;
     const categoryName = base.categoryId
         ? getInventoryCategoryPathLabel(categories, base.categoryId) || base.categoryName
         : null;
 
     return {
         ...base,
+        spec: buildInventoryItemSpecLabel(
+            base.formData,
+            category,
+            categories,
+            base.spec
+        ),
+        thumbUrl:
+            base.thumbUrl ||
+            resolveInventoryCategoryImageUrl(categories, base.categoryId),
         categoryName,
         photos: photoRows.map((p) => ({
             id: p.id,
@@ -1422,7 +1824,11 @@ export async function createInventoryItem(input: CreateInventoryItemInput): Prom
         if (row.quantity < 0) throw new Error("수량은 0 이상이어야 합니다.");
     }
 
-    const formData = input.formData ?? { fieldValues: {}, activeButtonIds: [] };
+    const formData = input.formData ?? {
+        fieldValues: {},
+        activeButtonIds: [],
+        manufacturer: "",
+    };
     const site = normalizeInventorySite(input.site);
     const { data: item, error } = await supabase
         .from("inventory_items")
@@ -1437,6 +1843,7 @@ export async function createInventoryItem(input: CreateInventoryItemInput): Prom
             metadata: {
                 fieldValues: formData.fieldValues,
                 activeButtonIds: formData.activeButtonIds,
+                manufacturer: formData.manufacturer?.trim() || "",
             },
             created_by: user.id,
         })
@@ -1465,6 +1872,21 @@ export async function createInventoryItem(input: CreateInventoryItemInput): Prom
     return item.id;
 }
 
+/** 자재에 카테고리만 연결 (미분류 → 분류) */
+export async function assignInventoryItemCategory(
+    itemId: string,
+    categoryId: string | null
+): Promise<void> {
+    const { error } = await supabase
+        .from("inventory_items")
+        .update({
+            category_id: categoryId,
+            updated_at: new Date().toISOString(),
+        })
+        .eq("id", itemId);
+    if (error) throw new Error(error.message || "카테고리 연결에 실패했습니다.");
+}
+
 export async function updateInventoryItem(
     itemId: string,
     input: UpdateInventoryItemInput
@@ -1477,7 +1899,11 @@ export async function updateInventoryItem(
     const name = input.name.trim();
     if (!name) throw new Error("자재명을 입력해 주세요.");
 
-    const formData = input.formData ?? { fieldValues: {}, activeButtonIds: [] };
+    const formData = input.formData ?? {
+        fieldValues: {},
+        activeButtonIds: [],
+        manufacturer: "",
+    };
     const { error } = await supabase
         .from("inventory_items")
         .update({
@@ -1490,6 +1916,7 @@ export async function updateInventoryItem(
             metadata: {
                 fieldValues: formData.fieldValues,
                 activeButtonIds: formData.activeButtonIds,
+                manufacturer: formData.manufacturer?.trim() || "",
             },
             updated_at: new Date().toISOString(),
         })
