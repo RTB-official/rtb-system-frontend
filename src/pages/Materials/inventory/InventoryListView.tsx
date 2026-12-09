@@ -27,8 +27,46 @@ function Thumb({ url, name }: { url: string | null; name: string }) {
         <img
             src={url}
             alt={name}
+            loading="lazy"
+            decoding="async"
             className="h-12 w-12 rounded-lg object-cover bg-gray-100 shrink-0"
         />
+    );
+}
+
+function MobileListRow({
+    item,
+    onSelect,
+}: {
+    item: InventoryItemListRow;
+    onSelect: (item: InventoryItemListRow) => void;
+}) {
+    const status = inventoryStatusLabel(item.status);
+    return (
+        <button
+            type="button"
+            onClick={() => onSelect(item)}
+            className="w-full text-left px-3 py-3 flex gap-3 hover:bg-gray-50 active:bg-gray-50 transition-colors"
+        >
+            <Thumb url={item.thumbUrl} name={item.name} />
+            <div className="min-w-0 flex-1">
+                <div className="flex items-start justify-between gap-2">
+                    <p className="min-w-0 font-medium text-gray-900 truncate">
+                        {item.name}{" "}
+                        <span className="tabular-nums">
+                            {item.totalQuantity}
+                            {item.unit}
+                        </span>
+                    </p>
+                    <Chip color={status.color} variant="solid" size="sm">
+                        {status.label}
+                    </Chip>
+                </div>
+                {item.spec ? (
+                    <p className="mt-0.5 text-xs text-gray-500 truncate">{item.spec}</p>
+                ) : null}
+            </div>
+        </button>
     );
 }
 
@@ -58,7 +96,9 @@ export default function InventoryListView({
             render: (_, row) => (
                 <div className="min-w-0">
                     <p className="font-medium text-gray-900 truncate">{row.name}</p>
-                    {row.spec ? <p className="text-xs text-gray-500 truncate mt-0.5">{row.spec}</p> : null}
+                    {row.spec ? (
+                        <p className="text-xs text-gray-500 truncate mt-0.5">{row.spec}</p>
+                    ) : null}
                 </div>
             ),
         },
@@ -111,6 +151,15 @@ export default function InventoryListView({
         },
     ];
 
+    const pagination =
+        items.length > pageSize ? (
+            <Pagination
+                currentPage={safePage}
+                totalPages={totalPages}
+                onPageChange={onPageChange}
+            />
+        ) : null;
+
     if (viewMode === "card") {
         return (
             <div className="flex flex-col gap-4">
@@ -142,6 +191,8 @@ export default function InventoryListView({
                                             <img
                                                 src={item.thumbUrl}
                                                 alt={item.name}
+                                                loading="lazy"
+                                                decoding="async"
                                                 className="h-full w-full object-cover"
                                             />
                                         ) : (
@@ -150,7 +201,9 @@ export default function InventoryListView({
                                             </div>
                                         )}
                                     </div>
-                                    <p className="font-semibold text-gray-900 truncate">{item.name}</p>
+                                    <p className="font-semibold text-gray-900 truncate">
+                                        {item.name}
+                                    </p>
                                     <p className="text-xs text-gray-500 mt-1 truncate">
                                         {item.spec || "규격 없음"}
                                     </p>
@@ -167,33 +220,47 @@ export default function InventoryListView({
                         })}
                     </div>
                 )}
-                {items.length > pageSize && (
-                    <Pagination
-                        currentPage={safePage}
-                        totalPages={totalPages}
-                        onPageChange={onPageChange}
-                    />
-                )}
+                {pagination}
             </div>
         );
     }
 
     return (
-        <Table
-            columns={columns}
-            data={pageItems}
-            rowKey="id"
-            onRowClick={(row) => onSelect(row)}
-            emptyText="등록된 자재가 없습니다."
-            pagination={
-                items.length > pageSize
-                    ? {
-                          currentPage: safePage,
-                          totalPages,
-                          onPageChange,
-                      }
-                    : undefined
-            }
-        />
+        <div className="flex flex-col gap-4">
+            {/* 모바일: 컴팩트 리스트 */}
+            <div className="md:hidden rounded-2xl border border-gray-200 bg-white overflow-hidden divide-y divide-gray-100">
+                {pageItems.length === 0 ? (
+                    <div className="px-4 py-12 text-center text-gray-400">
+                        등록된 자재가 없습니다.
+                    </div>
+                ) : (
+                    pageItems.map((item) => (
+                        <MobileListRow key={item.id} item={item} onSelect={onSelect} />
+                    ))
+                )}
+            </div>
+
+            {/* 태블릿 이상: 기존 테이블 */}
+            <div className="hidden md:block">
+                <Table
+                    columns={columns}
+                    data={pageItems}
+                    rowKey="id"
+                    onRowClick={(row) => onSelect(row)}
+                    emptyText="등록된 자재가 없습니다."
+                    pagination={
+                        items.length > pageSize
+                            ? {
+                                  currentPage: safePage,
+                                  totalPages,
+                                  onPageChange,
+                              }
+                            : undefined
+                    }
+                />
+            </div>
+
+            {pageItems.length > 0 ? <div className="md:hidden">{pagination}</div> : null}
+        </div>
     );
 }

@@ -202,6 +202,8 @@ export default function InventoryLocationView({
                                                                 <img
                                                                     src={item.thumbUrl}
                                                                     alt={item.name}
+                                                                    loading="lazy"
+                                                                    decoding="async"
                                                                     className="h-10 w-10 rounded-lg object-cover"
                                                                 />
                                                             ) : (
