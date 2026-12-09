@@ -109,6 +109,10 @@ function App() {
                     path="/materials/status"
                     element={<Navigate to="/materials/status/factory" replace />}
                 />
+                <Route
+                    path="/materials/status/ulsan"
+                    element={<Navigate to="/materials/status/workteam" replace />}
+                />
                 <Route path="/materials/status/:site" element={<MaterialStatusPage />} />
                 <Route path="/materials" element={<MaterialsPage title="목록" />} />
 

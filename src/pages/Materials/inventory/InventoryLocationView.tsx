@@ -1,5 +1,6 @@
 import Chip from "../../../components/ui/Chip";
 import {
+    flattenInventoryLocations,
     inventoryStatusLabel,
     type InventoryItemListRow,
     type InventoryLocation,
@@ -24,16 +25,45 @@ export default function InventoryLocationView({
     canManage = false,
     onEditMasters,
 }: InventoryLocationViewProps) {
-    const rootLocations = locations.filter((l) => !l.parentId);
+    const flatLocations = flattenInventoryLocations(locations);
+    const rootLocations = flatLocations.filter((l) => l.depth === 1);
+    const childrenByParent = new Map<string, typeof flatLocations>();
+    for (const loc of flatLocations) {
+        if (!loc.parentId) continue;
+        const list = childrenByParent.get(loc.parentId) ?? [];
+        list.push(loc);
+        childrenByParent.set(loc.parentId, list);
+    }
+
+    const descendantIds = (locationId: string): string[] => {
+        const kids = childrenByParent.get(locationId) ?? [];
+        return [locationId, ...kids.flatMap((k) => descendantIds(k.id))];
+    };
 
     const countForLocation = (locationId: string | null) => {
         if (locationId == null) {
             return items.filter(
                 (item) =>
-                    item.stocks.length === 0 || item.stocks.some((s) => !s.locationId && s.quantity > 0)
+                    item.stocks.length === 0 ||
+                    item.stocks.some((s) => !s.locationId && s.quantity > 0)
             ).length;
         }
-        return items.filter((item) => item.stocks.some((s) => s.locationId === locationId)).length;
+        const ids = new Set(descendantIds(locationId));
+        return items.filter((item) =>
+            item.stocks.some((s) => s.locationId && ids.has(s.locationId))
+        ).length;
+    };
+
+    const locationName = (id: string) =>
+        flatLocations.find((l) => l.id === id)?.pathLabel ||
+        locations.find((l) => l.id === id)?.name ||
+        "선택 위치";
+
+    const itemsForLocation = (locationId: string) => {
+        const ids = new Set(descendantIds(locationId));
+        return items.filter((item) =>
+            item.stocks.some((s) => s.locationId && ids.has(s.locationId))
+        );
     };
 
     const groups =
@@ -53,20 +83,15 @@ export default function InventoryLocationView({
               ? [
                     {
                         id: selectedLocationId,
-                        name:
-                            locations.find((l) => l.id === selectedLocationId)?.name || "선택 위치",
-                        items: items.filter((item) =>
-                            item.stocks.some((s) => s.locationId === selectedLocationId)
-                        ),
+                        name: locationName(selectedLocationId),
+                        items: itemsForLocation(selectedLocationId),
                     },
                 ]
               : [
                     ...rootLocations.map((loc) => ({
                         id: loc.id,
                         name: loc.name,
-                        items: items.filter((item) =>
-                            item.stocks.some((s) => s.locationId === loc.id)
-                        ),
+                        items: itemsForLocation(loc.id),
                     })),
                     {
                         id: "__unlocated__",
@@ -111,18 +136,80 @@ export default function InventoryLocationView({
                 {rootLocations.map((loc) => {
                     const count = countForLocation(loc.id);
                     const active = selectedLocationId === loc.id;
+                    const children = childrenByParent.get(loc.id) ?? [];
                     return (
-                        <button
-                            key={loc.id}
-                            type="button"
-                            onClick={() => onSelectLocation(loc.id)}
-                            className={`w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-sm ${
-                                active ? "bg-gray-900 text-white" : "text-gray-700 hover:bg-gray-50"
-                            }`}
-                        >
-                            <span className="truncate">{loc.name}</span>
-                            <span className={active ? "text-white/70" : "text-gray-400"}>{count}</span>
-                        </button>
+                        <div key={loc.id} className="flex flex-col">
+                            <button
+                                type="button"
+                                onClick={() => onSelectLocation(loc.id)}
+                                className={`w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-sm ${
+                                    active
+                                        ? "bg-gray-900 text-white"
+                                        : "text-gray-700 hover:bg-gray-50"
+                                }`}
+                            >
+                                <span className="truncate">{loc.name}</span>
+                                <span className={active ? "text-white/70" : "text-gray-400"}>
+                                    {count}
+                                </span>
+                            </button>
+                            {children.map((child) => {
+                                const childActive = selectedLocationId === child.id;
+                                const childCount = countForLocation(child.id);
+                                const grandChildren = childrenByParent.get(child.id) ?? [];
+                                return (
+                                    <div key={child.id} className="flex flex-col">
+                                        <button
+                                            type="button"
+                                            onClick={() => onSelectLocation(child.id)}
+                                            className={`w-full flex items-center justify-between rounded-xl py-2 pl-6 pr-3 text-sm ${
+                                                childActive
+                                                    ? "bg-gray-900 text-white"
+                                                    : "text-gray-600 hover:bg-gray-50"
+                                            }`}
+                                        >
+                                            <span className="truncate">{child.name}</span>
+                                            <span
+                                                className={
+                                                    childActive
+                                                        ? "text-white/70"
+                                                        : "text-gray-400"
+                                                }
+                                            >
+                                                {childCount}
+                                            </span>
+                                        </button>
+                                        {grandChildren.map((grand) => {
+                                            const grandActive = selectedLocationId === grand.id;
+                                            const grandCount = countForLocation(grand.id);
+                                            return (
+                                                <button
+                                                    key={grand.id}
+                                                    type="button"
+                                                    onClick={() => onSelectLocation(grand.id)}
+                                                    className={`w-full flex items-center justify-between rounded-xl py-1.5 pl-10 pr-3 text-xs ${
+                                                        grandActive
+                                                            ? "bg-gray-900 text-white"
+                                                            : "text-gray-500 hover:bg-gray-50"
+                                                    }`}
+                                                >
+                                                    <span className="truncate">{grand.name}</span>
+                                                    <span
+                                                        className={
+                                                            grandActive
+                                                                ? "text-white/70"
+                                                                : "text-gray-400"
+                                                        }
+                                                    >
+                                                        {grandCount}
+                                                    </span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                );
+                            })}
+                        </div>
                     );
                 })}
                 <button
@@ -137,7 +224,9 @@ export default function InventoryLocationView({
                     <span>위치 미지정</span>
                     <span
                         className={
-                            selectedLocationId === "__unlocated__" ? "text-white/70" : "text-gray-400"
+                            selectedLocationId === "__unlocated__"
+                                ? "text-white/70"
+                                : "text-gray-400"
                         }
                     >
                         {countForLocation(null)}
@@ -184,12 +273,21 @@ export default function InventoryLocationView({
                                         </thead>
                                         <tbody>
                                             {group.items.map((item) => {
-                                                const status = inventoryStatusLabel(item.status);
+                                                const status = inventoryStatusLabel(
+                                                    item.status,
+                                                    item.site
+                                                );
+                                                const idSet =
+                                                    group.id === "__unlocated__"
+                                                        ? null
+                                                        : new Set(descendantIds(group.id));
                                                 const stock =
                                                     group.id === "__unlocated__"
                                                         ? item.stocks.find((s) => !s.locationId)
                                                         : item.stocks.find(
-                                                              (s) => s.locationId === group.id
+                                                              (s) =>
+                                                                  s.locationId &&
+                                                                  idSet?.has(s.locationId)
                                                           );
                                                 return (
                                                     <tr
@@ -230,8 +328,10 @@ export default function InventoryLocationView({
                                                             </Chip>
                                                         </td>
                                                         <td className="px-4 py-2.5 text-gray-600">
-                                                            {stock?.slotCode ||
-                                                                item.primaryLocationLabel}
+                                                            {stock?.locationId
+                                                                ? locationName(stock.locationId)
+                                                                : stock?.slotCode ||
+                                                                  item.primaryLocationLabel}
                                                         </td>
                                                     </tr>
                                                 );

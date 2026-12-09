@@ -14,11 +14,13 @@ import { useAuth } from "../../store/auth";
 import { PATHS } from "../../utils/paths";
 import {
     computeInventoryStats,
+    expandInventoryItemsByStock,
     fetchInventoryCategories,
     fetchInventoryItems,
     fetchInventoryLocations,
     filterInventoryItems,
     flattenInventoryCategories,
+    flattenInventoryLocations,
     type InventoryCategory,
     type InventoryItemListRow,
     type InventoryItemStatus,
@@ -41,8 +43,8 @@ const SITE_META: Record<InventorySite, { title: string }> = {
     factory: {
         title: "공구·자재현황 · 공장",
     },
-    ulsan: {
-        title: "공구·자재현황 · 울산",
+    workteam: {
+        title: "공구·자재현황 · 작업팀",
     },
 };
 
@@ -62,7 +64,11 @@ const filterIcon = (
 export default function MaterialStatusPage() {
     const { site } = useParams<{ site: string }>();
     const statusSite: InventorySite | null =
-        site === "factory" || site === "ulsan" ? site : null;
+        site === "factory" || site === "workteam" || site === "ulsan"
+            ? site === "ulsan"
+                ? "workteam"
+                : site
+            : null;
     const siteMeta = statusSite ? SITE_META[statusSite] : SITE_META.factory;
     const { profile } = useAuth();
     const isAdmin = profile?.role === "admin";
@@ -85,12 +91,20 @@ export default function MaterialStatusPage() {
     const [page, setPage] = useState(1);
 
     const [categories, setCategories] = useState<InventoryCategory[]>([]);
-    const [locations, setLocations] = useState<InventoryLocation[]>([]);
+    const [allLocations, setAllLocations] = useState<InventoryLocation[]>([]);
+    const locations = useMemo(
+        () =>
+            statusSite
+                ? allLocations.filter((l) => l.site === statusSite)
+                : allLocations,
+        [allLocations, statusSite]
+    );
     /** 현장 전체 자재 (서버에서 1번만 받음). 필터는 아래 items에서 화면 계산 */
     const [allItems, setAllItems] = useState<InventoryItemListRow[]>([]);
     const [loading, setLoading] = useState(true);
     const [createMode, setCreateMode] = useState(false);
     const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+    const [selectedStockId, setSelectedStockId] = useState<string | null>(null);
     const [masterManageKind, setMasterManageKind] = useState<"category" | "location" | null>(null);
     const [listVersion, setListVersion] = useState(0);
 
@@ -104,6 +118,19 @@ export default function MaterialStatusPage() {
             }),
         [allItems, categories, debouncedSearch, categoryFilter, locationFilter, statusFilter]
     );
+
+    /** 목록 탭: 위치가 여러 곳이면 행을 나눔 */
+    const listRows = useMemo(() => {
+        let rows = expandInventoryItemsByStock(items, {
+            locationId: locationFilter || null,
+            locations: allLocations,
+        });
+        // 아이템 단위 상태 필터 후에도, 위치별 행 기준으로 한 번 더 맞춤
+        if (statusFilter && statusFilter !== "all") {
+            rows = rows.filter((row) => row.status === statusFilter);
+        }
+        return rows;
+    }, [items, locationFilter, allLocations, statusFilter]);
 
     const stats = useMemo(
         () => computeInventoryStats(allItems, categories),
@@ -150,10 +177,10 @@ export default function MaterialStatusPage() {
         if (!statusSite) return;
         const [nextCategories, nextLocations] = await Promise.all([
             fetchInventoryCategories({ force: true }),
-            fetchInventoryLocations(statusSite),
+            fetchInventoryLocations(),
         ]);
         setCategories(nextCategories);
-        setLocations(nextLocations);
+        setAllLocations(nextLocations);
     }, [statusSite]);
 
     const loadItems = useCallback(async () => {
@@ -186,11 +213,12 @@ export default function MaterialStatusPage() {
         setSelectedCategoryId(null);
         setSelectedLocationId(null);
         setSelectedItemId(null);
+        setSelectedStockId(null);
         setCreateMode(false);
         setMasterManageKind(null);
         setPage(1);
         setAllItems([]);
-        setLocations([]);
+        setAllLocations([]);
     }, [statusSite]);
 
     useEffect(() => {
@@ -234,6 +262,7 @@ export default function MaterialStatusPage() {
     const handleItemPanelClose = useCallback(() => {
         setCreateMode(false);
         setSelectedItemId(null);
+        setSelectedStockId(null);
     }, []);
 
     if (!statusSite) {
@@ -401,10 +430,12 @@ export default function MaterialStatusPage() {
                                                 setLocationFilter(value);
                                                 setPage(1);
                                             }}
-                                            options={locations.map((l) => ({
-                                                value: l.id,
-                                                label: l.name,
-                                            }))}
+                                            options={flattenInventoryLocations(locations).map(
+                                                (l) => ({
+                                                    value: l.id,
+                                                    label: l.pathLabel,
+                                                })
+                                            )}
                                         />
                                         <Button
                                             variant="outline"
@@ -432,14 +463,15 @@ export default function MaterialStatusPage() {
                                 </div>
                             ) : mainTab === "list" ? (
                                 <InventoryListView
-                                    items={items}
+                                    rows={listRows}
                                     viewMode={viewMode}
                                     page={page}
                                     pageSize={PAGE_SIZE}
                                     onPageChange={setPage}
-                                    onSelect={(item) => {
+                                    onSelect={(itemId, stockId) => {
                                         setCreateMode(false);
-                                        setSelectedItemId(item.id);
+                                        setSelectedItemId(itemId);
+                                        setSelectedStockId(stockId);
                                     }}
                                 />
                             ) : mainTab === "category" ? (
@@ -451,6 +483,7 @@ export default function MaterialStatusPage() {
                                     onSelectItem={(item) => {
                                         setCreateMode(false);
                                         setSelectedItemId(item.id);
+                                        setSelectedStockId(null);
                                     }}
                                     canManage
                                     onEditMasters={() => setMasterManageKind("category")}
@@ -468,6 +501,7 @@ export default function MaterialStatusPage() {
                                     onSelectItem={(item) => {
                                         setCreateMode(false);
                                         setSelectedItemId(item.id);
+                                        setSelectedStockId(null);
                                     }}
                                     canManage
                                     onEditMasters={() => setMasterManageKind("location")}
@@ -484,6 +518,7 @@ export default function MaterialStatusPage() {
                         icon={<IconPlus />}
                         onClick={() => {
                             setSelectedItemId(null);
+                            setSelectedStockId(null);
                             setCreateMode(true);
                         }}
                         className="shadow-lg rounded-full h-14 px-5"
@@ -496,9 +531,11 @@ export default function MaterialStatusPage() {
             <InventoryItemSidePanel
                 site={statusSite}
                 itemId={selectedItemId}
+                focusStockId={selectedStockId}
                 createMode={createMode}
                 categories={categories}
-                locations={locations}
+                locations={allLocations}
+                preferredLocationSite={statusSite}
                 itemCountByCategoryId={itemCountByCategoryId}
                 itemCountByLocationId={itemCountByLocationId}
                 isAdmin={!!isAdmin}
@@ -510,7 +547,7 @@ export default function MaterialStatusPage() {
                 site={statusSite}
                 kind={masterManageKind}
                 categories={categories}
-                locations={locations}
+                locations={allLocations}
                 itemCountByCategoryId={itemCountByCategoryId}
                 itemCountByLocationId={itemCountByLocationId}
                 canEditCategory={!!isAdmin}

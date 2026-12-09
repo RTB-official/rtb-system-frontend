@@ -68,7 +68,7 @@ export function useSidebarMenuItems(
     const materialsStatusSubMenuItems = useMemo<MenuItem[]>(
         () => [
             { label: "공장", to: PATHS.materialsStatusFactory },
-            { label: "울산", to: PATHS.materialsStatusUlsan },
+            { label: "작업팀", to: PATHS.materialsStatusWorkteam },
         ],
         []
     );

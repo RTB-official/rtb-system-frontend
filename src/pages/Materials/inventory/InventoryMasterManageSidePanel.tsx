@@ -9,6 +9,7 @@ import {
     type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import ActionMenu from "../../../components/common/ActionMenu";
 import Button from "../../../components/common/Button";
 import Input from "../../../components/common/Input";
 import ConfirmDialog from "../../../components/ui/ConfirmDialog";
@@ -19,6 +20,7 @@ import {
     IconChevronRight,
     IconClose,
     IconEdit,
+    IconMoreVertical,
     IconPlus,
     IconSearch,
 } from "../../../components/icons/Icons";
@@ -30,6 +32,7 @@ import {
     deleteInventoryCategory,
     deleteInventoryLocation,
     findInventoryUncategorizedCategory,
+    updateInventoryLocationName,
     getInventoryCategoryDescendantIds,
     inventoryCategoryAllowsFormConfig,
     isInventoryUncategorizedCategory,
@@ -40,6 +43,11 @@ import {
     type InventoryLocation,
     type InventorySite,
 } from "../../../lib/inventoryApi";
+
+const LOCATION_SITE_TABS: Array<{ id: InventorySite; label: string }> = [
+    { id: "factory", label: "공장" },
+    { id: "workteam", label: "작업팀" },
+];
 import InventoryCategoryFieldsSidePanel from "./InventoryCategoryFieldsSidePanel";
 import CategoryOrgMapViewport from "./CategoryOrgMapViewport";
 import SidePanelBreadcrumb, { type SidePanelCrumb } from "./SidePanelBreadcrumb";
@@ -567,6 +575,24 @@ const InventoryMasterManageSidePanel = forwardRef<
     const [addingRoot, setAddingRoot] = useState(false);
     const [draftRootName, setDraftRootName] = useState("");
     const [editMode, setEditMode] = useState(false);
+    const [locationSiteTab, setLocationSiteTab] = useState<InventorySite>(site);
+    const [activeLocationL2Id, setActiveLocationL2Id] = useState<string | null>(null);
+    const [addingLocationL2, setAddingLocationL2] = useState(false);
+    const [addingLocationL3, setAddingLocationL3] = useState(false);
+    const [addingLocationL4ParentId, setAddingLocationL4ParentId] = useState<string | null>(
+        null
+    );
+    const [editingLocationId, setEditingLocationId] = useState<string | null>(null);
+    const [editLocationName, setEditLocationName] = useState("");
+    const [locationMenuId, setLocationMenuId] = useState<string | null>(null);
+    const [locationMenuAnchor, setLocationMenuAnchor] = useState<HTMLElement | null>(null);
+    const [locationMenuTarget, setLocationMenuTarget] = useState<{
+        id: string;
+        name: string;
+        childCount: number;
+        itemCount: number;
+        canEdit: boolean;
+    } | null>(null);
     const [searchOpen, setSearchOpen] = useState(false);
     const [categorySearch, setCategorySearch] = useState("");
     const [searchMatchIndex, setSearchMatchIndex] = useState(0);
@@ -906,17 +932,87 @@ const InventoryMasterManageSidePanel = forwardRef<
         [scrollToOrgNode]
     );
 
-    const locationList = useMemo(
-        () =>
-            locations
-                .filter((l) => !l.parentId)
-                .map((l) => ({
+    const locationChildrenByParent = useMemo(() => {
+        const map = new Map<string, InventoryLocation[]>();
+        for (const loc of locations) {
+            if (!loc.parentId) continue;
+            const list = map.get(loc.parentId) ?? [];
+            list.push(loc);
+            map.set(loc.parentId, list);
+        }
+        for (const list of map.values()) {
+            list.sort(
+                (a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, "ko")
+            );
+        }
+        return map;
+    }, [locations]);
+
+    const countLocationTree = useCallback(
+        (locationId: string): { itemCount: number; childCount: number } => {
+            const kids = locationChildrenByParent.get(locationId) ?? [];
+            let itemCount = itemCountByLocationId.get(locationId) ?? 0;
+            let childCount = kids.length;
+            for (const kid of kids) {
+                const nested = countLocationTree(kid.id);
+                itemCount += nested.itemCount;
+                childCount += nested.childCount;
+            }
+            return { itemCount, childCount };
+        },
+        [locationChildrenByParent, itemCountByLocationId]
+    );
+
+    const locationL2List = useMemo(() => {
+        return locations
+            .filter((l) => l.site === locationSiteTab && !l.parentId)
+            .map((l) => {
+                const tree = countLocationTree(l.id);
+                return {
                     id: l.id,
                     name: l.name,
-                    count: itemCountByLocationId.get(l.id) ?? 0,
+                    count: tree.itemCount,
+                    childCount: tree.childCount,
+                };
+            });
+    }, [locations, locationSiteTab, countLocationTree]);
+
+    const locationL3List = useMemo(() => {
+        if (!activeLocationL2Id) return [];
+        return (locationChildrenByParent.get(activeLocationL2Id) ?? []).map((l) => {
+            const tree = countLocationTree(l.id);
+            const l4 = locationChildrenByParent.get(l.id) ?? [];
+            return {
+                id: l.id,
+                name: l.name,
+                count: tree.itemCount,
+                childCount: tree.childCount,
+                children: l4.map((c) => ({
+                    id: c.id,
+                    name: c.name,
+                    count: itemCountByLocationId.get(c.id) ?? 0,
                 })),
-        [locations, itemCountByLocationId]
+            };
+        });
+    }, [
+        activeLocationL2Id,
+        locationChildrenByParent,
+        countLocationTree,
+        itemCountByLocationId,
+    ]);
+
+    const activeLocationL2 = useMemo(
+        () => locationL2List.find((l) => l.id === activeLocationL2Id) ?? null,
+        [locationL2List, activeLocationL2Id]
     );
+
+    useEffect(() => {
+        if (effectiveKind !== "location") return;
+        if (activeLocationL2Id && locationL2List.some((l) => l.id === activeLocationL2Id)) {
+            return;
+        }
+        setActiveLocationL2Id(locationL2List[0]?.id ?? null);
+    }, [effectiveKind, locationSiteTab, locationL2List, activeLocationL2Id]);
 
     // 패널 오픈 시 첫 페인트부터 왼쪽 1차가 선택된 상태가 되도록 렌더 중 동기화
     const openSessionKey = isOpen ? kind : null;
@@ -936,6 +1032,16 @@ const InventoryMasterManageSidePanel = forwardRef<
         setSearchMatchIndex(0);
         searchQueryRef.current = "";
         setFieldsCategoryId(null);
+        setLocationSiteTab(site);
+        setActiveLocationL2Id(null);
+        setAddingLocationL2(false);
+        setAddingLocationL3(false);
+        setAddingLocationL4ParentId(null);
+        setEditingLocationId(null);
+        setEditLocationName("");
+        setLocationMenuId(null);
+        setLocationMenuAnchor(null);
+        setLocationMenuTarget(null);
         if (openSessionKey === "category") {
             const first =
                 categoryTrees.find((root) => {
@@ -955,22 +1061,142 @@ const InventoryMasterManageSidePanel = forwardRef<
         }
     }
 
-    const handleAddLocation = async () => {
+    const handleAddLocationL2 = async () => {
         if (!newName.trim()) {
             showError("위치명을 입력해 주세요.");
             return;
         }
         setBusy(true);
         try {
-            await createInventoryLocation({ site, name: newName });
-            showSuccess("보관 위치가 추가되었습니다.");
+            const created = await createInventoryLocation({
+                site: locationSiteTab,
+                name: newName,
+                parentId: null,
+                kind: "zone",
+            });
+            showSuccess("위치가 추가되었습니다.");
             setNewName("");
+            setAddingLocationL2(false);
+            setActiveLocationL2Id(created.id);
             onChanged();
         } catch (error) {
             showError(error instanceof Error ? error.message : "추가에 실패했습니다.");
         } finally {
             setBusy(false);
         }
+    };
+
+    const handleAddLocationL3 = async () => {
+        if (!activeLocationL2Id) {
+            showError("상위 위치를 먼저 선택해 주세요.");
+            return;
+        }
+        if (!newName.trim()) {
+            showError("위치명을 입력해 주세요.");
+            return;
+        }
+        setBusy(true);
+        try {
+            await createInventoryLocation({
+                site: locationSiteTab,
+                name: newName,
+                parentId: activeLocationL2Id,
+                kind: "shelf",
+            });
+            showSuccess("위치가 추가되었습니다.");
+            setNewName("");
+            setAddingLocationL3(false);
+            onChanged();
+        } catch (error) {
+            showError(error instanceof Error ? error.message : "추가에 실패했습니다.");
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const handleAddLocationL4 = async (parentId: string) => {
+        if (!newName.trim()) {
+            showError("세부 위치명을 입력해 주세요.");
+            return;
+        }
+        setBusy(true);
+        try {
+            await createInventoryLocation({
+                site: locationSiteTab,
+                name: newName,
+                parentId,
+                kind: "other",
+            });
+            showSuccess("세부 위치가 추가되었습니다.");
+            setNewName("");
+            setAddingLocationL4ParentId(null);
+            onChanged();
+        } catch (error) {
+            showError(error instanceof Error ? error.message : "추가에 실패했습니다.");
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const handleRenameLocation = async () => {
+        if (!editingLocationId) return;
+        const next = editLocationName.trim();
+        if (!next) {
+            showError("위치명을 입력해 주세요.");
+            return;
+        }
+        setBusy(true);
+        try {
+            await updateInventoryLocationName(editingLocationId, next);
+            showSuccess("위치명이 변경되었습니다.");
+            setEditingLocationId(null);
+            setEditLocationName("");
+            onChanged();
+        } catch (error) {
+            showError(error instanceof Error ? error.message : "이름 변경에 실패했습니다.");
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const startEditLocation = (id: string, name: string) => {
+        setEditingLocationId(id);
+        setEditLocationName(name);
+        setAddingLocationL3(false);
+        setAddingLocationL4ParentId(null);
+        setLocationMenuId(null);
+        setLocationMenuAnchor(null);
+        setLocationMenuTarget(null);
+        setNewName("");
+    };
+
+    const openLocationMenu = (
+        event: React.MouseEvent<HTMLElement>,
+        target: {
+            id: string;
+            name: string;
+            childCount: number;
+            itemCount: number;
+            canEdit: boolean;
+        }
+    ) => {
+        event.stopPropagation();
+        const anchor = event.currentTarget;
+        if (locationMenuId === target.id) {
+            setLocationMenuId(null);
+            setLocationMenuAnchor(null);
+            setLocationMenuTarget(null);
+            return;
+        }
+        setLocationMenuId(target.id);
+        setLocationMenuAnchor(anchor);
+        setLocationMenuTarget(target);
+    };
+
+    const closeLocationMenu = () => {
+        setLocationMenuId(null);
+        setLocationMenuAnchor(null);
+        setLocationMenuTarget(null);
     };
 
     const handleConfirmChildAdd = async () => {
@@ -1053,6 +1279,9 @@ const InventoryMasterManageSidePanel = forwardRef<
             if (deleteTarget && activeRootId === deleteTarget.id) {
                 setActiveRootId(null);
                 setExpandedIds(new Set());
+            }
+            if (deleteTarget && activeLocationL2Id === deleteTarget.id) {
+                setActiveLocationL2Id(null);
             }
             onChanged();
         } catch (error) {
@@ -1359,26 +1588,130 @@ const InventoryMasterManageSidePanel = forwardRef<
 
                 <div className="flex-1 min-h-0 min-w-0 flex flex-col">
                     {effectiveKind === "location" && (
-                        <div className="shrink-0 px-4 py-4 sm:px-6 border-b border-gray-100">
-                            <div className="rounded-2xl border border-gray-200 p-3 flex flex-col gap-2">
-                                <p className="text-sm font-medium text-gray-700">보관 위치 추가</p>
-                                <div className="flex gap-2">
-                                    <Input
-                                        value={newName}
-                                        onChange={setNewName}
-                                        placeholder="새 위치명"
-                                        className="flex-1"
-                                    />
-                                    <Button
-                                        variant="primary"
-                                        size="md"
-                                        loading={busy && !deleteTarget}
-                                        icon={<IconPlus className="w-4 h-4" />}
-                                        onClick={handleAddLocation}
+                        <div className="shrink-0 z-20 bg-white border-b border-gray-100 px-4 py-3 sm:px-6 flex flex-col gap-2.5 md:gap-3">
+                            {/* 1차: 공장 / 작업팀 */}
+                            <div className="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 p-1 md:gap-1.5 md:p-1.5">
+                                {LOCATION_SITE_TABS.map((tab) => {
+                                    const isActive = locationSiteTab === tab.id;
+                                    return (
+                                        <button
+                                            key={tab.id}
+                                            type="button"
+                                            disabled={busy}
+                                            onClick={() => {
+                                                setLocationSiteTab(tab.id);
+                                                setActiveLocationL2Id(null);
+                                                setAddingLocationL2(false);
+                                                setAddingLocationL3(false);
+                                                setAddingLocationL4ParentId(null);
+                                                setEditingLocationId(null);
+                                                setEditLocationName("");
+                                                setNewName("");
+                                            }}
+                                            className={`w-full rounded-lg px-1.5 py-2 text-center transition-all md:px-3 md:py-2.5 ${
+                                                isActive
+                                                    ? "bg-white text-gray-900 shadow-sm font-semibold"
+                                                    : "bg-transparent text-gray-500 hover:text-gray-800"
+                                            }`}
+                                        >
+                                            <p className="truncate text-xs md:text-sm">
+                                                {tab.label}
+                                            </p>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+
+                            {/* 2차: 칩 + 추가 */}
+                            <div className="flex flex-wrap items-center gap-1.5 md:gap-2">
+                                {locationL2List.map((row) => {
+                                    const isActive = activeLocationL2Id === row.id;
+                                    return (
+                                        <button
+                                            key={row.id}
+                                            type="button"
+                                            disabled={busy}
+                                            title={row.name}
+                                            onClick={() => {
+                                                setActiveLocationL2Id(row.id);
+                                                setAddingLocationL2(false);
+                                                setAddingLocationL3(false);
+                                                setAddingLocationL4ParentId(null);
+                                                setEditingLocationId(null);
+                                                setEditLocationName("");
+                                                setNewName("");
+                                            }}
+                                            className={`max-w-full rounded-full border px-2.5 py-1 text-center transition-all md:px-3 md:py-1.5 ${
+                                                isActive
+                                                    ? "border-gray-800 bg-gray-800 text-white"
+                                                    : "border-transparent bg-gray-50 text-gray-600 hover:bg-gray-100 hover:text-gray-900"
+                                            }`}
+                                        >
+                                            <p className="truncate text-[11px] font-medium md:text-xs">
+                                                {row.name}
+                                            </p>
+                                        </button>
+                                    );
+                                })}
+                                {addingLocationL2 ? (
+                                    <div className="flex items-center gap-1.5">
+                                        <input
+                                            value={newName}
+                                            onChange={(e) => setNewName(e.target.value)}
+                                            placeholder="이름"
+                                            autoFocus
+                                            disabled={busy}
+                                            spellCheck={false}
+                                            className="h-8 w-[148px] rounded-full border border-gray-200 bg-white px-3 text-xs text-gray-900 outline-none placeholder:text-gray-400 focus:border-gray-400 disabled:opacity-50"
+                                            onKeyDown={(e) => {
+                                                if (e.key === "Enter") {
+                                                    e.preventDefault();
+                                                    void handleAddLocationL2();
+                                                }
+                                                if (e.key === "Escape") {
+                                                    e.preventDefault();
+                                                    setAddingLocationL2(false);
+                                                    setNewName("");
+                                                }
+                                            }}
+                                        />
+                                        <Button
+                                            variant="primary"
+                                            size="sm"
+                                            disabled={busy || !newName.trim()}
+                                            loading={busy && !deleteTarget}
+                                            onClick={() => void handleAddLocationL2()}
+                                        >
+                                            추가
+                                        </Button>
+                                        <button
+                                            type="button"
+                                            className="px-1 text-xs text-gray-400 hover:text-gray-700"
+                                            disabled={busy}
+                                            onClick={() => {
+                                                setAddingLocationL2(false);
+                                                setNewName("");
+                                            }}
+                                        >
+                                            취소
+                                        </button>
+                                    </div>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        disabled={busy}
+                                        title="추가"
+                                        aria-label="위치 추가"
+                                        onClick={() => {
+                                            setAddingLocationL2(true);
+                                            setAddingLocationL3(false);
+                                            setNewName("");
+                                        }}
+                                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-dashed border-gray-300 text-gray-500 transition-colors hover:border-gray-500 hover:bg-white hover:text-gray-800 disabled:opacity-50 md:h-8 md:w-8"
                                     >
-                                        추가
-                                    </Button>
-                                </div>
+                                        <IconPlus className="h-3.5 w-3.5 md:h-4 md:w-4" />
+                                    </button>
+                                )}
                             </div>
                         </div>
                     )}
@@ -1644,50 +1977,520 @@ const InventoryMasterManageSidePanel = forwardRef<
                                     상단에서 1차 카테고리를 선택해 주세요.
                                 </div>
                             )
-                        ) : locationList.length === 0 ? (
+                        ) : !activeLocationL2 ? (
                             <div className="rounded-xl border border-gray-100 px-4 py-8 text-center text-sm text-gray-400">
-                                등록된 항목이 없습니다.
+                                {locationL2List.length === 0
+                                    ? "등록된 위치가 없습니다. 위 + 버튼으로 추가하세요."
+                                    : "위에서 선택하면 하위 위치를 관리할 수 있습니다."}
                             </div>
                         ) : (
-                            <ul className="flex flex-col gap-2">
-                                {locationList.map((row) => (
-                                    <li
-                                        key={row.id}
-                                        className="flex items-center justify-between gap-3 rounded-xl border border-gray-200 px-3 py-3"
-                                    >
-                                        <div className="min-w-0">
-                                            <p className="font-medium text-gray-900 truncate">
-                                                {row.name}
-                                            </p>
-                                            <p className="text-xs text-gray-400 mt-0.5">
-                                                연결 자재 {row.count}개
-                                            </p>
-                                        </div>
-                                        <Button
+                            <div className="flex flex-col gap-3">
+                                <div className="flex items-center justify-between gap-2">
+                                    <div className="min-w-0 flex-1">
+                                        {editingLocationId === activeLocationL2.id ? (
+                                            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                                                <input
+                                                    value={editLocationName}
+                                                    onChange={(e) =>
+                                                        setEditLocationName(e.target.value)
+                                                    }
+                                                    autoFocus
+                                                    disabled={busy}
+                                                    spellCheck={false}
+                                                    className="h-9 w-full min-w-0 rounded-lg border border-gray-200 bg-white px-3 text-sm text-gray-900 outline-none focus:border-gray-400 disabled:opacity-50"
+                                                    onKeyDown={(e) => {
+                                                        if (e.key === "Enter") {
+                                                            e.preventDefault();
+                                                            void handleRenameLocation();
+                                                        }
+                                                        if (e.key === "Escape") {
+                                                            e.preventDefault();
+                                                            setEditingLocationId(null);
+                                                            setEditLocationName("");
+                                                        }
+                                                    }}
+                                                />
+                                                <div className="flex shrink-0 items-center gap-1.5">
+                                                    <Button
+                                                        variant="primary"
+                                                        size="sm"
+                                                        disabled={
+                                                            busy || !editLocationName.trim()
+                                                        }
+                                                        onClick={() => void handleRenameLocation()}
+                                                    >
+                                                        저장
+                                                    </Button>
+                                                    <button
+                                                        type="button"
+                                                        className="px-1 text-xs text-gray-400 hover:text-gray-700"
+                                                        disabled={busy}
+                                                        onClick={() => {
+                                                            setEditingLocationId(null);
+                                                            setEditLocationName("");
+                                                        }}
+                                                    >
+                                                        취소
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        ) : (
+                                            <div className="min-w-0">
+                                                <p className="text-sm font-semibold text-gray-900 truncate">
+                                                    {activeLocationL2.name}
+                                                </p>
+                                                <p className="text-xs text-gray-400 mt-0.5">
+                                                    연결 자재 {activeLocationL2.count}개
+                                                </p>
+                                            </div>
+                                        )}
+                                    </div>
+                                    {editingLocationId !== activeLocationL2.id && (
+                                        <button
                                             type="button"
-                                            variant="outline"
-                                            size="sm"
-                                            className="text-red-600! border-red-200! shrink-0"
+                                            title="더보기"
+                                            aria-label="더보기"
                                             disabled={busy}
-                                            onClick={() =>
-                                                setDeleteTarget({
-                                                    id: row.id,
-                                                    name: row.name,
-                                                    childCount: 0,
-                                                    itemCount: row.count,
+                                            onClick={(e) =>
+                                                openLocationMenu(e, {
+                                                    id: activeLocationL2.id,
+                                                    name: activeLocationL2.name,
+                                                    childCount: activeLocationL2.childCount,
+                                                    itemCount: activeLocationL2.count,
+                                                    canEdit: true,
                                                 })
                                             }
+                                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 disabled:opacity-50"
                                         >
-                                            삭제
-                                        </Button>
-                                    </li>
-                                ))}
-                            </ul>
+                                            <IconMoreVertical className="h-4 w-4" />
+                                        </button>
+                                    )}
+                                </div>
+
+                                {addingLocationL3 ? (
+                                    <div className="rounded-2xl border border-gray-200 p-3 flex flex-col gap-2">
+                                        <p className="text-sm font-medium text-gray-700">
+                                            위치 추가
+                                        </p>
+                                        <div className="flex gap-2">
+                                            <Input
+                                                value={newName}
+                                                onChange={setNewName}
+                                                placeholder="위치명"
+                                                className="flex-1"
+                                                autoFocus
+                                                onKeyDown={(e) => {
+                                                    if (e.key === "Enter") {
+                                                        e.preventDefault();
+                                                        void handleAddLocationL3();
+                                                    }
+                                                    if (e.key === "Escape") {
+                                                        e.preventDefault();
+                                                        setAddingLocationL3(false);
+                                                        setNewName("");
+                                                    }
+                                                }}
+                                            />
+                                            <Button
+                                                variant="primary"
+                                                size="md"
+                                                loading={busy && !deleteTarget}
+                                                icon={<IconPlus className="w-4 h-4" />}
+                                                onClick={() => void handleAddLocationL3()}
+                                            >
+                                                추가
+                                            </Button>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            className="self-start text-xs text-gray-400 hover:text-gray-700"
+                                            disabled={busy}
+                                            onClick={() => {
+                                                setAddingLocationL3(false);
+                                                setNewName("");
+                                            }}
+                                        >
+                                            취소
+                                        </button>
+                                    </div>
+                                ) : (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="md"
+                                        icon={<IconPlus className="w-4 h-4" />}
+                                        disabled={busy}
+                                        onClick={() => {
+                                            setAddingLocationL3(true);
+                                            setAddingLocationL2(false);
+                                            setAddingLocationL4ParentId(null);
+                                            setEditingLocationId(null);
+                                            setNewName("");
+                                        }}
+                                    >
+                                        위치 추가
+                                    </Button>
+                                )}
+
+                                {locationL3List.length === 0 ? (
+                                    <div className="rounded-xl border border-gray-100 px-4 py-8 text-center text-sm text-gray-400">
+                                        등록된 위치가 없습니다.
+                                    </div>
+                                ) : (
+                                    <ul className="flex flex-col gap-2">
+                                        {locationL3List.map((row) => {
+                                            const isEditing = editingLocationId === row.id;
+                                            const isAddingL4 =
+                                                addingLocationL4ParentId === row.id;
+                                            return (
+                                                <li
+                                                    key={row.id}
+                                                    className="rounded-xl border border-gray-200 px-3 py-3 flex flex-col gap-2.5"
+                                                >
+                                                    <div className="flex items-start justify-between gap-2">
+                                                        <div className="min-w-0 flex-1">
+                                                            {isEditing ? (
+                                                                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                                                                    <input
+                                                                        value={editLocationName}
+                                                                        onChange={(e) =>
+                                                                            setEditLocationName(
+                                                                                e.target.value
+                                                                            )
+                                                                        }
+                                                                        autoFocus
+                                                                        disabled={busy}
+                                                                        spellCheck={false}
+                                                                        className="h-9 w-full min-w-0 rounded-lg border border-gray-200 bg-white px-3 text-sm text-gray-900 outline-none focus:border-gray-400 disabled:opacity-50"
+                                                                        onKeyDown={(e) => {
+                                                                            if (e.key === "Enter") {
+                                                                                e.preventDefault();
+                                                                                void handleRenameLocation();
+                                                                            }
+                                                                            if (e.key === "Escape") {
+                                                                                e.preventDefault();
+                                                                                setEditingLocationId(
+                                                                                    null
+                                                                                );
+                                                                                setEditLocationName(
+                                                                                    ""
+                                                                                );
+                                                                            }
+                                                                        }}
+                                                                    />
+                                                                    <div className="flex shrink-0 items-center gap-1.5">
+                                                                        <Button
+                                                                            variant="primary"
+                                                                            size="sm"
+                                                                            disabled={
+                                                                                busy ||
+                                                                                !editLocationName.trim()
+                                                                            }
+                                                                            onClick={() =>
+                                                                                void handleRenameLocation()
+                                                                            }
+                                                                        >
+                                                                            저장
+                                                                        </Button>
+                                                                        <button
+                                                                            type="button"
+                                                                            className="px-1 text-xs text-gray-400 hover:text-gray-700"
+                                                                            disabled={busy}
+                                                                            onClick={() => {
+                                                                                setEditingLocationId(
+                                                                                    null
+                                                                                );
+                                                                                setEditLocationName(
+                                                                                    ""
+                                                                                );
+                                                                            }}
+                                                                        >
+                                                                            취소
+                                                                        </button>
+                                                                    </div>
+                                                                </div>
+                                                            ) : (
+                                                                <div className="min-w-0">
+                                                                    <p className="font-medium text-gray-900 truncate">
+                                                                        {row.name}
+                                                                    </p>
+                                                                    <p className="text-xs text-gray-400 mt-0.5">
+                                                                        연결 자재 {row.count}개
+                                                                        {row.children.length > 0
+                                                                            ? ` · 세부 ${row.children.length}개`
+                                                                            : ""}
+                                                                    </p>
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                        {!isEditing && (
+                                                            <button
+                                                                type="button"
+                                                                disabled={busy}
+                                                                title="더보기"
+                                                                aria-label="더보기"
+                                                                onClick={(e) =>
+                                                                    openLocationMenu(e, {
+                                                                        id: row.id,
+                                                                        name: row.name,
+                                                                        childCount: row.childCount,
+                                                                        itemCount: row.count,
+                                                                        canEdit: true,
+                                                                    })
+                                                                }
+                                                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 disabled:opacity-50"
+                                                            >
+                                                                <IconMoreVertical className="h-4 w-4" />
+                                                            </button>
+                                                        )}
+                                                    </div>
+
+                                                    <div className="mt-0.5 flex flex-col gap-1.5 border-l border-gray-200 pl-3">
+                                                        {row.children.map((child) => {
+                                                            const editingChild =
+                                                                editingLocationId === child.id;
+                                                            return (
+                                                                <div
+                                                                    key={child.id}
+                                                                    className="flex items-center justify-between gap-2 rounded-md px-1 py-1.5 hover:bg-gray-50"
+                                                                >
+                                                                    <div className="min-w-0 flex-1">
+                                                                        {editingChild ? (
+                                                                            <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center">
+                                                                                <input
+                                                                                    value={
+                                                                                        editLocationName
+                                                                                    }
+                                                                                    onChange={(e) =>
+                                                                                        setEditLocationName(
+                                                                                            e.target
+                                                                                                .value
+                                                                                        )
+                                                                                    }
+                                                                                    autoFocus
+                                                                                    disabled={busy}
+                                                                                    spellCheck={
+                                                                                        false
+                                                                                    }
+                                                                                    className="h-8 w-full min-w-0 rounded-md border border-gray-200 px-2 text-xs outline-none focus:border-gray-400 disabled:opacity-50"
+                                                                                    onKeyDown={(
+                                                                                        e
+                                                                                    ) => {
+                                                                                        if (
+                                                                                            e.key ===
+                                                                                            "Enter"
+                                                                                        ) {
+                                                                                            e.preventDefault();
+                                                                                            void handleRenameLocation();
+                                                                                        }
+                                                                                        if (
+                                                                                            e.key ===
+                                                                                            "Escape"
+                                                                                        ) {
+                                                                                            e.preventDefault();
+                                                                                            setEditingLocationId(
+                                                                                                null
+                                                                                            );
+                                                                                            setEditLocationName(
+                                                                                                ""
+                                                                                            );
+                                                                                        }
+                                                                                    }}
+                                                                                />
+                                                                                <div className="flex shrink-0 gap-1">
+                                                                                    <Button
+                                                                                        variant="primary"
+                                                                                        size="sm"
+                                                                                        disabled={
+                                                                                            busy ||
+                                                                                            !editLocationName.trim()
+                                                                                        }
+                                                                                        onClick={() =>
+                                                                                            void handleRenameLocation()
+                                                                                        }
+                                                                                    >
+                                                                                        저장
+                                                                                    </Button>
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        className="px-1 text-xs text-gray-400"
+                                                                                        disabled={
+                                                                                            busy
+                                                                                        }
+                                                                                        onClick={() => {
+                                                                                            setEditingLocationId(
+                                                                                                null
+                                                                                            );
+                                                                                            setEditLocationName(
+                                                                                                ""
+                                                                                            );
+                                                                                        }}
+                                                                                    >
+                                                                                        취소
+                                                                                    </button>
+                                                                                </div>
+                                                                            </div>
+                                                                        ) : (
+                                                                            <div className="min-w-0">
+                                                                                <p className="text-sm text-gray-800 truncate">
+                                                                                    {child.name}
+                                                                                </p>
+                                                                                <p className="text-[11px] text-gray-400">
+                                                                                    연결 자재{" "}
+                                                                                    {child.count}개
+                                                                                </p>
+                                                                            </div>
+                                                                        )}
+                                                                    </div>
+                                                                    {!editingChild && (
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={busy}
+                                                                            title="더보기"
+                                                                            aria-label="더보기"
+                                                                            onClick={(e) =>
+                                                                                openLocationMenu(
+                                                                                    e,
+                                                                                    {
+                                                                                        id: child.id,
+                                                                                        name: child.name,
+                                                                                        childCount: 0,
+                                                                                        itemCount:
+                                                                                            child.count,
+                                                                                        canEdit: true,
+                                                                                    }
+                                                                                )
+                                                                            }
+                                                                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 disabled:opacity-50"
+                                                                        >
+                                                                            <IconMoreVertical className="h-4 w-4" />
+                                                                        </button>
+                                                                    )}
+                                                                </div>
+                                                            );
+                                                        })}
+
+                                                        {isAddingL4 ? (
+                                                            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                                                                <input
+                                                                    value={newName}
+                                                                    onChange={(e) =>
+                                                                        setNewName(e.target.value)
+                                                                    }
+                                                                    placeholder="세부 위치명"
+                                                                    autoFocus
+                                                                    disabled={busy}
+                                                                    spellCheck={false}
+                                                                    className="h-8 w-full min-w-0 rounded-lg border border-gray-200 bg-white px-3 text-xs text-gray-900 outline-none focus:border-gray-400 disabled:opacity-50"
+                                                                    onKeyDown={(e) => {
+                                                                        if (e.key === "Enter") {
+                                                                            e.preventDefault();
+                                                                            void handleAddLocationL4(
+                                                                                row.id
+                                                                            );
+                                                                        }
+                                                                        if (e.key === "Escape") {
+                                                                            e.preventDefault();
+                                                                            setAddingLocationL4ParentId(
+                                                                                null
+                                                                            );
+                                                                            setNewName("");
+                                                                        }
+                                                                    }}
+                                                                />
+                                                                <div className="flex shrink-0 items-center gap-1.5">
+                                                                    <Button
+                                                                        variant="primary"
+                                                                        size="sm"
+                                                                        disabled={
+                                                                            busy || !newName.trim()
+                                                                        }
+                                                                        onClick={() =>
+                                                                            void handleAddLocationL4(
+                                                                                row.id
+                                                                            )
+                                                                        }
+                                                                    >
+                                                                        추가
+                                                                    </Button>
+                                                                    <button
+                                                                        type="button"
+                                                                        className="px-1 text-xs text-gray-400 hover:text-gray-700"
+                                                                        disabled={busy}
+                                                                        onClick={() => {
+                                                                            setAddingLocationL4ParentId(
+                                                                                null
+                                                                            );
+                                                                            setNewName("");
+                                                                        }}
+                                                                    >
+                                                                        취소
+                                                                    </button>
+                                                                </div>
+                                                            </div>
+                                                        ) : (
+                                                            <button
+                                                                type="button"
+                                                                disabled={busy}
+                                                                className="inline-flex items-center gap-1 self-start py-0.5 text-xs font-medium text-gray-500 hover:text-gray-800 disabled:opacity-50"
+                                                                onClick={() => {
+                                                                    setAddingLocationL4ParentId(
+                                                                        row.id
+                                                                    );
+                                                                    setAddingLocationL3(false);
+                                                                    setEditingLocationId(null);
+                                                                    setNewName("");
+                                                                }}
+                                                            >
+                                                                <IconPlus className="h-3.5 w-3.5" />
+                                                                세부 위치 추가
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                </li>
+                                            );
+                                        })}
+                                    </ul>
+                                )}
+                            </div>
                         )}
                     </div>
                 </div>
                 </aside>
         </>
+    );
+
+    const locationActionMenu = (
+        <ActionMenu
+            isOpen={locationMenuId != null && locationMenuTarget != null}
+            anchorEl={locationMenuAnchor}
+            onClose={closeLocationMenu}
+            showLogout={false}
+            showDelete
+            width="w-40"
+            placement="bottom-right"
+            onEdit={
+                locationMenuTarget?.canEdit
+                    ? () => {
+                          if (!locationMenuTarget) return;
+                          startEditLocation(
+                              locationMenuTarget.id,
+                              locationMenuTarget.name
+                          );
+                      }
+                    : undefined
+            }
+            onDelete={() => {
+                if (!locationMenuTarget) return;
+                setDeleteTarget({
+                    id: locationMenuTarget.id,
+                    name: locationMenuTarget.name,
+                    childCount: locationMenuTarget.childCount,
+                    itemCount: locationMenuTarget.itemCount,
+                });
+                closeLocationMenu();
+            }}
+        />
     );
 
     const confirmDialog = (
@@ -1712,8 +2515,12 @@ const InventoryMasterManageSidePanel = forwardRef<
                                   : ""
                           }`
                         : `"${deleteTarget.name}" 위치를 삭제할까요?${
+                              deleteTarget.childCount > 0
+                                  ? ` 하위 위치 ${deleteTarget.childCount}개도 함께 삭제됩니다.`
+                                  : ""
+                          }${
                               deleteTarget.itemCount > 0
-                                  ? ` (연결된 자재 ${deleteTarget.itemCount}개는 위치 미지정으로 남습니다.)`
+                                  ? ` 연결된 자재 ${deleteTarget.itemCount}개는 위치 미지정으로 남습니다.`
                                   : ""
                           }`
                     : ""
@@ -1737,6 +2544,7 @@ const InventoryMasterManageSidePanel = forwardRef<
                     {panelChrome}
                 </div>
                 {createPortal(confirmDialog, document.body)}
+                {locationActionMenu}
             </>
         );
     }
@@ -1768,6 +2576,7 @@ const InventoryMasterManageSidePanel = forwardRef<
                 {panelChrome}
             </div>
             {confirmDialog}
+            {locationActionMenu}
         </>,
         document.body
     );

@@ -20,7 +20,9 @@ export const PATHS = {
     materialsCreate: "/materials/create",
     materialsStatus: "/materials/status",
     materialsStatusFactory: "/materials/status/factory",
-    materialsStatusUlsan: "/materials/status/ulsan",
+    materialsStatusWorkteam: "/materials/status/workteam",
+    /** @deprecated workteam으로 이전 — 구 북마크 호환 */
+    materialsStatusUlsan: "/materials/status/workteam",
     vacation: "/vacation",
     members: "/members",
     vehicles: "/vehicles",
