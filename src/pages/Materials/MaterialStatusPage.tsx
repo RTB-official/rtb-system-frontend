@@ -334,7 +334,7 @@ export default function MaterialStatusPage() {
                                         setPage(1);
                                     }}
                                 />
-                                {mainTab === "list" && (
+                                {(mainTab === "list" || mainTab === "category") && (
                                     <div className="flex items-center gap-1 self-start md:self-auto rounded-xl border border-gray-200 p-1">
                                         <button
                                             type="button"
@@ -345,7 +345,7 @@ export default function MaterialStatusPage() {
                                                     : "text-gray-600 hover:bg-gray-50"
                                             }`}
                                         >
-                                            리스트형
+                                            {mainTab === "category" ? "목록형" : "리스트형"}
                                         </button>
                                         <button
                                             type="button"
@@ -478,6 +478,7 @@ export default function MaterialStatusPage() {
                                 <InventoryCategoryView
                                     categories={categories}
                                     items={items}
+                                    locations={allLocations}
                                     selectedCategoryId={selectedCategoryId}
                                     onSelectCategory={setSelectedCategoryId}
                                     onSelectItem={(itemId, stockId) => {
@@ -485,6 +486,7 @@ export default function MaterialStatusPage() {
                                         setSelectedItemId(itemId);
                                         setSelectedStockId(stockId);
                                     }}
+                                    viewMode={viewMode}
                                     canManage
                                     onEditMasters={() => setMasterManageKind("category")}
                                     onCategoriesChanged={() => {

@@ -125,7 +125,9 @@ export default function InventoryLocationMovePopover({
 
     const [site, setSite] = useState<InventorySite>(initialSite);
     const [locationId, setLocationId] = useState(sourceStock.locationId ?? "");
-    const [qtyText, setQtyText] = useState(String(sourceStock.quantity));
+    const [qtyText, setQtyText] = useState(
+        String(sourceStock.quantity > 0 ? 1 : 0)
+    );
     const [error, setError] = useState("");
 
     useEffect(() => {
@@ -136,7 +138,7 @@ export default function InventoryLocationMovePopover({
                 : null) ?? preferredSite;
         setSite(nextSite);
         setLocationId(sourceStock.locationId ?? "");
-        setQtyText(String(sourceStock.quantity));
+        setQtyText(String(sourceStock.quantity > 0 ? 1 : 0));
         setError("");
     }, [open, sourceStock, locations, preferredSite]);
 
