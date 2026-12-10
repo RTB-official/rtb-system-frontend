@@ -41,7 +41,7 @@ const AdminVacationPage = lazy(() => import("./pages/Vacation/AdminVacationPage"
 
 const PersonalExpensePage = lazy(() => import("./pages/Expense/PersonalExpensePage"));
 const MemberExpensePage = lazy(() => import("./pages/Expense/MemberExpensePage"));
-const ExpenseReceiptPage = lazy(() => import("./pages/Expense/ExpenseReceiptPage"));
+const CorporateCardPage = lazy(() => import("./pages/Expense/CorporateCardPage"));
 const MaterialsPage = lazy(() => import("./pages/Materials/MaterialsPage"));
 const MaterialPurchasePage = lazy(() => import("./pages/Materials/MaterialPurchasePage"));
 const MaterialStatusPage = lazy(() => import("./pages/Materials/MaterialStatusPage"));
@@ -105,7 +105,7 @@ function App() {
 
                 <Route path="/expense" element={<PersonalExpensePage />} />
                 <Route path="/expense/member" element={<MemberExpensePage />} />
-                <Route path="/expense/receipts" element={<ExpenseReceiptPage />} />
+                <Route path="/expense/corporate-card" element={<CorporateCardPage />} />
                 <Route path="/materials/create" element={<MaterialPurchasePage />} />
                 <Route
                     path="/materials/status"
