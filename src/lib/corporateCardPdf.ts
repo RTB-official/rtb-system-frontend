@@ -1,4 +1,4 @@
-// 영수증 등록(목업) → PDF 내보내기 초안
+// 지출 > 공무팀 법인카드 내역 → PDF 내보내기
 // 엑셀 「출장 지출 내역서」의 두 시트를 따른다.
 //  1쪽: 지출 내역서 (기본 정보 · 날짜/적요/세부 내용/금액/영수증 표 · 합계 · 결재란)
 //  2쪽~: 영수증 첨부 (Receipt Attachments). 사진 위에 1쪽 표와 같은 지출 번호(No.)를 붙인다
@@ -67,7 +67,7 @@ async function loadImage(url: string, maxSide = 1600) {
     return { data: canvas.toDataURL("image/jpeg", 0.85), width: canvas.width, height: canvas.height };
 }
 
-export async function buildExpenseReceiptPdf(params: ExpensePdfParams): Promise<Blob> {
+export async function buildCorporateCardPdf(params: ExpensePdfParams): Promise<Blob> {
     const { authorName, department, year, month, items } = params;
     const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
     const { success: fontOk, hasBold } = await addNanumGothicFont(doc);

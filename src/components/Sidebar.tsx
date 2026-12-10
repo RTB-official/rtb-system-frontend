@@ -37,7 +37,7 @@ import { useSidebarMenuItems } from "../hooks/useSidebarMenuItems";
 import { useSidebarSubMenuState } from "../hooks/useSidebarSubMenuState";
 import { useSidebarRouteSync } from "../hooks/useSidebarRouteSync";
 import { PATHS } from "../utils/paths";
-import { canUseExpenseReceipts } from "../utils/expenseReceipts";
+import { canUseCorporateCard } from "../utils/corporateCard";
 import { runNavigationGuard } from "../lib/navigationGuard";
 import MenuButton from "./sidebar/MenuButton";
 import SubMenu from "./sidebar/SubMenu";
@@ -307,7 +307,7 @@ export default function Sidebar({ onClose, showCloseOnDesktop = false }: Sidebar
         },
         isReportEditRoute,
         routeLocation,
-        canUseExpenseReceipts(stablePermissions.isAdmin || isAdmin, currentUser?.department)
+        canUseCorporateCard(stablePermissions.isAdmin || isAdmin, currentUser?.department)
     );
 
     const [scheduleItemsForSubMenu, setScheduleItemsForSubMenu] = useState(scheduleSubMenuItems);
