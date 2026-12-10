@@ -1,7 +1,7 @@
 // 영수증 등록(목업) → PDF 내보내기 초안
 // 엑셀 「출장 지출 내역서」의 두 시트를 따른다.
 //  1쪽: 지출 내역서 (기본 정보 · 날짜/적요/세부 내용/금액/영수증 표 · 합계 · 결재란)
-//  2쪽~: 영수증 첨부 (Receipt Attachments). 사진마다 R1, R2 … 번호를 붙이고, 1쪽 표의 영수증 칸에 같은 번호를 적는다
+//  2쪽~: 영수증 첨부 (Receipt Attachments). 사진 위에 1쪽 표와 같은 지출 번호(No.)를 붙인다
 import jsPDF from "jspdf";
 import autoTable, { type CellInput, type RowInput } from "jspdf-autotable";
 import { addNanumGothicFont } from "./pdfUtils";
@@ -67,21 +67,6 @@ async function loadImage(url: string, maxSide = 1600) {
     return { data: canvas.toDataURL("image/jpeg", 0.85), width: canvas.width, height: canvas.height };
 }
 
-/** 영수증 번호: 표의 순서대로 R1, R2 … */
-function numberReceipts(items: ExpensePdfItem[]) {
-    let next = 1;
-    return items.map((item) => {
-        const labels = item.receipts.map(() => `R${next++}`);
-        return { item, labels };
-    });
-}
-
-function receiptCellText(labels: string[]) {
-    if (labels.length === 0) return "-";
-    if (labels.length <= 2) return labels.join(", ");
-    return `${labels[0]}~${labels[labels.length - 1]}`;
-}
-
 export async function buildExpenseReceiptPdf(params: ExpensePdfParams): Promise<Blob> {
     const { authorName, department, year, month, items } = params;
     const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
@@ -92,8 +77,8 @@ export async function buildExpenseReceiptPdf(params: ExpensePdfParams): Promise<
     const pageHeight = doc.internal.pageSize.getHeight();
     const contentWidth = pageWidth - MARGIN * 2;
     const period = `${year}년 ${month}월`;
-    const numbered = numberReceipts(items);
-    const receiptCount = numbered.reduce((sum, row) => sum + row.labels.length, 0);
+    // 지출 번호(No.)는 이 달 지출을 날짜순으로 센 1, 2, 3 … 표의 No. 와 영수증 사진 위의 No. 가 같다
+    const receiptCount = items.reduce((sum, item) => sum + item.receipts.length, 0);
 
     const baseStyles = {
         font,
@@ -137,11 +122,12 @@ export async function buildExpenseReceiptPdf(params: ExpensePdfParams): Promise<
 
     const tableRows: RowInput[] = [];
     let prev: ReturnType<typeof splitDate> | undefined;
-    for (const { item, labels } of numbered) {
+    for (const [index, item] of items.entries()) {
         const date = splitDate(item.date);
         const sameDay = !!prev && prev.y === date.y && prev.m === date.m && prev.d === date.d;
         // 엑셀처럼 같은 날이 이어지면 날짜를 비우고, 연도는 바뀔 때만 적는다
         tableRows.push([
+            { content: String(index + 1), styles: { fontStyle: bold } },
             !prev || prev.y !== date.y ? String(date.y) : "",
             sameDay ? "" : String(date.m),
             sameDay ? "" : String(date.d),
@@ -149,15 +135,16 @@ export async function buildExpenseReceiptPdf(params: ExpensePdfParams): Promise<
             item.kind,
             { content: item.detail || "", styles: { halign: "left" } },
             { content: `${formatCurrency(item.amount)}${item.currency}`, styles: { halign: "right" } },
-            receiptCellText(labels),
+            item.receipts.length > 0 ? `${item.receipts.length}장` : "-",
         ]);
         prev = date;
     }
     for (let i = tableRows.length; i < MIN_TABLE_ROWS; i += 1) {
-        tableRows.push(["", "", "", "", "", "", "", ""]);
+        tableRows.push(["", "", "", "", "", "", "", "", ""]);
     }
 
-    const narrow = { 0: 13, 1: 9, 2: 9, 3: 10, 4: 22, 6: 30, 7: 20 } as const;
+    // 0 No. · 1 년 · 2 월 · 3 일 · 4 요일 · 5 적요 · 6 세부 내용(남는 폭) · 7 금액 · 8 영수증
+    const narrow = { 0: 9, 1: 12, 2: 8, 3: 8, 4: 11, 5: 22, 7: 30, 8: 14 } as const;
     const detailWidth = contentWidth - Object.values(narrow).reduce((a, b) => a + b, 0);
     autoTable(doc, {
         startY: ((doc as any).lastAutoTable?.finalY ?? 40) + 3,
@@ -172,12 +159,14 @@ export async function buildExpenseReceiptPdf(params: ExpensePdfParams): Promise<
             2: { cellWidth: narrow[2] },
             3: { cellWidth: narrow[3] },
             4: { cellWidth: narrow[4] },
-            5: { cellWidth: detailWidth },
-            6: { cellWidth: narrow[6] },
+            5: { cellWidth: narrow[5] },
+            6: { cellWidth: detailWidth },
             7: { cellWidth: narrow[7] },
+            8: { cellWidth: narrow[8] },
         },
         head: [
             [
+                { content: "No.", rowSpan: 2 },
                 { content: "날  짜", colSpan: 4 },
                 { content: "적 요", rowSpan: 2 },
                 { content: "세 부 내 용", rowSpan: 2 },
@@ -189,7 +178,7 @@ export async function buildExpenseReceiptPdf(params: ExpensePdfParams): Promise<
         body: tableRows,
         foot: [
             [
-                { content: "합  계", colSpan: 6, styles: { halign: "right" } },
+                { content: "합  계", colSpan: 7, styles: { halign: "right" } },
                 { content: totalsText(items), styles: { halign: "right" } },
                 "",
             ],
@@ -226,8 +215,14 @@ export async function buildExpenseReceiptPdf(params: ExpensePdfParams): Promise<
     });
 
     // ── 2쪽~: 영수증 첨부 ────────────────────────────
-    const receipts = numbered.flatMap(({ item, labels }) =>
-        item.receipts.map((receipt, index) => ({ receipt, item, label: labels[index] }))
+    const receipts = items.flatMap((item, itemIndex) =>
+        item.receipts.map((receipt, index) => ({
+            receipt,
+            item,
+            no: itemIndex + 1,
+            // 한 지출에 사진이 여러 장이면 (1/2) 처럼 몇 번째인지 붙인다
+            part: item.receipts.length > 1 ? `  (${index + 1}/${item.receipts.length})` : "",
+        }))
     );
     if (receipts.length > 0) {
         const gap = 6;
@@ -265,7 +260,7 @@ export async function buildExpenseReceiptPdf(params: ExpensePdfParams): Promise<
         };
 
         startPage(true);
-        for (const { receipt, item, label: receiptLabel } of receipts) {
+        for (const { receipt, item, no, part } of receipts) {
             if (slot === 4) startPage(false);
             const col = slot % 2;
             const row = Math.floor(slot / 2);
@@ -280,7 +275,7 @@ export async function buildExpenseReceiptPdf(params: ExpensePdfParams): Promise<
             doc.rect(x, y, cellWidth, captionHeight, "FD");
             doc.setFont(font, bold);
             doc.setFontSize(9);
-            const caption = `${receiptLabel}  ${date.m}/${date.d}(${date.weekday}) ${item.kind} · ${formatCurrency(item.amount)}${item.currency}`;
+            const caption = `No.${no}  ${date.m}/${date.d}(${date.weekday}) ${item.kind} · ${formatCurrency(item.amount)}${item.currency}${part}`;
             doc.text(doc.splitTextToSize(caption, cellWidth - 4)[0], x + 2, y + 4.8);
 
             const areaX = x + 2;
