@@ -11,7 +11,7 @@ interface ChipProps {
     /** md 브레이크포인트 이상에서 적용할 사이즈 (지정 시 모바일은 size, md 이상은 이 값) */
     sizeFromMd?: "sm" | "md" | "lg";
     icon?: React.ReactNode;
-    onClick?: () => void;
+    onClick?: (e?: React.MouseEvent) => void;
     onRemove?: () => void;
     className?: string;
     draggable?: boolean;
@@ -228,7 +228,10 @@ export default function Chip({
         return (
             <button
                 type="button"
-                onClick={onClick}
+                onClick={(e) => {
+                    e.stopPropagation();
+                    onClick?.(e);
+                }}
                 draggable={draggable}
                 onDragStart={onDragStart}
                 className={classes}
