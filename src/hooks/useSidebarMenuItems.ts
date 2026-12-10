@@ -14,7 +14,9 @@ interface MenuItem {
 export function useSidebarMenuItems(
     stablePermissions: UserPermissions,
     isReportEditRoute: boolean,
-    location: ReturnType<typeof useLocation>
+    location: ReturnType<typeof useLocation>,
+    /** 영수증 등록(목업) 메뉴: 공무팀 admin 만 (utils/expenseReceipts) */
+    showExpenseReceipts = false
 ) {
     const scheduleSubMenuItems = useMemo<MenuItem[]>(() => {
         const items: MenuItem[] = [{ label: "일정 목록", to: PATHS.scheduleList }];
@@ -46,16 +48,18 @@ export function useSidebarMenuItems(
     // 권한별 지출관리 서브메뉴 (role 기준: admin/staff, CEO는 admin과 동일)
     const expenseSubMenuItems = useMemo<MenuItem[]>(() => {
         if (stablePermissions.isCEO || stablePermissions.isAdmin) {
-            return [
+            const items: MenuItem[] = [
                 { label: "개인 지출 기록", to: PATHS.expensePersonal },
                 { label: "구성원 지출 관리", to: PATHS.expenseTeam },
             ];
+            if (showExpenseReceipts) items.push({ label: "영수증 등록", to: PATHS.expenseReceipts });
+            return items;
         }
         if (stablePermissions.isStaff) {
             return [{ label: "개인 지출 기록", to: PATHS.expensePersonal }];
         }
         return [];
-    }, [stablePermissions.isCEO, stablePermissions.isAdmin, stablePermissions.isStaff]);
+    }, [stablePermissions.isCEO, stablePermissions.isAdmin, stablePermissions.isStaff, showExpenseReceipts]);
 
     const materialsSubMenuItems = useMemo<MenuItem[]>(
         () => [
