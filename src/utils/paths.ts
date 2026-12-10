@@ -16,6 +16,8 @@ export const PATHS = {
     workload: "/workload",
     expenseTeam: "/expense/member",
     expensePersonal: "/expense",
+    /** 영수증 등록 (목업, DB 저장 없음) */
+    expenseReceipts: "/expense/receipts",
     materialsList: "/materials",
     materialsCreate: "/materials/create",
     materialsStatus: "/materials/status",
