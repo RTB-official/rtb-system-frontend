@@ -8,6 +8,7 @@ import TextInput from "../../../components/ui/TextInput";
 import Select from "../../../components/common/Select";
 import Button from "../../../components/common/Button";
 import YearMonthSelector from "../../../components/common/YearMonthSelector";
+import RequiredIndicator from "../../../components/ui/RequiredIndicator";
 import { IconCalendar, IconClose, IconDownload, IconPlus, IconTrash } from "../../../components/icons/Icons";
 import { buildExpenseReceiptPdf } from "../../../lib/expenseReceiptMockPdf";
 import { useToast } from "../../../components/ui/ToastProvider";
@@ -44,7 +45,7 @@ type DraftRow = {
 
 type ExpenseItem = Omit<DraftRow, "amount"> & { amount: number };
 
-type RowErrors = { date?: boolean; kind?: boolean; amount?: boolean };
+type RowErrors = { date?: boolean; kind?: boolean; amount?: boolean; receipts?: boolean };
 
 const newId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -60,14 +61,48 @@ const emptyRow = (from?: Pick<DraftRow, "date">): DraftRow => ({
     receipts: [],
 });
 
-/** 엑셀 「6월 4~5일 H3409 작업건」의 지출 내역 5건. 영수증 칸이 「법인카드」라 첨부 파일은 없다 */
-const MOCK_ITEMS: ExpenseItem[] = [
-    { id: "mock-1", date: "2025-06-04", kind: "중식", detail: "상민 외 2명 + 공무팀 4명 + 정영철 부장", amount: 66000, currency: "원", receipts: [] },
-    { id: "mock-2", date: "2025-06-05", kind: "간식", detail: "상민 외 2명 + 온권태 부장", amount: 8800, currency: "원", receipts: [] },
-    { id: "mock-3", date: "2025-06-05", kind: "중식", detail: "상민 외 2명 + 온권태 부장", amount: 32000, currency: "원", receipts: [] },
-    { id: "mock-4", date: "2025-06-02", kind: "공구 구입", detail: "김춘근 공구 구입", amount: 198000, currency: "원", receipts: [] },
-    { id: "mock-5", date: "2025-06-02", kind: "공구 구입", detail: "김춘근 공구 구입", amount: 202100, currency: "원", receipts: [] },
-];
+/**
+ * 영수증은 필수라 목데이터에도 한 장씩 붙인다. 실제 영수증처럼 보이지 않도록 회색 「예시 영수증」 그림을 그린다.
+ * data: 주소라 돌려줄(revoke) 필요가 없다
+ */
+function placeholderReceipt(label: string): Receipt {
+    const canvas = document.createElement("canvas");
+    canvas.width = 360;
+    canvas.height = 480;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+        ctx.fillStyle = "#f3f4f6";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.strokeStyle = "#9ca3af";
+        ctx.setLineDash([10, 8]);
+        ctx.lineWidth = 4;
+        ctx.strokeRect(12, 12, canvas.width - 24, canvas.height - 24);
+        ctx.fillStyle = "#6b7280";
+        ctx.textAlign = "center";
+        ctx.font = "bold 30px sans-serif";
+        ctx.fillText("예시 영수증", canvas.width / 2, 210);
+        ctx.font = "20px sans-serif";
+        ctx.fillText(label, canvas.width / 2, 250);
+        ctx.fillText("(목업 그림)", canvas.width / 2, 280);
+    }
+    return { id: newId("receipt"), name: `예시영수증_${label}.png`, type: "image/png", url: canvas.toDataURL("image/png") };
+}
+
+/** 엑셀 「6월 4~5일 H3409 작업건」의 지출 내역 5건 (영수증은 자리표시 그림) */
+function createMockItems(): ExpenseItem[] {
+    const rows: Omit<ExpenseItem, "id" | "receipts">[] = [
+        { date: "2025-06-04", kind: "중식", detail: "상민 외 2명 + 공무팀 4명 + 정영철 부장", amount: 66000, currency: "원" },
+        { date: "2025-06-05", kind: "간식", detail: "상민 외 2명 + 온권태 부장", amount: 8800, currency: "원" },
+        { date: "2025-06-05", kind: "중식", detail: "상민 외 2명 + 온권태 부장", amount: 32000, currency: "원" },
+        { date: "2025-06-02", kind: "공구 구입", detail: "김춘근 공구 구입", amount: 198000, currency: "원" },
+        { date: "2025-06-02", kind: "공구 구입", detail: "김춘근 공구 구입", amount: 202100, currency: "원" },
+    ];
+    return rows.map((row, index) => ({
+        ...row,
+        id: `mock-${index + 1}`,
+        receipts: [placeholderReceipt(`${Number(row.date.slice(5, 7))}/${Number(row.date.slice(8))} ${row.kind}`)],
+    }));
+}
 
 const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
 
@@ -101,7 +136,7 @@ export default function ExpenseReceiptMockContent({
 }) {
     const { showSuccess, showError } = useToast();
     const [rows, setRows] = useState<DraftRow[]>(() => [emptyRow()]);
-    const [items, setItems] = useState<ExpenseItem[]>(MOCK_ITEMS);
+    const [items, setItems] = useState<ExpenseItem[]>(createMockItems);
     // 지출 내역은 연·월별로 본다. 처음에는 이번 달 (개인 지출 기록과 같은 기본값)
     const [viewYear, setViewYear] = useState(`${NOW.getFullYear()}년`);
     const [viewMonth, setViewMonth] = useState(`${NOW.getMonth() + 1}월`);
@@ -150,6 +185,9 @@ export default function ExpenseReceiptMockContent({
             return { id: newId("receipt"), name: file.name, type: file.type || "application/octet-stream", url };
         });
         setRows((prev) => prev.map((row) => (row.id === rowId ? { ...row, receipts: [...row.receipts, ...next] } : row)));
+        if (errors[rowId]?.receipts) {
+            setErrors((prev) => ({ ...prev, [rowId]: { ...prev[rowId], receipts: false } }));
+        }
         return next.length;
     };
 
@@ -216,12 +254,21 @@ export default function ExpenseReceiptMockContent({
             if (!row.date) rowErrors.date = true;
             if (!row.kind) rowErrors.kind = true;
             if (parseCurrency(row.amount) <= 0) rowErrors.amount = true;
+            // 영수증은 필수: 한 장 이상
+            if (row.receipts.length === 0) rowErrors.receipts = true;
             if (Object.keys(rowErrors).length > 0) nextErrors[row.id] = rowErrors;
         });
         if (Object.keys(nextErrors).length > 0) {
             setErrors(nextErrors);
-            const first = rows.findIndex((row) => nextErrors[row.id]) + 1;
-            showError(`${first}번째 줄에 비어 있는 칸이 있습니다.`);
+            const firstRow = rows.find((row) => nextErrors[row.id]);
+            const first = rows.findIndex((row) => row === firstRow) + 1;
+            const firstErrors = firstRow ? nextErrors[firstRow.id] : {};
+            const onlyReceipt = Object.keys(firstErrors).every((key) => key === "receipts");
+            showError(
+                onlyReceipt
+                    ? `${first}번째 줄에 영수증이 없습니다. 영수증은 필수입니다.`
+                    : `${first}번째 줄에 비어 있는 칸이 있습니다.`
+            );
             return;
         }
 
@@ -408,9 +455,14 @@ export default function ExpenseReceiptMockContent({
                                         </div>
 
                                         <div className="flex flex-col gap-2">
-                                            <span className="text-sm text-gray-600">영수증</span>
+                                            <span className="text-sm text-gray-600">
+                                                영수증
+                                                <RequiredIndicator />
+                                            </span>
                                             <ReceiptDropZone
-                                                className="min-h-12 rounded-xl bg-white px-4 py-2 text-sm text-gray-500"
+                                                className={`min-h-12 rounded-xl bg-white px-4 py-2 text-sm text-gray-500 ${
+                                                    rowErrors.receipts ? "outline-2 outline-red-400" : ""
+                                                }`}
                                                 flash={flashRowId === row.id}
                                                 handleDrop={false}
                                                 dragging={dragging}
@@ -428,6 +480,9 @@ export default function ExpenseReceiptMockContent({
                                                     )
                                                 }
                                             />
+                                            {rowErrors.receipts && (
+                                                <p className="text-xs text-red-500">영수증을 첨부하십시오.</p>
+                                            )}
                                             {row.receipts.length > 0 && (
                                                 <div className="flex flex-wrap gap-2">
                                                     {row.receipts.map((receipt) => (
@@ -519,6 +574,8 @@ export default function ExpenseReceiptMockContent({
                             <table className="w-full text-sm">
                                 <thead>
                                     <tr className="border-b border-gray-200 text-left text-gray-500">
+                                        {/* PDF 와 같은 지출 번호: 그 달을 날짜순으로 센 1, 2, 3 … */}
+                                        <th className="w-10 py-2 pr-3 font-medium whitespace-nowrap">No.</th>
                                         <th className="py-2 pr-3 font-medium whitespace-nowrap">일자</th>
                                         <th className="py-2 pr-3 font-medium whitespace-nowrap">종류</th>
                                         <th className="py-2 pr-3 font-medium">내용</th>
@@ -528,8 +585,9 @@ export default function ExpenseReceiptMockContent({
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {monthItems.map((item) => (
+                                    {monthItems.map((item, index) => (
                                         <tr key={item.id} className="border-b border-gray-100 align-middle">
+                                            <td className="py-3 pr-3 font-semibold text-gray-500">{index + 1}</td>
                                             <td className="py-3 pr-3 whitespace-nowrap text-gray-700">{formatDay(item.date)}</td>
                                             <td className="py-3 pr-3 whitespace-nowrap">
                                                 <span className="rounded-md bg-gray-100 px-2 py-1 text-gray-700">{item.kind}</span>
@@ -560,11 +618,14 @@ export default function ExpenseReceiptMockContent({
 
                         {/* 좁은 화면: 한 건씩 카드 */}
                         <div className="flex flex-col gap-2 md:hidden">
-                            {monthItems.map((item) => (
+                            {monthItems.map((item, index) => (
                                 <div key={item.id} className="rounded-xl border border-gray-200 p-3">
                                     <div className="flex items-start justify-between gap-2">
                                         <div className="min-w-0">
-                                            <p className="text-xs text-gray-500">{formatDay(item.date)}</p>
+                                            <p className="text-xs text-gray-500">
+                                                <span className="mr-1.5 font-semibold text-gray-700">No.{index + 1}</span>
+                                                {formatDay(item.date)}
+                                            </p>
                                             <p className="mt-1 text-sm text-gray-900">
                                                 <span className="mr-2 rounded-md bg-gray-100 px-1.5 py-0.5 text-xs text-gray-700">
                                                     {item.kind}
