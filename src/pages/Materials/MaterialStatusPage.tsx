@@ -6,7 +6,6 @@ import Header from "../../components/common/Header";
 import PageContainer from "../../components/common/PageContainer";
 import Button from "../../components/common/Button";
 import Input from "../../components/common/Input";
-import Select from "../../components/common/Select";
 import Tabs from "../../components/common/Tabs";
 import { IconCategory, IconLocation, IconPlus } from "../../components/icons/Icons";
 import { useToast } from "../../components/ui/ToastProvider";
@@ -21,18 +20,85 @@ import {
     filterInventoryItems,
     flattenInventoryCategories,
     flattenInventoryLocations,
+    inventorySiteLabel,
+    isInventoryUncategorizedCategory,
     type InventoryCategory,
     type InventoryItemListRow,
     type InventoryItemStatus,
     type InventoryLocation,
     type InventorySite,
 } from "../../lib/inventoryApi";
+
+const LOCATION_SITE_FILTER_OPTIONS: InventorySite[] = ["factory", "workteam"];
 import InventoryStatsCards from "./inventory/InventoryStatsCards";
 import InventoryListView from "./inventory/InventoryListView";
 import InventoryCategoryView from "./inventory/InventoryCategoryView";
 import InventoryLocationView from "./inventory/InventoryLocationView";
 import InventoryItemSidePanel from "./inventory/InventoryItemSidePanel";
 import InventoryMasterManageSidePanel from "./inventory/InventoryMasterManageSidePanel";
+
+const STATUS_FILTER_OPTIONS: Array<{
+    value: InventoryItemStatus;
+    label: string;
+}> = [
+    { value: "normal", label: "정상" },
+    { value: "low", label: "부족" },
+    { value: "unlocated", label: "위치 미지정" },
+];
+
+function collectLocationIdsWithDescendants(
+    locations: InventoryLocation[],
+    locationId: string
+): string[] {
+    const children = locations.filter((l) => l.parentId === locationId);
+    return [
+        locationId,
+        ...children.flatMap((child) =>
+            collectLocationIdsWithDescendants(locations, child.id)
+        ),
+    ];
+}
+
+function FilterChipButton({
+    active,
+    onClick,
+    children,
+}: {
+    active: boolean;
+    onClick: () => void;
+    children: React.ReactNode;
+}) {
+    return (
+        <button
+            type="button"
+            onClick={onClick}
+            className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors sm:text-sm ${
+                active
+                    ? "border-gray-800 bg-gray-800 text-white"
+                    : "border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50"
+            }`}
+        >
+            {children}
+        </button>
+    );
+}
+
+function FilterSection({
+    label,
+    children,
+}: {
+    label: string;
+    children: React.ReactNode;
+}) {
+    return (
+        <div className="flex flex-col gap-1.5 sm:flex-row sm:gap-3">
+            <div className="w-16 shrink-0 pt-1 text-xs font-semibold text-gray-500 sm:w-20">
+                {label}
+            </div>
+            <div className="min-w-0 flex-1">{children}</div>
+        </div>
+    );
+}
 
 const PAGE_SIZE = 12;
 const SEARCH_DEBOUNCE_MS = 300;
@@ -83,7 +149,12 @@ export default function MaterialStatusPage() {
     const [search, setSearch] = useState("");
     const [debouncedSearch, setDebouncedSearch] = useState("");
     const [categoryFilter, setCategoryFilter] = useState("");
-    const [statusFilter, setStatusFilter] = useState<InventoryItemStatus | "all" | "">("");
+    const [statusFilters, setStatusFilters] = useState<InventoryItemStatus[]>(
+        []
+    );
+    const [locationSiteFilter, setLocationSiteFilter] = useState<
+        InventorySite | ""
+    >("");
     const [locationFilter, setLocationFilter] = useState("");
     const [filterOpen, setFilterOpen] = useState(false);
     const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
@@ -108,16 +179,93 @@ export default function MaterialStatusPage() {
     const [masterManageKind, setMasterManageKind] = useState<"category" | "location" | null>(null);
     const [listVersion, setListVersion] = useState(0);
 
-    const items = useMemo(
-        () =>
-            filterInventoryItems(allItems, categories, {
-                search: debouncedSearch,
-                categoryId: categoryFilter || null,
-                locationId: locationFilter || null,
-                status: (statusFilter || "all") as InventoryItemStatus | "all",
-            }),
-        [allItems, categories, debouncedSearch, categoryFilter, locationFilter, statusFilter]
+    const flatCategories = useMemo(
+        () => flattenInventoryCategories(categories),
+        [categories]
     );
+    const categoryL1Options = useMemo(
+        () =>
+            flatCategories.filter(
+                (c) => c.depth === 1 && !isInventoryUncategorizedCategory(c)
+            ),
+        [flatCategories]
+    );
+    const selectedCategoryNode = useMemo(
+        () => flatCategories.find((c) => c.id === categoryFilter) ?? null,
+        [flatCategories, categoryFilter]
+    );
+    const categoryL1SelectedId = useMemo(() => {
+        if (!selectedCategoryNode) return null;
+        if (selectedCategoryNode.depth === 1) return selectedCategoryNode.id;
+        if (selectedCategoryNode.depth === 2) return selectedCategoryNode.parentId;
+        return null;
+    }, [selectedCategoryNode]);
+    const categoryL2Options = useMemo(
+        () =>
+            categoryL1SelectedId
+                ? flatCategories.filter(
+                      (c) =>
+                          c.depth === 2 && c.parentId === categoryL1SelectedId
+                  )
+                : [],
+        [flatCategories, categoryL1SelectedId]
+    );
+
+    const locationL2Options = useMemo(() => {
+        if (!locationSiteFilter) return [];
+        return flattenInventoryLocations(allLocations, locationSiteFilter).filter(
+            (l) => l.depth === 1
+        );
+    }, [allLocations, locationSiteFilter]);
+
+    const items = useMemo(() => {
+        let filtered = filterInventoryItems(allItems, categories, {
+            search: debouncedSearch,
+            categoryId: categoryFilter || null,
+            locationId: null,
+            status: "all",
+        });
+        if (locationFilter) {
+            const locIds = new Set(
+                collectLocationIdsWithDescendants(allLocations, locationFilter)
+            );
+            filtered = filtered.filter((item) =>
+                item.stocks.some(
+                    (s) => s.locationId != null && locIds.has(s.locationId)
+                )
+            );
+        } else if (locationSiteFilter) {
+            const siteLocIds = new Set(
+                allLocations
+                    .filter((l) => l.site === locationSiteFilter)
+                    .map((l) => l.id)
+            );
+            filtered = filtered.filter((item) =>
+                item.stocks.some((s) => {
+                    const site = s.locationSite ?? item.site;
+                    if (s.locationId != null && siteLocIds.has(s.locationId)) {
+                        return true;
+                    }
+                    return !s.locationId && site === locationSiteFilter;
+                })
+            );
+        }
+        if (statusFilters.length > 0) {
+            filtered = filtered.filter((item) =>
+                statusFilters.includes(item.status)
+            );
+        }
+        return filtered;
+    }, [
+        allItems,
+        categories,
+        debouncedSearch,
+        categoryFilter,
+        locationFilter,
+        locationSiteFilter,
+        allLocations,
+        statusFilters,
+    ]);
 
     /** 목록 탭: 위치가 여러 곳이면 행을 나눔 */
     const listRows = useMemo(() => {
@@ -125,12 +273,20 @@ export default function MaterialStatusPage() {
             locationId: locationFilter || null,
             locations: allLocations,
         });
-        // 아이템 단위 상태 필터 후에도, 위치별 행 기준으로 한 번 더 맞춤
-        if (statusFilter && statusFilter !== "all") {
-            rows = rows.filter((row) => row.status === statusFilter);
+        if (!locationFilter && locationSiteFilter) {
+            rows = rows.filter((row) => row.site === locationSiteFilter);
+        }
+        if (statusFilters.length > 0) {
+            rows = rows.filter((row) => statusFilters.includes(row.status));
         }
         return rows;
-    }, [items, locationFilter, allLocations, statusFilter]);
+    }, [
+        items,
+        locationFilter,
+        locationSiteFilter,
+        allLocations,
+        statusFilters,
+    ]);
 
     const stats = useMemo(
         () => computeInventoryStats(allItems, categories),
@@ -140,10 +296,10 @@ export default function MaterialStatusPage() {
     const activeFilterCount = useMemo(() => {
         let count = 0;
         if (categoryFilter) count += 1;
-        if (statusFilter && statusFilter !== "all") count += 1;
-        if (locationFilter) count += 1;
+        if (statusFilters.length > 0) count += 1;
+        if (locationSiteFilter || locationFilter) count += 1;
         return count;
-    }, [categoryFilter, statusFilter, locationFilter]);
+    }, [categoryFilter, statusFilters, locationSiteFilter, locationFilter]);
 
     const itemCountByCategoryId = useMemo(() => {
         const map = new Map<string, number>();
@@ -207,7 +363,8 @@ export default function MaterialStatusPage() {
         setSearch("");
         setDebouncedSearch("");
         setCategoryFilter("");
-        setStatusFilter("");
+        setStatusFilters([]);
+        setLocationSiteFilter("");
         setLocationFilter("");
         setFilterOpen(false);
         setSelectedCategoryId(null);
@@ -223,7 +380,7 @@ export default function MaterialStatusPage() {
 
     useEffect(() => {
         setPage(1);
-    }, [categoryFilter, locationFilter, statusFilter]);
+    }, [categoryFilter, locationFilter, locationSiteFilter, statusFilters]);
 
     useEffect(() => {
         loadMasters().catch((error) => {
@@ -335,7 +492,7 @@ export default function MaterialStatusPage() {
                                     }}
                                 />
                                 {(mainTab === "list" || mainTab === "category") && (
-                                    <div className="flex items-center gap-1 self-start md:self-auto rounded-xl border border-gray-200 p-1">
+                                    <div className="hidden items-center gap-1 rounded-xl border border-gray-200 p-1 md:flex">
                                         <button
                                             type="button"
                                             onClick={() => setViewMode("list")}
@@ -345,7 +502,7 @@ export default function MaterialStatusPage() {
                                                     : "text-gray-600 hover:bg-gray-50"
                                             }`}
                                         >
-                                            {mainTab === "category" ? "목록형" : "리스트형"}
+                                            목록
                                         </button>
                                         <button
                                             type="button"
@@ -356,7 +513,7 @@ export default function MaterialStatusPage() {
                                                     : "text-gray-600 hover:bg-gray-50"
                                             }`}
                                         >
-                                            카드형
+                                            카드
                                         </button>
                                     </div>
                                 )}
@@ -364,6 +521,32 @@ export default function MaterialStatusPage() {
 
                             <div className="flex flex-col gap-2">
                                 <div className="flex gap-2">
+                                    {(mainTab === "list" || mainTab === "category") && (
+                                        <div className="flex shrink-0 items-center gap-0.5 rounded-xl border border-gray-200 p-0.5 md:hidden">
+                                            <button
+                                                type="button"
+                                                onClick={() => setViewMode("list")}
+                                                className={`px-2.5 py-2 text-xs font-medium rounded-lg ${
+                                                    viewMode === "list"
+                                                        ? "bg-gray-900 text-white"
+                                                        : "text-gray-600"
+                                                }`}
+                                            >
+                                                목록
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setViewMode("card")}
+                                                className={`px-2.5 py-2 text-xs font-medium rounded-lg ${
+                                                    viewMode === "card"
+                                                        ? "bg-gray-900 text-white"
+                                                        : "text-gray-600"
+                                                }`}
+                                            >
+                                                카드
+                                            </button>
+                                        </div>
+                                    )}
                                     <Input
                                         value={search}
                                         onChange={setSearch}
@@ -392,67 +575,202 @@ export default function MaterialStatusPage() {
                                 </div>
 
                                 {filterOpen ? (
-                                    <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-                                        <Select
-                                            placeholder="카테고리"
-                                            value={categoryFilter}
-                                            onChange={(value) => {
-                                                setCategoryFilter(value);
-                                                setPage(1);
-                                            }}
-                                            options={flattenInventoryCategories(categories).map(
-                                                (c) => ({
-                                                    value: c.id,
-                                                    label: c.pathLabel,
-                                                })
-                                            )}
-                                        />
-                                        <Select
-                                            placeholder="상태"
-                                            value={statusFilter}
-                                            onChange={(value) => {
-                                                setStatusFilter(
-                                                    value as InventoryItemStatus | "all" | ""
-                                                );
-                                                setPage(1);
-                                            }}
-                                            options={[
-                                                { value: "all", label: "전체 상태" },
-                                                { value: "normal", label: "정상" },
-                                                { value: "low", label: "부족" },
-                                                { value: "unlocated", label: "위치 미지정" },
-                                            ]}
-                                        />
-                                        <Select
-                                            placeholder="보관 위치"
-                                            value={locationFilter}
-                                            onChange={(value) => {
-                                                setLocationFilter(value);
-                                                setPage(1);
-                                            }}
-                                            options={flattenInventoryLocations(locations).map(
-                                                (l) => ({
-                                                    value: l.id,
-                                                    label: l.pathLabel,
-                                                })
-                                            )}
-                                        />
-                                        <Button
-                                            variant="outline"
-                                            size="md"
-                                            onClick={() => {
-                                                setSearch("");
-                                                setDebouncedSearch("");
-                                                setCategoryFilter("");
-                                                setStatusFilter("");
-                                                setLocationFilter("");
-                                                setSelectedCategoryId(null);
-                                                setSelectedLocationId(null);
-                                                setPage(1);
-                                            }}
-                                        >
-                                            초기화
-                                        </Button>
+                                    <div className="space-y-3 rounded-lg border border-gray-200 bg-white px-3 py-3">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-xs font-semibold text-gray-500">
+                                                필터 조건
+                                            </span>
+                                            <button
+                                                type="button"
+                                                className="shrink-0 text-xs font-medium text-gray-500 hover:text-gray-800"
+                                                onClick={() => {
+                                                    setSearch("");
+                                                    setDebouncedSearch("");
+                                                    setCategoryFilter("");
+                                                    setStatusFilters([]);
+                                                    setLocationSiteFilter("");
+                                                    setLocationFilter("");
+                                                    setSelectedCategoryId(null);
+                                                    setSelectedLocationId(null);
+                                                    setPage(1);
+                                                }}
+                                            >
+                                                초기화
+                                            </button>
+                                        </div>
+
+                                        <FilterSection label="카테고리">
+                                            <div className="space-y-1.5">
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    <FilterChipButton
+                                                        active={!categoryFilter}
+                                                        onClick={() => {
+                                                            setCategoryFilter("");
+                                                            setPage(1);
+                                                        }}
+                                                    >
+                                                        전체
+                                                    </FilterChipButton>
+                                                    {categoryL1Options.map((c) => (
+                                                        <FilterChipButton
+                                                            key={c.id}
+                                                            active={
+                                                                categoryL1SelectedId === c.id
+                                                            }
+                                                            onClick={() => {
+                                                                setCategoryFilter(
+                                                                    categoryL1SelectedId ===
+                                                                        c.id &&
+                                                                        selectedCategoryNode?.depth ===
+                                                                            1
+                                                                        ? ""
+                                                                        : c.id
+                                                                );
+                                                                setPage(1);
+                                                            }}
+                                                        >
+                                                            {c.name}
+                                                        </FilterChipButton>
+                                                    ))}
+                                                </div>
+                                                {categoryL2Options.length > 0 ? (
+                                                    <div className="flex flex-wrap gap-1.5">
+                                                        {categoryL2Options.map((c) => (
+                                                            <FilterChipButton
+                                                                key={c.id}
+                                                                active={categoryFilter === c.id}
+                                                                onClick={() => {
+                                                                    setCategoryFilter(
+                                                                        categoryFilter === c.id
+                                                                            ? (categoryL1SelectedId ??
+                                                                              "")
+                                                                            : c.id
+                                                                    );
+                                                                    setPage(1);
+                                                                }}
+                                                            >
+                                                                {c.name}
+                                                            </FilterChipButton>
+                                                        ))}
+                                                    </div>
+                                                ) : null}
+                                            </div>
+                                        </FilterSection>
+
+                                        <FilterSection label="상태">
+                                            <div className="flex flex-wrap gap-x-3 gap-y-1.5">
+                                                {STATUS_FILTER_OPTIONS.map((opt) => {
+                                                    const checked = statusFilters.includes(
+                                                        opt.value
+                                                    );
+                                                    return (
+                                                        <label
+                                                            key={opt.value}
+                                                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs sm:text-sm ${
+                                                                checked
+                                                                    ? "border-gray-800 bg-gray-50 text-gray-900"
+                                                                    : "border-gray-200 bg-white text-gray-700 hover:border-gray-300"
+                                                            }`}
+                                                        >
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={checked}
+                                                                onChange={() => {
+                                                                    setStatusFilters((prev) =>
+                                                                        checked
+                                                                            ? prev.filter(
+                                                                                  (v) =>
+                                                                                      v !==
+                                                                                      opt.value
+                                                                              )
+                                                                            : [
+                                                                                  ...prev,
+                                                                                  opt.value,
+                                                                              ]
+                                                                    );
+                                                                    setPage(1);
+                                                                }}
+                                                                className="h-3.5 w-3.5 rounded border-gray-300 text-gray-800 focus:ring-gray-800"
+                                                            />
+                                                            {opt.label}
+                                                        </label>
+                                                    );
+                                                })}
+                                            </div>
+                                        </FilterSection>
+
+                                        <FilterSection label="보관 위치">
+                                            <div className="space-y-1.5">
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    <FilterChipButton
+                                                        active={!locationSiteFilter}
+                                                        onClick={() => {
+                                                            setLocationSiteFilter("");
+                                                            setLocationFilter("");
+                                                            setPage(1);
+                                                        }}
+                                                    >
+                                                        전체
+                                                    </FilterChipButton>
+                                                    {LOCATION_SITE_FILTER_OPTIONS.map(
+                                                        (site) => (
+                                                            <FilterChipButton
+                                                                key={site}
+                                                                active={
+                                                                    locationSiteFilter ===
+                                                                    site
+                                                                }
+                                                                onClick={() => {
+                                                                    if (
+                                                                        locationSiteFilter ===
+                                                                        site
+                                                                    ) {
+                                                                        setLocationSiteFilter(
+                                                                            ""
+                                                                        );
+                                                                        setLocationFilter(
+                                                                            ""
+                                                                        );
+                                                                    } else {
+                                                                        setLocationSiteFilter(
+                                                                            site
+                                                                        );
+                                                                        setLocationFilter(
+                                                                            ""
+                                                                        );
+                                                                    }
+                                                                    setPage(1);
+                                                                }}
+                                                            >
+                                                                {inventorySiteLabel(site)}
+                                                            </FilterChipButton>
+                                                        )
+                                                    )}
+                                                </div>
+                                                {locationL2Options.length > 0 ? (
+                                                    <div className="flex flex-wrap gap-1.5">
+                                                        {locationL2Options.map((l) => (
+                                                            <FilterChipButton
+                                                                key={l.id}
+                                                                active={
+                                                                    locationFilter === l.id
+                                                                }
+                                                                onClick={() => {
+                                                                    setLocationFilter(
+                                                                        locationFilter === l.id
+                                                                            ? ""
+                                                                            : l.id
+                                                                    );
+                                                                    setPage(1);
+                                                                }}
+                                                            >
+                                                                {l.name}
+                                                            </FilterChipButton>
+                                                        ))}
+                                                    </div>
+                                                ) : null}
+                                            </div>
+                                        </FilterSection>
                                     </div>
                                 ) : null}
                             </div>
@@ -545,9 +863,7 @@ export default function MaterialStatusPage() {
                         ? selectedLocationId
                         : null
                 }
-                createStayOpen={
-                    mainTab === "category" || mainTab === "location"
-                }
+                createStayOpen
                 categories={categories}
                 locations={allLocations}
                 preferredLocationSite={statusSite}

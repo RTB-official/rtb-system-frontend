@@ -8,12 +8,23 @@ export type InventoryLocationKind = "zone" | "shelf" | "other";
 export type InventoryItemStatus = "normal" | "low" | "unlocated";
 export type InventorySite = "factory" | "workteam";
 
+export type InventoryCategoryFormFieldKind = "text" | "date";
+
+/** 날짜 필드 임박 경고 기본 일수 */
+export const INVENTORY_DATE_DDAY_DEFAULT_WARN_DAYS = 30;
+
 export interface InventoryCategoryFormField {
     id: string;
     label: string;
     unit: string;
     /** true면 등록 폼에서 단위를 왼쪽, 라벨 입력란을 오른쪽에 배치 */
     unitFirst?: boolean;
+    /** text(기본)=일반 입력란, date=달력 날짜 */
+    kind?: InventoryCategoryFormFieldKind;
+    /** date일 때 만료일(D-day) 추적 */
+    dday?: boolean;
+    /** dday일 때 임박 경고 기준 일수 (기본 30) */
+    ddayWarnDays?: number;
 }
 
 export interface InventoryCategoryFormButton {
@@ -120,17 +131,41 @@ function parseCategoryFormFields(metadata: unknown): InventoryCategoryFormField[
                 label?: unknown;
                 unit?: unknown;
                 unitFirst?: unknown;
+                kind?: unknown;
+                dday?: unknown;
+                ddayWarnDays?: unknown;
             };
             const label = typeof item.label === "string" ? item.label.trim() : "";
             if (!label) return null;
+            const kind: InventoryCategoryFormFieldKind | undefined =
+                item.kind === "date" ? "date" : undefined;
+            const dday = kind === "date" && item.dday === true;
+            const warnRaw =
+                typeof item.ddayWarnDays === "number"
+                    ? item.ddayWarnDays
+                    : typeof item.ddayWarnDays === "string"
+                      ? Number(item.ddayWarnDays)
+                      : NaN;
+            const ddayWarnDays =
+                dday && Number.isFinite(warnRaw) && warnRaw >= 0
+                    ? Math.floor(warnRaw)
+                    : undefined;
             return {
                 id:
                     typeof item.id === "string" && item.id
                         ? item.id
                         : `field-${index}`,
                 label,
-                unit: typeof item.unit === "string" ? item.unit.trim() : "",
-                unitFirst: item.unitFirst === true,
+                unit:
+                    kind === "date"
+                        ? ""
+                        : typeof item.unit === "string"
+                          ? item.unit.trim()
+                          : "",
+                unitFirst: kind === "date" ? false : item.unitFirst === true,
+                ...(kind ? { kind } : {}),
+                ...(dday ? { dday: true as const } : {}),
+                ...(ddayWarnDays != null ? { ddayWarnDays } : {}),
             };
         })
         .filter((row): row is InventoryCategoryFormField => row != null);
@@ -477,6 +512,8 @@ export interface InventoryItemFormData {
     fieldValues: Record<string, string>;
     /** 선택된 카테고리 버튼 id 목록 */
     activeButtonIds: string[];
+    /** 모델명 (선택) */
+    modelName: string;
     /** 제조사 */
     manufacturer: string;
 }
@@ -509,11 +546,17 @@ export interface InventoryItemDetail extends InventoryItemListRow {
 
 export function parseInventoryItemFormData(metadata: unknown): InventoryItemFormData {
     if (!metadata || typeof metadata !== "object") {
-        return { fieldValues: {}, activeButtonIds: [], manufacturer: "" };
+        return {
+            fieldValues: {},
+            activeButtonIds: [],
+            modelName: "",
+            manufacturer: "",
+        };
     }
     const raw = metadata as {
         fieldValues?: unknown;
         activeButtonIds?: unknown;
+        modelName?: unknown;
         manufacturer?: unknown;
     };
     const fieldValues: Record<string, string> = {};
@@ -526,13 +569,19 @@ export function parseInventoryItemFormData(metadata: unknown): InventoryItemForm
     const activeButtonIds = Array.isArray(raw.activeButtonIds)
         ? raw.activeButtonIds.filter((id): id is string => typeof id === "string" && !!id)
         : [];
+    const modelName =
+        typeof raw.modelName === "string"
+            ? raw.modelName
+            : raw.modelName != null
+              ? String(raw.modelName)
+              : "";
     const manufacturer =
         typeof raw.manufacturer === "string"
             ? raw.manufacturer
             : raw.manufacturer != null
               ? String(raw.manufacturer)
               : "";
-    return { fieldValues, activeButtonIds, manufacturer };
+    return { fieldValues, activeButtonIds, modelName, manufacturer };
 }
 
 /** 자재 사진 없을 때 쓸 카테고리 생김새 URL (자신 → 상위 순) */
@@ -626,6 +675,7 @@ export function buildInventoryItemSpecLabel(
 
     for (const field of fields) {
         if (isInventoryQuantityFormField(field)) continue;
+        if (isInventoryDateFormField(field)) continue;
         const raw = formData.fieldValues[field.id]?.trim();
         if (!raw) continue;
         const unit = field.unit?.trim();
@@ -659,6 +709,124 @@ export function isInventoryQuantityFormField(field: InventoryCategoryFormField) 
         field.id === INVENTORY_DEFAULT_QUANTITY_FIELD.id ||
         field.label.trim() === "수량"
     );
+}
+
+export function isInventoryDateFormField(field: InventoryCategoryFormField) {
+    return field.kind === "date";
+}
+
+export function isInventoryDateDdayField(field: InventoryCategoryFormField) {
+    return field.kind === "date" && field.dday === true;
+}
+
+export function getInventoryDateDdayWarnDays(
+    field: InventoryCategoryFormField
+): number {
+    if (!isInventoryDateDdayField(field)) {
+        return INVENTORY_DATE_DDAY_DEFAULT_WARN_DAYS;
+    }
+    const n = field.ddayWarnDays;
+    if (typeof n === "number" && Number.isFinite(n) && n >= 0) {
+        return Math.floor(n);
+    }
+    return INVENTORY_DATE_DDAY_DEFAULT_WARN_DAYS;
+}
+
+export type InventoryDateDdayStatus = "ok" | "soon" | "expired";
+
+export interface InventoryDateDdayInfo {
+    daysLeft: number;
+    /** 예: D-7, D-day, 만료 D+3 */
+    label: string;
+    status: InventoryDateDdayStatus;
+}
+
+function parseIsoDateLocal(value: string): Date | null {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+    if (!match) return null;
+    const y = Number(match[1]);
+    const m = Number(match[2]);
+    const d = Number(match[3]);
+    if (!y || !m || !d) return null;
+    return new Date(y, m - 1, d);
+}
+
+/** 만료일 기준 남은 일수·상태 계산 */
+export function getInventoryDateDdayInfo(
+    isoDate: string,
+    warnDays: number = INVENTORY_DATE_DDAY_DEFAULT_WARN_DAYS,
+    today: Date = new Date()
+): InventoryDateDdayInfo | null {
+    const target = parseIsoDateLocal(isoDate);
+    if (!target) return null;
+    const start = new Date(
+        today.getFullYear(),
+        today.getMonth(),
+        today.getDate()
+    );
+    const daysLeft = Math.round(
+        (target.getTime() - start.getTime()) / (24 * 60 * 60 * 1000)
+    );
+    if (daysLeft < 0) {
+        return {
+            daysLeft,
+            label: `만료 D+${Math.abs(daysLeft)}`,
+            status: "expired",
+        };
+    }
+    if (daysLeft === 0) {
+        return { daysLeft: 0, label: "D-day", status: "soon" };
+    }
+    const warn =
+        typeof warnDays === "number" && Number.isFinite(warnDays) && warnDays >= 0
+            ? Math.floor(warnDays)
+            : INVENTORY_DATE_DDAY_DEFAULT_WARN_DAYS;
+    return {
+        daysLeft,
+        label: `D-${daysLeft}`,
+        status: daysLeft <= warn ? "soon" : "ok",
+    };
+}
+
+/** fieldValues에 저장된 ISO 날짜(YYYY-MM-DD)를 한글 표시로 */
+export function formatInventoryDateFieldDisplay(value: string): string {
+    const trimmed = value.trim();
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+    if (!match) return trimmed;
+    return `${Number(match[1])}년 ${Number(match[2])}월 ${Number(match[3])}일`;
+}
+
+/** 문자열이 숫자로 시작하면 그 수치. 예: "1400 Nm" → 1400, "롱" → null */
+export function parseInventoryLeadingNumber(raw: string): number | null {
+    const trimmed = raw.trim();
+    // 분수 우선: 3/8", 1/2 → 0.375, 0.5
+    const frac = trimmed.match(/^(\d+)\s*\/\s*(\d+)/);
+    if (frac) {
+        const a = Number(frac[1]);
+        const b = Number(frac[2]);
+        if (b !== 0 && Number.isFinite(a) && Number.isFinite(b)) return a / b;
+    }
+    const match = trimmed.match(/^(\d+(?:\.\d+)?)/);
+    if (!match) return null;
+    const value = Number(match[1]);
+    return Number.isFinite(value) ? value : null;
+}
+
+/**
+ * 목록 정렬용: 규격(주황 글씨) 맨 앞 구간 숫자 오름차순.
+ * 예: "3/8\"" → 0.375, "1/2\"" → 0.5, "1400 Nm · 1\"" → 1400
+ */
+export function parseInventorySpecSortNumber(spec: string): number | null {
+    const first = (spec || "").split(/\s*·\s*/)[0]?.trim() ?? "";
+    if (!first) return null;
+    return parseInventoryLeadingNumber(first);
+}
+
+/** 목록 정렬용 (규격 선두 숫자) */
+export function getInventoryItemInputSortNumber(
+    item: Pick<InventoryItemListRow, "spec">
+): number | null {
+    return parseInventorySpecSortNumber(item.spec || "");
 }
 
 /** 카테고리 상세와 동일하게 기본 수량·EA 입력란을 포함 */
@@ -1352,12 +1520,29 @@ export async function updateInventoryCategoryFormConfig(
     disabledInheritedHashtagIds: string[];
 }> {
     const formFields = config.formFields
-        .map((field) => ({
-            id: field.id || crypto.randomUUID(),
-            label: field.label.trim(),
-            unit: field.unit.trim(),
-            ...(field.unitFirst ? { unitFirst: true as const } : {}),
-        }))
+        .map((field) => {
+            const isDate = field.kind === "date";
+            const dday = isDate && field.dday === true;
+            const warnRaw = field.ddayWarnDays;
+            const ddayWarnDays =
+                dday &&
+                typeof warnRaw === "number" &&
+                Number.isFinite(warnRaw) &&
+                warnRaw >= 0
+                    ? Math.floor(warnRaw)
+                    : dday
+                      ? INVENTORY_DATE_DDAY_DEFAULT_WARN_DAYS
+                      : undefined;
+            return {
+                id: field.id || crypto.randomUUID(),
+                label: field.label.trim(),
+                unit: isDate ? "" : field.unit.trim(),
+                ...(isDate ? { kind: "date" as const } : {}),
+                ...(!isDate && field.unitFirst ? { unitFirst: true as const } : {}),
+                ...(dday ? { dday: true as const } : {}),
+                ...(ddayWarnDays != null ? { ddayWarnDays } : {}),
+            };
+        })
         .filter((field) => field.label.length > 0);
 
     const formButtonGroups = config.formButtonGroups
@@ -1880,6 +2065,9 @@ export function filterInventoryItems(
             ) {
                 return true;
             }
+            if (matchesKoreanSearch(item.formData.modelName ?? "", search)) {
+                return true;
+            }
             if (matchesKoreanSearch(item.formData.manufacturer ?? "", search)) {
                 return true;
             }
@@ -2018,8 +2206,8 @@ export function expandInventoryItemsByStock(
 }
 
 /**
- * 이름·스펙·장소(라벨)가 모두 같으면 수량 합산해 한 행으로.
- * 장소만 다르면 스펙이 같아도 분리 유지.
+ * 같은 자재(itemId)에서 이름·스펙·장소(라벨)가 같으면 수량 합산해 한 행으로.
+ * 서로 다른 자재는 이름·스펙이 같아도 합치지 않음 (목록 2 / 상세 1 불일치 방지).
  */
 export function mergeInventoryStockListRows(
     rows: InventoryItemStockListRow[]
@@ -2027,6 +2215,7 @@ export function mergeInventoryStockListRows(
     const map = new Map<string, InventoryItemStockListRow>();
     for (const row of rows) {
         const key = [
+            row.itemId,
             row.name.trim(),
             (row.spec || "").trim(),
             row.locationLabel,
@@ -2246,6 +2435,7 @@ export async function createInventoryItem(input: CreateInventoryItemInput): Prom
     const formData = input.formData ?? {
         fieldValues: {},
         activeButtonIds: [],
+        modelName: "",
         manufacturer: "",
     };
     const site = normalizeInventorySite(input.site);
@@ -2262,6 +2452,7 @@ export async function createInventoryItem(input: CreateInventoryItemInput): Prom
             metadata: {
                 fieldValues: formData.fieldValues,
                 activeButtonIds: formData.activeButtonIds,
+                modelName: formData.modelName?.trim() || "",
                 manufacturer: formData.manufacturer?.trim() || "",
             },
             created_by: user.id,
@@ -2321,6 +2512,7 @@ export async function updateInventoryItem(
     const formData = input.formData ?? {
         fieldValues: {},
         activeButtonIds: [],
+        modelName: "",
         manufacturer: "",
     };
     const { error } = await supabase
@@ -2335,6 +2527,7 @@ export async function updateInventoryItem(
             metadata: {
                 fieldValues: formData.fieldValues,
                 activeButtonIds: formData.activeButtonIds,
+                modelName: formData.modelName?.trim() || "",
                 manufacturer: formData.manufacturer?.trim() || "",
             },
             updated_at: new Date().toISOString(),

@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import Input from "../common/Input";
 import Select from "../common/Select";
 import {
@@ -290,130 +291,132 @@ export default function DatePicker({
                 className="w-full"
             />
 
-            {/* 달력 팝업 */}
-            {isOpen && (
-                <div
-                    ref={popupRef}
-                    data-datepicker-popup=""
-                    className="fixed z-[9999] bg-white rounded-2xl shadow-2xl border border-gray-200 p-4 min-w-[300px]"
-                    style={{
-                        top: popupPosition.top,
-                        left: popupPosition.left,
-                    }}
-                >
-                    {/* 헤더 */}
-                    <div className="flex items-center justify-between mb-2">
-                        <button
-                            type="button"
-                            onClick={handlePrevMonth}
-                            className="w-9 h-9 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-600 transition-colors"
-                        >
-                            <IconChevronLeft />
-                        </button>
-                        <div className="flex items-center gap-2">
-                            <Select
-                                value={`${currentYear}년`}
-                                onChange={handleYearChange}
-                                options={yearOptions}
-                                size="sm"
-                                className="w-[110px]"
-                            />
-                            <Select
-                                value={`${currentMonth}월`}
-                                onChange={handleMonthChange}
-                                options={monthOptions}
-                                size="sm"
-                                className="w-[85px]"
-                            />
-                        </div>
-                        <button
-                            type="button"
-                            onClick={handleNextMonth}
-                            className="w-9 h-9 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-600 transition-colors"
-                        >
-                            <IconChevronRight />
-                        </button>
-                    </div>
-
-                    {/* 요일 헤더 */}
-                    <div className="grid grid-cols-7 gap-1 mb-2">
-                        {WEEKDAYS.map((day, idx) => (
-                            <div
-                                key={day}
-                                className={`text-center text-[13px] font-semibold py-2 ${
-                                    idx === 0
-                                        ? "text-red-500"
-                                        : idx === 6
-                                        ? "text-blue-500"
-                                        : "text-gray-500"
-                                }`}
+            {/* 달력 팝업: 사이드패널 transform/overflow에 잘리지 않도록 body에 포털 */}
+            {isOpen &&
+                createPortal(
+                    <div
+                        ref={popupRef}
+                        data-datepicker-popup=""
+                        className="fixed z-[9999] bg-white rounded-2xl shadow-2xl border border-gray-200 p-4 min-w-[300px]"
+                        style={{
+                            top: popupPosition.top,
+                            left: popupPosition.left,
+                        }}
+                    >
+                        {/* 헤더 */}
+                        <div className="flex items-center justify-between mb-2">
+                            <button
+                                type="button"
+                                onClick={handlePrevMonth}
+                                className="w-9 h-9 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-600 transition-colors"
                             >
-                                {day}
+                                <IconChevronLeft />
+                            </button>
+                            <div className="flex items-center gap-2">
+                                <Select
+                                    value={`${currentYear}년`}
+                                    onChange={handleYearChange}
+                                    options={yearOptions}
+                                    size="sm"
+                                    className="w-[110px]"
+                                />
+                                <Select
+                                    value={`${currentMonth}월`}
+                                    onChange={handleMonthChange}
+                                    options={monthOptions}
+                                    size="sm"
+                                    className="w-[85px]"
+                                />
                             </div>
-                        ))}
-                    </div>
+                            <button
+                                type="button"
+                                onClick={handleNextMonth}
+                                className="w-9 h-9 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-600 transition-colors"
+                            >
+                                <IconChevronRight />
+                            </button>
+                        </div>
 
-                    {/* 날짜 그리드 */}
-                    <div className="grid grid-cols-7 gap-1">
-                        {days.map((day, idx) => {
-                            if (day === null) {
-                                return (
-                                    <div
-                                        key={`empty-${idx}`}
-                                        className="h-10"
-                                    />
-                                );
-                            }
-
-                            const dayOfWeek = idx % 7;
-                            const selected = isSelected(day);
-                            const today = isToday(day);
-
-                            return (
-                                <button
+                        {/* 요일 헤더 */}
+                        <div className="grid grid-cols-7 gap-1 mb-2">
+                            {WEEKDAYS.map((day, idx) => (
+                                <div
                                     key={day}
-                                    type="button"
-                                    onClick={() => handleDateClick(day)}
-                                    className={`
+                                    className={`text-center text-[13px] font-semibold py-2 ${
+                                        idx === 0
+                                            ? "text-red-500"
+                                            : idx === 6
+                                              ? "text-blue-500"
+                                              : "text-gray-500"
+                                    }`}
+                                >
+                                    {day}
+                                </div>
+                            ))}
+                        </div>
+
+                        {/* 날짜 그리드 */}
+                        <div className="grid grid-cols-7 gap-1">
+                            {days.map((day, idx) => {
+                                if (day === null) {
+                                    return (
+                                        <div
+                                            key={`empty-${idx}`}
+                                            className="h-10"
+                                        />
+                                    );
+                                }
+
+                                const dayOfWeek = idx % 7;
+                                const selected = isSelected(day);
+                                const today = isToday(day);
+
+                                return (
+                                    <button
+                                        key={day}
+                                        type="button"
+                                        onClick={() => handleDateClick(day)}
+                                        className={`
                     h-8 w-8 mx-auto rounded-full text-[14px] font-medium transition-all flex items-center justify-center
                     ${
                         selected
                             ? "bg-blue-400 text-white shadow-md shadow-blue-200"
                             : today
-                            ? "bg-blue-500 text-white font-bold"
-                            : dayOfWeek === 0
-                            ? "text-red-500 hover:bg-red-50"
-                            : dayOfWeek === 6
-                            ? "text-blue-500 hover:bg-blue-50"
-                            : "text-gray-700 hover:bg-gray-100"
+                              ? "bg-blue-500 text-white font-bold"
+                              : dayOfWeek === 0
+                                ? "text-red-500 hover:bg-red-50"
+                                : dayOfWeek === 6
+                                  ? "text-blue-500 hover:bg-blue-50"
+                                  : "text-gray-700 hover:bg-gray-100"
                     }
                   `}
-                                >
-                                    {day}
-                                </button>
-                            );
-                        })}
-                    </div>
+                                    >
+                                        {day}
+                                    </button>
+                                );
+                            })}
+                        </div>
 
-                    {/* 하단 버튼 */}
-                    <div className="flex justify-between items-center mt-3 pt-2 border-t border-gray-200">
-                        <button
-                            type="button"
-                            onClick={handleToday}
-                            className="px-4 py-2 text-[13px] font-medium text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-                        >
-                            오늘
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setIsOpen(false)}
-                            className="px-4 py-2 text-[13px] font-medium text-gray-500 hover:bg-gray-100 rounded-lg transition-colors"
-                        >
-                            닫기
-                        </button>
-                    </div>
-                </div>
-            )}
+                        {/* 하단 버튼 */}
+                        <div className="flex justify-between items-center mt-3 pt-2 border-t border-gray-200">
+                            <button
+                                type="button"
+                                onClick={handleToday}
+                                className="px-4 py-2 text-[13px] font-medium text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                            >
+                                오늘
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setIsOpen(false)}
+                                className="px-4 py-2 text-[13px] font-medium text-gray-500 hover:bg-gray-100 rounded-lg transition-colors"
+                            >
+                                닫기
+                            </button>
+                        </div>
+                    </div>,
+                    document.body
+                )}
         </div>
     );
 }

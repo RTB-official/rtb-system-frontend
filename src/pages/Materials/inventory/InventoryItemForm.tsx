@@ -1,11 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Button from "../../../components/common/Button";
 import Input from "../../../components/common/Input";
+import DatePicker from "../../../components/ui/DatePicker";
+import Chip from "../../../components/ui/Chip";
 import { IconChevronRight, IconPlus } from "../../../components/icons/Icons";
 import {
     findInventoryUncategorizedCategory,
     flattenInventoryCategories,
     flattenInventoryCategoryFormButtons,
+    getInventoryDateDdayInfo,
+    getInventoryDateDdayWarnDays,
+    isInventoryDateDdayField,
+    isInventoryDateFormField,
     isInventoryQuantityFormField,
     isInventoryUncategorizedCategory,
     normalizeInventoryActiveButtonIds,
@@ -18,6 +24,14 @@ import {
     type InventoryLocation,
     type InventorySite,
 } from "../../../lib/inventoryApi";
+
+function ddayChipColor(
+    status: "ok" | "soon" | "expired"
+): "green-500" | "orange-500" | "red-500" {
+    if (status === "expired") return "red-500";
+    if (status === "soon") return "orange-500";
+    return "green-500";
+}
 import {
     extractChosung,
     isChosungOnlyQuery,
@@ -394,11 +408,8 @@ function scoreCategoryMatch(
         else if (tag.includes(q) || q.includes(tag)) score = Math.max(score, 85);
     }
 
-    // 일반 입력에도 초성 보조 매칭
-    if (matchesChosung(cat.name, rawQuery)) score = Math.max(score, 70);
-    for (const tag of hashtagLabels) {
-        if (matchesChosung(tag, rawQuery)) score = Math.max(score, 72);
-    }
+    // 일반 한글은 초성으로 풀지 않음 (샤클→ㅅㅋ→소켓 오탐 방지).
+    // 초성 검색은 위 chosungOnly 분기 또는 토큰이 초성만일 때만.
 
     const tokens = rawQuery
         .toLowerCase()
@@ -691,6 +702,8 @@ export type InventoryItemFormValues = {
     unit: string;
     minQuantity: string;
     note: string;
+    /** 모델명 (선택) */
+    modelName: string;
     /** 제조사 */
     manufacturer: string;
     /** 카테고리 formFields 입력값 */
@@ -712,6 +725,7 @@ export function createEmptyInventoryItemFormValues(): InventoryItemFormValues {
         unit: "EA",
         minQuantity: "0",
         note: "",
+        modelName: "",
         manufacturer: "",
         fieldValues: {},
         activeButtonIds: [],
@@ -770,6 +784,10 @@ export default function InventoryItemForm({
     );
     const quantityField =
         categoryFields.find(isInventoryQuantityFormField) ?? null;
+    const textCategoryFields = categoryFields.filter(
+        (field) => !isInventoryDateFormField(field)
+    );
+    const dateCategoryFields = categoryFields.filter(isInventoryDateFormField);
 
     const uncategorizedCategory = useMemo(
         () => findInventoryUncategorizedCategory(categories),
@@ -1081,30 +1099,34 @@ export default function InventoryItemForm({
             </div>
 
             {selectedCategory &&
-                (categoryFields.length > 0 || categoryButtonGroups.length > 0) && (
+                (textCategoryFields.length > 0 ||
+                    categoryButtonGroups.length > 0 ||
+                    dateCategoryFields.length > 0) && (
                 <div className="flex flex-col gap-3">
-                    {categoryFields.length > 0 && (
+                    {textCategoryFields.length > 0 && (
                         <div className="flex flex-col gap-3">
                             <p className="text-sm font-medium text-gray-700">입력란</p>
                             <div className="grid grid-cols-2 gap-2 sm:gap-3">
-                                {categoryFields.map((field) => {
+                                {textCategoryFields.map((field) => {
                                     const isQty = isInventoryQuantityFormField(field);
                                     const fieldValue = isQty
                                         ? values.fieldValues[field.id] ??
                                           values.stocks[0]?.quantity ??
                                           ""
                                         : values.fieldValues[field.id] ?? "";
-                                    const unitFirst = !!field.unitFirst && !isQty;
-                                    const unitBox = (
+                                    const showUnit = isQty || !!field.unit.trim();
+                                    const unitFirst =
+                                        showUnit && !!field.unitFirst && !isQty;
+                                    const unitBox = showUnit ? (
                                         <div
                                             className="flex h-12 min-w-[2.75rem] items-center justify-center rounded-xl border border-gray-200 bg-gray-50 px-2 text-sm text-gray-700"
                                             aria-label="단위"
                                         >
                                             {isQty
                                                 ? values.unit || field.unit || "EA"
-                                                : field.unit || "—"}
+                                                : field.unit}
                                         </div>
-                                    );
+                                    ) : null;
                                     const valueInput = isQty ? (
                                         <div className="flex min-w-0 flex-col gap-2">
                                             <label className="block text-sm font-medium text-gray-700">
@@ -1160,6 +1182,13 @@ export default function InventoryItemForm({
                                             disabled={disabled}
                                         />
                                     );
+                                    if (!showUnit) {
+                                        return (
+                                            <div key={field.id} className="min-w-0">
+                                                {valueInput}
+                                            </div>
+                                        );
+                                    }
                                     return (
                                         <div
                                             key={field.id}
@@ -1220,16 +1249,82 @@ export default function InventoryItemForm({
                             </div>
                         )
                     )}
+                    {dateCategoryFields.length > 0 && (
+                        <div className="flex flex-col gap-3">
+                            <p className="text-sm font-medium text-gray-700">날짜</p>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 sm:gap-3">
+                                {dateCategoryFields.map((field) => {
+                                    const dateValue =
+                                        values.fieldValues[field.id] ?? "";
+                                    const dday =
+                                        isInventoryDateDdayField(field) &&
+                                        dateValue
+                                            ? getInventoryDateDdayInfo(
+                                                  dateValue,
+                                                  getInventoryDateDdayWarnDays(
+                                                      field
+                                                  )
+                                              )
+                                            : null;
+                                    return (
+                                        <div
+                                            key={field.id}
+                                            className="flex min-w-0 flex-col gap-1.5"
+                                        >
+                                            <DatePicker
+                                                label={field.label}
+                                                value={dateValue}
+                                                onChange={(v) =>
+                                                    setFieldValue(field, v)
+                                                }
+                                                placeholder="날짜 선택"
+                                                displayFormat="korean"
+                                                maxYear={
+                                                    new Date().getFullYear() + 20
+                                                }
+                                                className={
+                                                    disabled
+                                                        ? "pointer-events-none opacity-50"
+                                                        : ""
+                                                }
+                                            />
+                                            {dday ? (
+                                                <Chip
+                                                    color={ddayChipColor(
+                                                        dday.status
+                                                    )}
+                                                    variant="solid"
+                                                    size="sm"
+                                                    className="w-fit"
+                                                >
+                                                    {dday.label}
+                                                </Chip>
+                                            ) : null}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
                 </div>
             )}
 
-            <Input
-                label="제조사"
-                value={values.manufacturer}
-                onChange={(v) => patch({ manufacturer: v })}
-                placeholder="(선택)"
-                disabled={disabled}
-            />
+            <div className="grid grid-cols-2 gap-2 sm:gap-3">
+                <Input
+                    label="제조사"
+                    value={values.manufacturer}
+                    onChange={(v) => patch({ manufacturer: v })}
+                    placeholder="예: TOHNICHI"
+                    disabled={disabled}
+                />
+                <Input
+                    label="모델명"
+                    value={values.modelName}
+                    onChange={(v) => patch({ modelName: v })}
+                    placeholder="예: CD-700"
+                    disabled={disabled}
+                />
+            </div>
 
             <div>
                 <div className="flex items-center justify-between mb-2">
