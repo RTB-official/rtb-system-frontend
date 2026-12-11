@@ -3,6 +3,7 @@ import {
     findInventoryUncategorizedCategory,
     flattenInventoryCategories,
     getInventoryCategoryDescendantIds,
+    parseInventorySpecSortNumber,
     inventorySiteLabel,
     isInventoryUncategorizedCategory,
     resolveInventoryCategoryImageUrl,
@@ -78,6 +79,8 @@ type CategoryCard = {
     quantity: number;
     thumbUrl: string | null;
     locationBadges: LocationBadge[];
+    /** 수량 다음 입력란 숫자 (작을수록 앞) */
+    sortNumber: number | null;
 };
 
 /** 이름·스펙 동일하면 한 카드. 장소별 수량은 배지로. 같은 장소는 합산. */
@@ -106,7 +109,8 @@ function buildCategoryCards(
                   ];
 
         for (const stock of stocks) {
-            const cardKey = `${item.name.trim()}\0${(item.spec || "").trim()}`;
+            // itemId 포함: 서로 다른 자재를 합치면 목록 수량 ≠ 상세 수량
+            const cardKey = `${item.id}\0${item.name.trim()}\0${(item.spec || "").trim()}`;
             const site = stock.locationSite ?? item.site;
             const shortLabel = formatCategoryCardLocationBadge(
                 locations,
@@ -135,6 +139,7 @@ function buildCategoryCards(
                     quantity: 0,
                     thumbUrl: item.thumbUrl,
                     locationBadges: [],
+                    sortNumber: parseInventorySpecSortNumber(item.spec || ""),
                     badgeMap: new Map(),
                 };
                 map.set(cardKey, card);
@@ -166,11 +171,11 @@ function buildCategoryCards(
     const splitCards = splitCardsByLocationBadges(cards, 1);
 
     return splitCards.sort((a, b) => {
-        const mmA = parseSpecMm(a.spec);
-        const mmB = parseSpecMm(b.spec);
-        if (mmA != null && mmB != null && mmA !== mmB) return mmA - mmB;
-        if (mmA != null && mmB == null) return -1;
-        if (mmA == null && mmB != null) return 1;
+        const numA = a.sortNumber;
+        const numB = b.sortNumber;
+        if (numA != null && numB != null && numA !== numB) return numA - numB;
+        if (numA != null && numB == null) return -1;
+        if (numA == null && numB != null) return 1;
         const specCmp = (a.spec || "").localeCompare(b.spec || "", "ko");
         if (specCmp !== 0) return specCmp;
         return a.key.localeCompare(b.key, "ko");
@@ -204,14 +209,6 @@ function splitCardsByLocationBadges(
         }
     }
     return result;
-}
-
-/** 스펙 문자열에서 첫 mm 수치 추출. 예: "22 mm · 3/8\"" → 22 */
-function parseSpecMm(spec: string): number | null {
-    const match = spec.match(/(\d+(?:\.\d+)?)\s*mm\b/i);
-    if (!match) return null;
-    const value = Number(match[1]);
-    return Number.isFinite(value) ? value : null;
 }
 
 /** 한 줄에 맞을 때까지 폰트 크기를 줄여 … 없이 표시 */

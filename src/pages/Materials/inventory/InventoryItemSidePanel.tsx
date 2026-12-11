@@ -14,7 +14,12 @@ import {
     fetchInventoryItemDetail,
     flattenInventoryCategories,
     formatInventoryPrimaryLocationLabel,
+    formatInventoryDateFieldDisplay,
+    getInventoryDateDdayInfo,
+    getInventoryDateDdayWarnDays,
     inventoryStatusLabel,
+    isInventoryDateDdayField,
+    isInventoryDateFormField,
     isInventoryQuantityFormField,
     normalizeInventoryActiveButtonIds,
     resolveInventoryCategoryFormButtonGroups,
@@ -82,6 +87,7 @@ function detailToFormValues(
         unit: detail.unit,
         minQuantity: String(detail.minQuantity),
         note: detail.note,
+        modelName: detail.formData.modelName ?? "",
         manufacturer: detail.formData.manufacturer ?? "",
         fieldValues: { ...detail.formData.fieldValues },
         activeButtonIds: [...detail.formData.activeButtonIds],
@@ -363,6 +369,7 @@ export default function InventoryItemSidePanel({
             const formData = {
                 fieldValues: form.fieldValues,
                 activeButtonIds: orderedButtonIds,
+                modelName: form.modelName,
                 manufacturer: form.manufacturer,
             };
             const spec = buildInventoryItemSpecLabel(
@@ -629,6 +636,10 @@ export default function InventoryItemSidePanel({
         detailCategory,
         categories
     );
+    const detailTextFields = detailFields.filter(
+        (field) => !isInventoryDateFormField(field)
+    );
+    const detailDateFields = detailFields.filter(isInventoryDateFormField);
     const detailButtonGroups = resolveInventoryCategoryFormButtonGroups(
         detailCategory,
         categories
@@ -877,9 +888,9 @@ export default function InventoryItemSidePanel({
                                             "—"}
                                     </dd>
                                 </div>
-                                {detailFields.length > 0 && (
+                                {detailTextFields.length > 0 && (
                                     <div className="grid grid-cols-2 gap-2">
-                                        {detailFields.map((field) => {
+                                        {detailTextFields.map((field) => {
                                             const isQty =
                                                 isInventoryQuantityFormField(field);
                                             const raw = isQty
@@ -912,41 +923,119 @@ export default function InventoryItemSidePanel({
                                         })}
                                     </div>
                                 )}
-                                {detailButtonGroups.map((group) =>
-                                    group.buttons.length === 0 ? null : (
-                                        <div key={group.id}>
-                                            <dd className="flex flex-wrap gap-1.5">
-                                                {group.buttons.map((btn) => {
-                                                    const active =
-                                                        detail.formData.activeButtonIds.includes(
-                                                            btn.id
-                                                        );
-                                                    return (
+                                {detailButtonGroups.some(
+                                    (g) => g.buttons.length > 0
+                                ) ? (
+                                    <div className="space-y-2 rounded-xl border border-gray-100 px-3 py-2.5">
+                                        {detailButtonGroups.map((group) =>
+                                            group.buttons.length === 0 ? null : (
+                                                <div
+                                                    key={group.id}
+                                                    className="flex flex-col gap-1 sm:flex-row sm:items-start sm:gap-3"
+                                                >
+                                                    <dt className="w-16 shrink-0 pt-0.5 text-xs text-gray-500 sm:w-20">
+                                                        {group.name?.trim() || "옵션"}
+                                                    </dt>
+                                                    <dd className="flex min-w-0 flex-1 flex-wrap gap-1.5">
+                                                        {group.buttons.map((btn) => {
+                                                            const active =
+                                                                detail.formData.activeButtonIds.includes(
+                                                                    btn.id
+                                                                );
+                                                            return (
+                                                                <Chip
+                                                                    key={btn.id}
+                                                                    color={
+                                                                        active
+                                                                            ? "blue-600"
+                                                                            : "gray-400"
+                                                                    }
+                                                                    variant={
+                                                                        active
+                                                                            ? "filled"
+                                                                            : "outline"
+                                                                    }
+                                                                    size="sm"
+                                                                >
+                                                                    {btn.label}
+                                                                </Chip>
+                                                            );
+                                                        })}
+                                                    </dd>
+                                                </div>
+                                            )
+                                        )}
+                                    </div>
+                                ) : null}
+                                {detailDateFields.length > 0 ? (
+                                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                        {detailDateFields.map((field) => {
+                                            const raw =
+                                                detail.formData.fieldValues[
+                                                    field.id
+                                                ]?.trim() || "";
+                                            const value = raw
+                                                ? formatInventoryDateFieldDisplay(
+                                                      raw
+                                                  )
+                                                : "—";
+                                            const dday =
+                                                isInventoryDateDdayField(field) &&
+                                                raw
+                                                    ? getInventoryDateDdayInfo(
+                                                          raw,
+                                                          getInventoryDateDdayWarnDays(
+                                                              field
+                                                          )
+                                                      )
+                                                    : null;
+                                            const ddayColor =
+                                                dday?.status === "expired"
+                                                    ? "red-500"
+                                                    : dday?.status === "soon"
+                                                      ? "orange-500"
+                                                      : "green-500";
+                                            return (
+                                                <dd
+                                                    key={field.id}
+                                                    className="flex min-w-0 flex-col gap-1 rounded-xl border border-gray-100 px-3 py-2"
+                                                >
+                                                    <span className="text-xs text-gray-500">
+                                                        {field.label}
+                                                    </span>
+                                                    <span className="truncate font-medium text-gray-900">
+                                                        {value}
+                                                    </span>
+                                                    {dday ? (
                                                         <Chip
-                                                            key={btn.id}
-                                                            color={
-                                                                active
-                                                                    ? "blue-600"
-                                                                    : "gray-400"
-                                                            }
-                                                            variant={
-                                                                active ? "filled" : "outline"
-                                                            }
+                                                            color={ddayColor}
+                                                            variant="solid"
                                                             size="sm"
+                                                            className="w-fit"
                                                         >
-                                                            {btn.label}
+                                                            {dday.label}
                                                         </Chip>
-                                                    );
-                                                })}
-                                            </dd>
-                                        </div>
-                                    )
-                                )}
-                                <div>
-                                    <dt className="text-gray-500">제조사</dt>
-                                    <dd className="mt-1 font-medium text-gray-900">
-                                        {detail.formData.manufacturer?.trim() || "—"}
-                                    </dd>
+                                                    ) : null}
+                                                </dd>
+                                            );
+                                        })}
+                                    </div>
+                                ) : null}
+                                <div className="grid grid-cols-2 gap-3">
+                                    <div>
+                                        <dt className="text-gray-500">제조사</dt>
+                                        <dd className="mt-1 font-medium text-gray-900">
+                                            {detail.formData.manufacturer?.trim() ||
+                                                "—"}
+                                        </dd>
+                                    </div>
+                                    <div>
+                                        <dt className="text-gray-500">모델명</dt>
+                                        <dd className="mt-1 font-medium text-gray-900">
+                                            {detail.formData.modelName?.trim() ||
+                                                "—"}
+                                        </dd>
+                                    </div>
                                 </div>
                                 <div className="grid grid-cols-2 gap-3">
                                     <div>
