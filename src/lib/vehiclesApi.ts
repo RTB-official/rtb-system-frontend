@@ -1,6 +1,11 @@
 // vehiclesApi.ts
 import { supabase } from "./supabase";
 import { createNotificationsForUsers, getAdminUserIds } from "./notificationApi";
+import {
+    createSignedUrl as createStorageSignedUrl,
+    removeFiles as removeStorageFiles,
+    uploadFile as uploadStorageFile,
+} from "./fileStorage";
 
 export type VehicleRecord = {
     id: string;
@@ -249,12 +254,7 @@ export async function uploadVehicleRegistration(
 ): Promise<{ bucket: string; path: string; name: string }> {
     const fileExt = file.name.split(".").pop() || "bin";
     const fileName = `${getRandomId()}.${fileExt}`;
-    const { error } = await supabase.storage
-        .from(REGISTRATION_BUCKET)
-        .upload(fileName, file, { upsert: true });
-    if (error) {
-        throw error;
-    }
+    await uploadStorageFile(REGISTRATION_BUCKET, fileName, file, { upsert: true });
     return {
         bucket: REGISTRATION_BUCKET,
         path: fileName,
@@ -266,29 +266,16 @@ export async function deleteVehicleRegistration(
     bucket: string,
     path: string
 ): Promise<void> {
-    const { error } = await supabase.storage.from(bucket).remove([path]);
-    if (error) {
-        throw error;
-    }
+    await removeStorageFiles(bucket, [path]);
 }
 
 export async function getVehicleRegistrationUrl(
     bucket: string,
     path: string
 ): Promise<string> {
-    const { data, error } = await supabase.storage
-        .from(bucket)
-        .createSignedUrl(path, 60 * 60 * 24 * 365);
-    if (error || !data?.signedUrl) {
-        const { data: publicData } = supabase.storage
-            .from(bucket)
-            .getPublicUrl(path);
-        if (!publicData?.publicUrl) {
-            throw error || new Error("다운로드 URL 생성 실패");
-        }
-        return publicData.publicUrl;
-    }
-    return data.signedUrl;
+    const url = await createStorageSignedUrl(bucket, path, 60 * 60 * 24 * 365);
+    if (!url) throw new Error("다운로드 URL 생성 실패");
+    return url;
 }
 
 export { mapRecordToForm };

@@ -6,7 +6,7 @@ import DatePicker from "../ui/DatePicker";
 import Input from "../common/Input";
 import Select from "../common/Select";
 import Avatar from "../common/Avatar";
-import { supabase } from "../../lib/supabase";
+import { createSignedUrl as createStorageSignedUrl } from "../../lib/fileStorage";
 
 type Props = {
     isOpen: boolean;
@@ -155,20 +155,8 @@ export default function AddMemberModal({
             // 기존 파일이 있으면 Supabase에서 URL 가져오기
             if (member?.profilePhotoBucket && member?.profilePhotoPath) {
                 try {
-                    const { data, error } = await supabase.storage
-                        .from(member.profilePhotoBucket)
-                        .createSignedUrl(member.profilePhotoPath, 60 * 60); // 1시간 유효
-                    
-                    if (!error && data) {
-                        signedUrl = data.signedUrl;
-                        setProfilePhotoUrl(signedUrl);
-                    } else {
-                        // signed URL 실패 시 public URL 시도
-                        const { data: publicData } = supabase.storage
-                            .from(member.profilePhotoBucket)
-                            .getPublicUrl(member.profilePhotoPath);
-                        setProfilePhotoUrl(publicData.publicUrl);
-                    }
+                    signedUrl = await createStorageSignedUrl(member.profilePhotoBucket, member.profilePhotoPath, 60 * 60); // 1시간 유효
+                    setProfilePhotoUrl(signedUrl);
                 } catch (error) {
                     console.error("증명사진 URL 로드 실패:", error);
                     setProfilePhotoUrl(null);
@@ -204,20 +192,8 @@ export default function AddMemberModal({
             // 기존 파일이 있으면 Supabase에서 URL 가져오기
             if (member?.signatureBucket && member?.signaturePath) {
                 try {
-                    const { data, error } = await supabase.storage
-                        .from(member.signatureBucket)
-                        .createSignedUrl(member.signaturePath, 60 * 60); // 1시간 유효
-                    
-                    if (!error && data) {
-                        signedUrl = data.signedUrl;
-                        setSignatureUrl(signedUrl);
-                    } else {
-                        // signed URL 실패 시 public URL 시도
-                        const { data: publicData } = supabase.storage
-                            .from(member.signatureBucket)
-                            .getPublicUrl(member.signaturePath);
-                        setSignatureUrl(publicData.publicUrl);
-                    }
+                    signedUrl = await createStorageSignedUrl(member.signatureBucket, member.signaturePath, 60 * 60); // 1시간 유효
+                    setSignatureUrl(signedUrl);
                 } catch (error) {
                     console.error("서명 URL 로드 실패:", error);
                     setSignatureUrl(null);
