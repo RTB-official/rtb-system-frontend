@@ -10,6 +10,7 @@ import {
     type EmployeeCardExpenseDetail,
 } from "./personalExpenseApi";
 import { getPersonalExpenseReceiptUrl } from "./personalExpenseApi";
+import { createSignedUrl as createStorageSignedUrl } from "./fileStorage";
 import { formatCurrency } from "../store/workReportStore";
 
 // =====================
@@ -646,18 +647,8 @@ export async function generateTbmPdf({ tbmId, onError }: TbmPdfParams): Promise<
                 const urlPromises = profiles.map(async (profile) => {
                     if (profile.signature_bucket && profile.signature_path) {
                         try {
-                            const { data, error: urlError } = await supabase.storage
-                                .from(profile.signature_bucket)
-                                .createSignedUrl(profile.signature_path, 60 * 60);
-
-                            if (!urlError && data) {
-                                return { userId: profile.id, url: data.signedUrl };
-                            } else {
-                                const { data: publicData } = supabase.storage
-                                    .from(profile.signature_bucket)
-                                    .getPublicUrl(profile.signature_path);
-                                return { userId: profile.id, url: publicData.publicUrl };
-                            }
+                            const url = await createStorageSignedUrl(profile.signature_bucket, profile.signature_path, 60 * 60);
+                            return url ? { userId: profile.id, url } : null;
                         } catch (e) {
                             console.error(`서명 URL 로드 실패 (${profile.id}):`, e);
                             return null;

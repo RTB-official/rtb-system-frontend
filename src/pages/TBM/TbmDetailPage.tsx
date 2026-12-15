@@ -13,6 +13,7 @@ import TbmDetailSkeleton from "../../components/common/skeletons/TbmDetailSkelet
 import TbmDetailSheet from "../../components/tbm/TbmDetailSheet";
 import { generateTbmPdf } from "../../lib/pdfUtils";
 import { supabase } from "../../lib/supabase";
+import { createSignedUrl as createStorageSignedUrl } from "../../lib/fileStorage";
 
 type TbmListLocationState = {
     from?: {
@@ -62,18 +63,8 @@ export default function TbmDetailPage() {
                         const urlPromises = profiles.map(async (profile) => {
                             if (profile.signature_bucket && profile.signature_path) {
                                 try {
-                                    const { data, error: urlError } = await supabase.storage
-                                        .from(profile.signature_bucket)
-                                        .createSignedUrl(profile.signature_path, 60 * 60);
-
-                                    if (!urlError && data) {
-                                        return { userId: profile.id, url: data.signedUrl };
-                                    } else {
-                                        const { data: publicData } = supabase.storage
-                                            .from(profile.signature_bucket)
-                                            .getPublicUrl(profile.signature_path);
-                                        return { userId: profile.id, url: publicData.publicUrl };
-                                    }
+                                    const url = await createStorageSignedUrl(profile.signature_bucket, profile.signature_path, 60 * 60);
+                                    return url ? { userId: profile.id, url } : null;
                                 } catch (e) {
                                     console.error(`서명 URL 로드 실패 (${profile.id}):`, e);
                                     return null;
@@ -140,18 +131,8 @@ export default function TbmDetailPage() {
 
             if (!error && profile?.signature_bucket && profile?.signature_path) {
                 try {
-                    const { data, error: urlError } = await supabase.storage
-                        .from(profile.signature_bucket)
-                        .createSignedUrl(profile.signature_path, 60 * 60);
-
-                    if (!urlError && data) {
-                        setSignatureUrls((prev) => new Map(prev).set(targetUserId, data.signedUrl));
-                    } else {
-                        const { data: publicData } = supabase.storage
-                            .from(profile.signature_bucket)
-                            .getPublicUrl(profile.signature_path);
-                        setSignatureUrls((prev) => new Map(prev).set(targetUserId, publicData.publicUrl));
-                    }
+                    const url = await createStorageSignedUrl(profile.signature_bucket, profile.signature_path, 60 * 60);
+                    if (url) setSignatureUrls((prev) => new Map(prev).set(targetUserId, url));
                 } catch (e) {
                     console.error("서명 이미지 URL 로드 실패:", e);
                 }

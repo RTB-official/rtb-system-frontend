@@ -1,5 +1,5 @@
 // src/lib/memberFilesApi.ts
-import { supabase } from "./supabase";
+import { uploadFile as uploadStorageFile } from "./fileStorage";
 
 const PROFILE_PHOTO_BUCKET = "profile-photos";
 const PASSPORT_PHOTO_BUCKET = "passport-photos";
@@ -20,12 +20,7 @@ async function uploadMemberFile(
     const fileExt = file.name.split(".").pop() || "bin";
     const fileName = `${getRandomId()}.${fileExt}`;
     const path = `${userId}/${fileName}`;
-    const { error } = await supabase.storage
-        .from(bucket)
-        .upload(path, file, { upsert: true });
-    if (error) {
-        throw error;
-    }
+    await uploadStorageFile(bucket, path, file, { upsert: true });
     return {
         bucket,
         path,
