@@ -35,6 +35,7 @@ import {
 import { useToast } from "../ui/ToastProvider";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import { useWorkReportStore, type StaffProfile } from "../../store/workReportStore";
+import { useAuth } from "../../store/auth";
 
 export type DayAvailability = {
     leaders: number;
@@ -153,9 +154,39 @@ const SCHEDULE_BAR_COLORS = [
     { name: "정상민", color: "#FDBA74" },
 ] as const;
 
+/** 개인 일정 페이지: 본인 제외 타인 막대 구분용 (분홍 계열 제외) */
+const PERSONAL_OTHER_BAR_COLORS = [
+    "#93C5FD", // blue
+    "#86EFAC", // green
+    "#FDBA74", // orange
+    "#C4B5FD", // violet
+    "#67E8F9", // cyan
+    "#FCD34D", // amber
+    "#A5B4FC", // indigo
+    "#6EE7B7", // emerald
+    "#FCA5A5", // red
+    "#D8B4FE", // purple
+    "#7DD3FC", // sky
+    "#BEF264", // lime
+] as const;
+
 function scheduleBarColor(teamMember: string) {
     const names = new Set(teamMember.split(/\s+/).filter(Boolean));
     return SCHEDULE_BAR_COLORS.find((item) => names.has(item.name))?.color ?? "#D1D5DB";
+}
+
+function hashNameColor(name: string): string {
+    let hash = 0;
+    for (let i = 0; i < name.length; i += 1) {
+        hash = (hash * 31 + name.charCodeAt(i)) | 0;
+    }
+    const index = Math.abs(hash) % PERSONAL_OTHER_BAR_COLORS.length;
+    return PERSONAL_OTHER_BAR_COLORS[index];
+}
+
+function personalBarColor(name: string, myName: string): string {
+    if (myName !== "" && name === myName) return "#F9A8D4";
+    return hashNameColor(name);
 }
 
 function constructionStaffRatio(teamMember: string, staff: StaffProfile[]) {
@@ -249,15 +280,25 @@ export default function ScheduleDashboardCalendar({
     schedules = [],
     editTarget = null,
     onEditTargetClear,
+    mode = "schedule",
 }: {
     onScheduleSave?: (values: ScheduleInsertValues) => void;
     onScheduleUpdate?: (id: string, values: ScheduleInsertValues) => void;
     schedules?: ScheduleCalendarEntry[];
     editTarget?: ScheduleCalendarEditTarget | null;
     onEditTargetClear?: () => void;
+    /** personal: 전원 개인 일정을 막대로 표시, 팝오버는 개인 일정만 */
+    mode?: "schedule" | "personal";
 }) {
     const today = new Date();
     const isMobile = useIsMobile();
+    const { profile } = useAuth();
+    const myName = profile?.name?.trim() ?? "";
+    const isPersonalMode = mode === "personal";
+    const personalFixedNames = useMemo(
+        () => (isPersonalMode && myName ? [myName] : []),
+        [isPersonalMode, myName]
+    );
     const [year, setYear] = useState(today.getFullYear());
     const [month, setMonth] = useState(today.getMonth());
     const [selection, setSelection] = useState<ScheduleDateSelection>(
@@ -373,15 +414,33 @@ export default function ScheduleDashboardCalendar({
         [year, month]
     );
     const weeks = useMemo(() => splitIntoWeeks(grid), [grid]);
-    const scheduleBars = useMemo(
-        () => scheduleBarsFromEntries(schedules, year, allStaff),
-        [schedules, year, allStaff]
-    );
+    const PERSONAL_BAR_RATIO = 0.28;
+    const scheduleBars = useMemo(() => {
+        if (isPersonalMode) {
+            return personalSchedules.flatMap((entry) => {
+                const names = entry.names
+                    .map((name) => name.trim())
+                    .filter(Boolean);
+                const people = names.length > 0 ? names : ["—"];
+                return people.map((name) => ({
+                    id: `${entry.id}::${name}`,
+                    start: entry.start,
+                    end: entry.end,
+                    ratio: PERSONAL_BAR_RATIO,
+                    color: personalBarColor(name, myName),
+                    shipName: `일정 (${name})`,
+                    teamMember: name,
+                }));
+            });
+        }
+        return scheduleBarsFromEntries(schedules, year, allStaff);
+    }, [isPersonalMode, personalSchedules, schedules, year, allStaff, myName]);
     const personalEntriesByDay = useMemo(
         () => buildPersonalEntriesByDay(personalSchedules),
         [personalSchedules]
     );
     const dayAvailability = useMemo(() => {
+        if (isPersonalMode) return undefined;
         const dateKeys = grid.map((cell) => {
             const d = cell.date;
             const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -393,7 +452,7 @@ export default function ScheduleDashboardCalendar({
             allStaff,
             buildScheduledNamesByDay(scheduleBars, personalSchedules)
         );
-    }, [grid, allStaff, scheduleBars, personalSchedules]);
+    }, [isPersonalMode, grid, allStaff, scheduleBars, personalSchedules]);
     const cellRefs = useRef<Record<string, HTMLDivElement | null>>({});
     const headerRef = useRef<HTMLDivElement>(null);
     const { cellHeights, handleCellHeightChange } = useCellHeights(cellRefs, weeks);
@@ -543,6 +602,8 @@ export default function ScheduleDashboardCalendar({
                         scheduleBars={scheduleBars}
                         dayAvailability={dayAvailability}
                         personalEntriesByDay={personalEntriesByDay}
+                        hidePersonalInline={isPersonalMode}
+                        showScheduleBarLabels={isPersonalMode}
                         onPersonalEntrySave={async (entry) => {
                             try {
                                 const saved = await updateSchedulePersonalEntry(
@@ -589,7 +650,7 @@ export default function ScheduleDashboardCalendar({
                 )}
             </div>
             <CalendarMenu
-                variant="schedule"
+                variant={isPersonalMode ? "personal" : "schedule"}
                 isOpen={menuOpen}
                 anchorEl={
                     menuAnchorKey ? cellRefs.current[menuAnchorKey] ?? null : null
@@ -602,6 +663,7 @@ export default function ScheduleDashboardCalendar({
                     setMenuAnchorKey(null);
                 }}
                 onDayDetail={
+                    !isPersonalMode &&
                     isMobile &&
                     selection.start != null &&
                     selection.end != null &&
@@ -614,15 +676,19 @@ export default function ScheduleDashboardCalendar({
                           }
                         : undefined
                 }
-                onAddSchedule={() => {
-                    if (selection.end) {
-                        setDayDetailDateKey(null);
-                        setDayDetailPosition(null);
-                        setInsertEditId(null);
-                        setInsertInitialValues(null);
-                        setInsertAfterDate(selection.end);
-                    }
-                }}
+                onAddSchedule={
+                    isPersonalMode
+                        ? undefined
+                        : () => {
+                              if (selection.end) {
+                                  setDayDetailDateKey(null);
+                                  setDayDetailPosition(null);
+                                  setInsertEditId(null);
+                                  setInsertInitialValues(null);
+                                  setInsertAfterDate(selection.end);
+                              }
+                          }
+                }
                 onPersonalSchedule={() => {
                     if (!selection.start) return;
                     setDayDetailDateKey(null);
@@ -632,9 +698,20 @@ export default function ScheduleDashboardCalendar({
             />
             <PersonalScheduleModal
                 isOpen={personalModalOpen}
-                onClose={() => setPersonalModalOpen(false)}
+                onClose={() => {
+                    setPersonalModalOpen(false);
+                    if (isPersonalMode) {
+                        setSelection(EMPTY_SCHEDULE_DATE_SELECTION);
+                        setHoverDate(null);
+                        setMenuOpen(false);
+                        setMenuPos(null);
+                        setMenuAnchorKey(null);
+                    }
+                }}
                 periodStart={selection.start}
                 periodEnd={selection.end}
+                reasonOnly={isPersonalMode}
+                fixedNames={personalFixedNames}
                 onSubmit={async (entry) => {
                     try {
                         const saved = await createSchedulePersonalEntry({
@@ -650,6 +727,11 @@ export default function ScheduleDashboardCalendar({
                             return [...current, saved];
                         });
                         showSuccess("개인 일정을 등록했습니다.");
+                        setSelection(EMPTY_SCHEDULE_DATE_SELECTION);
+                        setHoverDate(null);
+                        setMenuOpen(false);
+                        setMenuPos(null);
+                        setMenuAnchorKey(null);
                     } catch (err) {
                         console.error(err);
                         showError(

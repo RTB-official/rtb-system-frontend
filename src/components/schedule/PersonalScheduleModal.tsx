@@ -61,6 +61,10 @@ type Props = {
     /** 수정 시 기존 항목 */
     editingEntry?: PersonalScheduleEntry | null;
     onSubmit: (entry: PersonalScheduleEntry) => void | Promise<void>;
+    /** true면 인원 선택 숨기고 사유만 입력. 등록 시 fixedNames 사용 */
+    reasonOnly?: boolean;
+    /** reasonOnly일 때 자동으로 넣을 인원 (본인 이름 등) */
+    fixedNames?: string[];
 };
 
 export default function PersonalScheduleModal({
@@ -70,6 +74,8 @@ export default function PersonalScheduleModal({
     periodEnd,
     editingEntry = null,
     onSubmit,
+    reasonOnly = false,
+    fixedNames = [],
 }: Props) {
     const { showError } = useToast();
     const allStaff = useWorkReportStore((state) => state.allStaff);
@@ -85,8 +91,8 @@ export default function PersonalScheduleModal({
     const effectiveEnd = editingEntry?.end ?? periodEnd;
 
     const groups = useMemo(
-        () => constructionTeamGroups(allStaff),
-        [allStaff]
+        () => (reasonOnly ? [] : constructionTeamGroups(allStaff)),
+        [allStaff, reasonOnly]
     );
 
     const periodLabel = useMemo(() => {
@@ -99,16 +105,16 @@ export default function PersonalScheduleModal({
 
     useEffect(() => {
         if (!isOpen) return;
-        void fetchAllStaff();
+        if (!reasonOnly) void fetchAllStaff();
         if (editingEntry) {
             setSelected([...editingEntry.names]);
             setReason(editingEntry.reason);
         } else {
-            setSelected([]);
+            setSelected(reasonOnly ? [...fixedNames] : []);
             setReason("");
         }
         setSubmitting(false);
-    }, [isOpen, fetchAllStaff, editingEntry]);
+    }, [isOpen, fetchAllStaff, editingEntry, reasonOnly, fixedNames]);
 
     const toggleName = (name: string) => {
         setSelected((current) =>
@@ -123,8 +129,15 @@ export default function PersonalScheduleModal({
             showError("날짜를 먼저 선택해주세요.");
             return;
         }
-        if (selected.length === 0) {
-            showError("인원을 선택해주세요.");
+        const nameSource = reasonOnly
+            ? (fixedNames.length > 0 ? fixedNames : selected)
+            : selected;
+        if (nameSource.length === 0) {
+            showError(
+                reasonOnly
+                    ? "사용자 이름을 확인할 수 없습니다."
+                    : "인원을 선택해주세요."
+            );
             return;
         }
         if (!reason.trim()) {
@@ -135,9 +148,11 @@ export default function PersonalScheduleModal({
         const end = effectiveEnd ?? effectiveStart;
         const start = effectiveStart <= end ? effectiveStart : end;
         const rangeEnd = effectiveStart <= end ? end : effectiveStart;
-        const members = sortPeopleByRoleAndJoinDate(selected, staffSortMeta, {
-            priorityFirst: SCHEDULE_TEAM_LEADERS,
-        });
+        const members = reasonOnly
+            ? nameSource.map((name) => name.trim()).filter(Boolean)
+            : sortPeopleByRoleAndJoinDate(nameSource, staffSortMeta, {
+                  priorityFirst: SCHEDULE_TEAM_LEADERS,
+              });
 
         setSubmitting(true);
         try {
@@ -172,7 +187,7 @@ export default function PersonalScheduleModal({
                     ) : null}
                 </div>
             }
-            maxWidth="max-w-[640px]"
+            maxWidth={reasonOnly ? "max-w-[420px]" : "max-w-[640px]"}
             footer={
                 <div className="flex justify-end gap-2">
                     <Button
@@ -197,55 +212,59 @@ export default function PersonalScheduleModal({
             }
         >
             <div className="flex min-h-0 flex-col gap-5 overflow-y-auto">
-                <div>
-                    <p className="mb-2 text-sm font-medium text-gray-700">
-                        공사팀 인원
-                    </p>
-                    {staffLoading && groups.length === 0 ? (
-                        <p className="py-6 text-center text-sm text-gray-500">
-                            불러오는 중…
+                {!reasonOnly ? (
+                    <div>
+                        <p className="mb-2 text-sm font-medium text-gray-700">
+                            공사팀 인원
                         </p>
-                    ) : groups.length === 0 ? (
-                        <p className="py-6 text-center text-sm text-gray-500">
-                            공사팀 인원이 없습니다.
-                        </p>
-                    ) : (
-                        <div className="flex flex-col gap-3">
-                            {groups.map((group) => (
-                                <div
-                                    key={group.label}
-                                    className="flex items-start gap-2"
-                                >
-                                    <p className="flex h-[30px] w-12 shrink-0 items-center text-sm font-medium text-gray-800">
-                                        {group.label}
-                                    </p>
-                                    <div className="grid min-w-0 flex-1 grid-cols-3 gap-1.5 sm:grid-cols-4 md:grid-cols-6">
-                                        {group.names.map((name) => {
-                                            const on = selected.includes(name);
-                                            return (
-                                                <Button
-                                                    key={name}
-                                                    type="button"
-                                                    variant="outline"
-                                                    size="sm"
-                                                    fullWidth
-                                                    className={`!px-0.5 !text-[12px] ${
-                                                        on
-                                                            ? "!border-blue-300 !bg-blue-100 !text-gray-900"
-                                                            : ""
-                                                    }`}
-                                                    onClick={() => toggleName(name)}
-                                                >
-                                                    {name}
-                                                </Button>
-                                            );
-                                        })}
+                        {staffLoading && groups.length === 0 ? (
+                            <p className="py-6 text-center text-sm text-gray-500">
+                                불러오는 중…
+                            </p>
+                        ) : groups.length === 0 ? (
+                            <p className="py-6 text-center text-sm text-gray-500">
+                                공사팀 인원이 없습니다.
+                            </p>
+                        ) : (
+                            <div className="flex flex-col gap-3">
+                                {groups.map((group) => (
+                                    <div
+                                        key={group.label}
+                                        className="flex items-start gap-2"
+                                    >
+                                        <p className="flex h-[30px] w-12 shrink-0 items-center text-sm font-medium text-gray-800">
+                                            {group.label}
+                                        </p>
+                                        <div className="grid min-w-0 flex-1 grid-cols-3 gap-1.5 sm:grid-cols-4 md:grid-cols-6">
+                                            {group.names.map((name) => {
+                                                const on = selected.includes(name);
+                                                return (
+                                                    <Button
+                                                        key={name}
+                                                        type="button"
+                                                        variant="outline"
+                                                        size="sm"
+                                                        fullWidth
+                                                        className={`!px-0.5 !text-[12px] ${
+                                                            on
+                                                                ? "!border-blue-300 !bg-blue-100 !text-gray-900"
+                                                                : ""
+                                                        }`}
+                                                        onClick={() =>
+                                                            toggleName(name)
+                                                        }
+                                                    >
+                                                        {name}
+                                                    </Button>
+                                                );
+                                            })}
+                                        </div>
                                     </div>
-                                </div>
-                            ))}
-                        </div>
-                    )}
-                </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                ) : null}
 
                 <TextInput
                     label="사유"

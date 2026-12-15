@@ -5,6 +5,7 @@ import {
     type InventoryItemListRow,
     type InventoryLocation,
 } from "../../../lib/inventoryApi";
+import InventorySignedImage from "./InventorySignedImage";
 
 interface InventoryLocationViewProps {
     locations: InventoryLocation[];
@@ -14,6 +15,7 @@ interface InventoryLocationViewProps {
     onSelectItem: (itemId: string, stockId: string | null) => void;
     canManage?: boolean;
     onEditMasters?: () => void;
+    highlightItemId?: string | null;
 }
 
 type LocationRow = {
@@ -32,6 +34,7 @@ export default function InventoryLocationView({
     onSelectItem,
     canManage = false,
     onEditMasters,
+    highlightItemId = null,
 }: InventoryLocationViewProps) {
     const flatLocations = flattenInventoryLocations(locations);
     const rootLocations = flatLocations.filter((l) => l.depth === 1);
@@ -353,10 +356,20 @@ export default function InventoryLocationView({
                                                     row.item.status,
                                                     row.item.site
                                                 );
+                                                const highlighted =
+                                                    highlightItemId ===
+                                                    row.item.id;
                                                 return (
                                                     <tr
                                                         key={row.key}
-                                                        className="border-b border-gray-50 last:border-0 hover:bg-gray-50 cursor-pointer"
+                                                        data-inventory-item-id={
+                                                            row.item.id
+                                                        }
+                                                        className={`border-b border-gray-50 last:border-0 cursor-pointer ${
+                                                            highlighted
+                                                                ? "bg-amber-50 ring-2 ring-inset ring-amber-400"
+                                                                : "hover:bg-gray-50"
+                                                        }`}
                                                         onClick={() =>
                                                             onSelectItem(
                                                                 row.item.id,
@@ -366,11 +379,9 @@ export default function InventoryLocationView({
                                                     >
                                                         <td className="px-4 py-2.5">
                                                             {row.item.thumbUrl ? (
-                                                                <img
+                                                                <InventorySignedImage
                                                                     src={row.item.thumbUrl}
                                                                     alt={row.item.name}
-                                                                    loading="lazy"
-                                                                    decoding="async"
                                                                     className="h-10 w-10 rounded-lg object-contain bg-gray-100"
                                                                 />
                                                             ) : (

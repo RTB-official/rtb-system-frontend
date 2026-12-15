@@ -616,7 +616,8 @@ export function resolveInventoryCategoryImage(
     while (current && !seen.has(current)) {
         seen.add(current);
         const cat = byId.get(current);
-        if (cat?.imageUrl) {
+        // imageUrl(서명 성공)이 아니라 imagePath(실제 보유) 기준으로 상속 — 서명 실패 시 상위으로 오인하지 않음
+        if (cat?.imagePath) {
             const inherited = cat.id !== categoryId;
             return {
                 url: cat.imageUrl,
@@ -1254,27 +1255,38 @@ export function formatInventoryPrimaryLocationLabel(
 const SIGNED_URL_TTL_SEC = 60 * 60 * 12;
 /** 만료 전 여유를 두고 재발급 */
 const SIGNED_URL_REUSE_MS = (SIGNED_URL_TTL_SEC - 60 * 30) * 1000;
+/** createSignedUrls 한 번에 너무 많이 넣으면 일부 path만 실패하는 경우가 있어 청크 처리 */
+const SIGN_CHUNK_SIZE = 40;
 /**
  * 서명 URL 캐시. 같은 path에 같은 URL을 돌려줘야 브라우저 이미지 캐시가 적중한다
  * (매번 새로 서명하면 쿼리스트링이 바뀌어 다시 다운로드됨).
  */
 const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
 
-async function signPaths(paths: string[]) {
+async function signPathsChunk(
+    paths: string[],
+    now: number
+): Promise<Map<string, string>> {
     const map = new Map<string, string>();
-    const now = Date.now();
-    const missing: string[] = [];
-    for (const path of new Set(paths)) {
-        const cached = signedUrlCache.get(path);
-        if (cached && cached.expiresAt > now) map.set(path, cached.url);
-        else missing.push(path);
-    }
-    if (missing.length === 0) return map;
-    const { data } = await supabase.storage
+    if (paths.length === 0) return map;
+    const { data, error } = await supabase.storage
         .from(PHOTO_BUCKET)
-        .createSignedUrls(missing, SIGNED_URL_TTL_SEC);
+        .createSignedUrls(paths, SIGNED_URL_TTL_SEC);
+    if (error) {
+        console.warn("[inventory] createSignedUrls failed:", error.message);
+        return map;
+    }
     for (const row of data ?? []) {
-        if (!row.path || !row.signedUrl) continue;
+        if (!row.path || !row.signedUrl) {
+            if (row.error) {
+                console.warn(
+                    "[inventory] sign path failed:",
+                    row.path,
+                    row.error
+                );
+            }
+            continue;
+        }
         map.set(row.path, row.signedUrl);
         signedUrlCache.set(row.path, {
             url: row.signedUrl,
@@ -1282,6 +1294,76 @@ async function signPaths(paths: string[]) {
         });
     }
     return map;
+}
+
+async function signPaths(paths: string[]) {
+    const map = new Map<string, string>();
+    const now = Date.now();
+    const missing: string[] = [];
+    for (const path of new Set(paths.filter(Boolean))) {
+        const cached = signedUrlCache.get(path);
+        if (cached && cached.expiresAt > now) map.set(path, cached.url);
+        else missing.push(path);
+    }
+    if (missing.length === 0) return map;
+
+    const failed: string[] = [];
+    for (let i = 0; i < missing.length; i += SIGN_CHUNK_SIZE) {
+        const chunk = missing.slice(i, i + SIGN_CHUNK_SIZE);
+        const signed = await signPathsChunk(chunk, now);
+        for (const path of chunk) {
+            const url = signed.get(path);
+            if (url) map.set(path, url);
+            else failed.push(path);
+        }
+    }
+
+    // 일시 실패 path만 한 번 더 시도
+    if (failed.length > 0) {
+        await new Promise((r) => setTimeout(r, 250));
+        const retryAt = Date.now();
+        for (let i = 0; i < failed.length; i += SIGN_CHUNK_SIZE) {
+            const chunk = failed.slice(i, i + SIGN_CHUNK_SIZE);
+            const signed = await signPathsChunk(chunk, retryAt);
+            for (const [path, url] of signed) map.set(path, url);
+        }
+    }
+
+    return map;
+}
+
+/** 로드 실패 시 캐시 비우고 서명 URL 재발급 */
+export async function refreshSignedStorageUrl(
+    path: string
+): Promise<string | null> {
+    if (!path) return null;
+    signedUrlCache.delete(path);
+    const map = await signPaths([path]);
+    return map.get(path) ?? null;
+}
+
+/** 서명 URL에서 storage path 추출 (img onError 재시도용) */
+export function storagePathFromSignedUrl(url: string): string | null {
+    if (!url) return null;
+    try {
+        const parsed = new URL(url);
+        const markers = [
+            `/object/sign/${PHOTO_BUCKET}/`,
+            `/object/authenticated/${PHOTO_BUCKET}/`,
+            `/object/public/${PHOTO_BUCKET}/`,
+        ];
+        for (const marker of markers) {
+            const idx = parsed.pathname.indexOf(marker);
+            if (idx >= 0) {
+                return decodeURIComponent(
+                    parsed.pathname.slice(idx + marker.length)
+                );
+            }
+        }
+    } catch {
+        return null;
+    }
+    return null;
 }
 
 const CATEGORY_CACHE_MS = 30_000;
@@ -1386,7 +1468,18 @@ export async function createInventoryCategory(
         })
         .select("id, parent_id, name, sort_order, is_active")
         .single();
-    if (error || !data) throw new Error(error?.message || "카테고리 추가에 실패했습니다.");
+    if (error || !data) {
+        const msg = error?.message || "";
+        if (
+            msg.includes("inventory_categories_parent_name_unique") ||
+            msg.includes("duplicate key")
+        ) {
+            throw new Error(
+                `같은 상위 아래에 "${trimmed}" 카테고리가 이미 있습니다.`
+            );
+        }
+        throw new Error(msg || "카테고리 추가에 실패했습니다.");
+    }
     invalidateInventoryCategoriesCache();
     return {
         id: data.id,
@@ -2239,11 +2332,17 @@ export async function fetchInventoryItems(
         queryInventoryItemRows(filters.site),
         options.categories ? Promise.resolve(options.categories) : fetchInventoryCategories(),
     ]);
+    // 목록 썸네일은 첫 사진만 필요 — 전체 사진을 서명하면 배치 실패·지연이 커짐
     const photoPaths = [
         ...new Set(
-            rows.flatMap((row) =>
-                (row.inventory_item_photos ?? []).map((p) => p.storage_path).filter(Boolean)
-            )
+            rows
+                .map((row) => {
+                    const photos = [...(row.inventory_item_photos ?? [])].sort(
+                        (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)
+                    );
+                    return photos[0]?.storage_path ?? null;
+                })
+                .filter((path): path is string => !!path)
         ),
     ];
     const signed = await signPaths(photoPaths);

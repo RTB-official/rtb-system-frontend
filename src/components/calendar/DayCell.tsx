@@ -49,6 +49,7 @@ interface DayCellProps {
         shipName: string;
         teamMember: string;
         priorLaneRatios: number[];
+        showLabel?: boolean;
     }[];
     scheduleCellHeight?: number;
     dayAvailability?: { leaders: number; members: number; names: string[] };
@@ -60,6 +61,12 @@ interface DayCellProps {
         names: string[];
         reason: string;
     }[];
+    /** 개인 일정 표시 텍스트. 기본 names, 개인 일정 페이지는 reason */
+    personalEntryLabel?: "names" | "reason";
+    /** true면 모바일에서도 느낌표 대신 라벨 텍스트 표시 */
+    expandPersonalOnMobile?: boolean;
+    /** true면 날짜 옆 개인 일정 인라인(! / 이름) 숨김 — 막대 표시용 */
+    hidePersonalInline?: boolean;
     onPersonalEntryClick?: (entry: {
         id: string;
         start: string;
@@ -67,6 +74,7 @@ interface DayCellProps {
         names: string[];
         reason: string;
     }) => void;
+    onScheduleBarClick?: (id: string) => void;
     onDayScheduleHover?: (info: DayScheduleHoverInfo) => void;
     onDayScheduleLeave?: () => void;
     allowOutsideMonthSelect?: boolean;
@@ -102,6 +110,7 @@ function ScheduleBarMark({
     mark,
     top,
     height,
+    onClick,
 }: {
     mark: {
         id: string;
@@ -109,20 +118,48 @@ function ScheduleBarMark({
         color: string;
         shipName: string;
         teamMember: string;
+        showLabel?: boolean;
     };
     top: number;
     height: number;
+    onClick?: (id: string) => void;
 }) {
+    const clickable = onClick != null;
     return (
         <div
-            aria-hidden
-            className="pointer-events-none absolute z-[2]"
+            aria-hidden={!clickable}
+            role={clickable ? "button" : undefined}
+            tabIndex={clickable ? 0 : undefined}
+            className={`absolute z-[2] overflow-hidden ${
+                clickable
+                    ? "pointer-events-auto cursor-pointer"
+                    : "pointer-events-none"
+            }`}
             style={{
                 top,
                 height,
                 backgroundColor: mark.color,
                 ...scheduleBarEdgeStyle(mark.role, mark.color),
             }}
+            onClick={
+                clickable
+                    ? (event) => {
+                          event.stopPropagation();
+                          onClick(mark.id);
+                      }
+                    : undefined
+            }
+            onKeyDown={
+                clickable
+                    ? (event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              onClick(mark.id);
+                          }
+                      }
+                    : undefined
+            }
         />
     );
 }
@@ -137,6 +174,7 @@ function stackedScheduleMarks(
         shipName: string;
         teamMember: string;
         priorLaneRatios: number[];
+        showLabel?: boolean;
     }[],
     isMobile: boolean,
     cellHeight: number
@@ -195,7 +233,11 @@ const DayCell: React.FC<DayCellProps> = ({
     scheduleCellHeight = 0,
     dayAvailability,
     personalEntries = [],
+    personalEntryLabel = "names",
+    expandPersonalOnMobile = false,
+    hidePersonalInline = false,
     onPersonalEntryClick,
+    onScheduleBarClick,
     onDayScheduleHover,
     onDayScheduleLeave,
     allowOutsideMonthSelect = false,
@@ -203,6 +245,17 @@ const DayCell: React.FC<DayCellProps> = ({
     onCellHeightChange,
     isMobile = false,
 }) => {
+    const personalLabelText = (entry: {
+        names: string[];
+        reason: string;
+    }) =>
+        personalEntryLabel === "reason"
+            ? entry.reason.trim() || "—"
+            : entry.names.join(" ") || "—";
+    const showPersonalLabels =
+        !hidePersonalInline &&
+        personalEntries.length > 0 &&
+        (!isMobile || expandPersonalOnMobile);
 
     // 셀 높이 측정
     const heightRef = React.useRef<number>(0);
@@ -330,6 +383,7 @@ const DayCell: React.FC<DayCellProps> = ({
                         mark={mark}
                         top={top}
                         height={height}
+                        onClick={onScheduleBarClick}
                     />
                 )
             )}
@@ -426,7 +480,9 @@ const DayCell: React.FC<DayCellProps> = ({
                               />
                           );
                       })
-                    : personalEntries.length > 0 ? (
+                    : !hidePersonalInline &&
+                        !expandPersonalOnMobile &&
+                        personalEntries.length > 0 ? (
                           <span
                               className="inline-flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-full bg-red-100"
                               title="개인 일정"
@@ -435,22 +491,33 @@ const DayCell: React.FC<DayCellProps> = ({
                               <IconExclamation className="h-2.5 w-2.5 text-red-500" />
                           </span>
                       ) : null}
-                {personalEntries.length > 0 && !isMobile ? (
-                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-0.5 text-[11px] leading-tight">
-                        {personalEntries.map((entry) => (
-                            <button
-                                key={entry.id}
-                                type="button"
-                                className="max-w-full truncate rounded px-0.5 font-medium text-red-500 transition-colors hover:bg-red-50 hover:text-red-600"
-                                title={entry.names.join(" ")}
-                                onClick={(event) => {
-                                    event.stopPropagation();
-                                    onPersonalEntryClick?.(entry);
-                                }}
-                            >
-                                {entry.names.join(" ")}
-                            </button>
-                        ))}
+                {showPersonalLabels ? (
+                    <div
+                        className={`flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-0.5 leading-tight ${
+                            isMobile ? "text-[10px]" : "text-[11px]"
+                        }`}
+                    >
+                        {personalEntries.map((entry) => {
+                            const label = personalLabelText(entry);
+                            return (
+                                <button
+                                    key={entry.id}
+                                    type="button"
+                                    className="max-w-full truncate rounded px-0.5 font-medium text-red-500 transition-colors hover:bg-red-50 hover:text-red-600"
+                                    title={
+                                        personalEntryLabel === "reason"
+                                            ? label
+                                            : entry.names.join(" ")
+                                    }
+                                    onClick={(event) => {
+                                        event.stopPropagation();
+                                        onPersonalEntryClick?.(entry);
+                                    }}
+                                >
+                                    {label}
+                                </button>
+                            );
+                        })}
                     </div>
                 ) : null}
             </div>

@@ -15,8 +15,8 @@ interface Props {
     position?: { x: number; y: number };
     onClose: () => void;
     selectedDate?: string | null;
-    /** Schedule registration shows only 일정 추가 and 개인 일정. */
-    variant?: "dashboard" | "schedule";
+    /** Schedule registration shows only 일정 추가 and 개인 일정. Personal page shows only 개인 일정. */
+    variant?: "dashboard" | "schedule" | "personal";
     onAddSchedule?: () => void;
     onPersonalSchedule?: () => void;
     /** 모바일 등: 일정 추가 위에 상세정보 항목 표시 */
@@ -37,6 +37,32 @@ export default function CalendarMenu({
     const navigate = useNavigate();
     const itemClass =
         "w-full px-3 py-2.5 text-left text-[15px] hover:bg-gray-50 active:bg-gray-100 text-gray-800 flex items-center gap-3 rounded-lg transition-colors cursor-pointer font-medium";
+
+    if (variant === "personal") {
+        return (
+            <ActionMenu
+                isOpen={isOpen}
+                anchorEl={anchorEl}
+                position={position}
+                onClose={onClose}
+                width="w-44"
+                placement="bottom-right"
+                estimatedHeight={72}
+            >
+                <button
+                    type="button"
+                    className={itemClass}
+                    onClick={() => {
+                        onPersonalSchedule?.();
+                        onClose();
+                    }}
+                >
+                    <IconPerson className="w-6 h-6 text-gray-700" />
+                    개인 일정
+                </button>
+            </ActionMenu>
+        );
+    }
 
     if (variant === "schedule") {
         return (

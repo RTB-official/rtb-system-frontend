@@ -5,6 +5,7 @@ import {
     inventoryStatusLabel,
     type InventoryItemStockListRow,
 } from "../../../lib/inventoryApi";
+import InventorySignedImage from "./InventorySignedImage";
 
 interface InventoryListViewProps {
     rows: InventoryItemStockListRow[];
@@ -13,6 +14,7 @@ interface InventoryListViewProps {
     pageSize: number;
     onPageChange: (page: number) => void;
     onSelect: (itemId: string, stockId: string | null) => void;
+    highlightItemId?: string | null;
 }
 
 function Thumb({ url, name }: { url: string | null; name: string }) {
@@ -24,11 +26,9 @@ function Thumb({ url, name }: { url: string | null; name: string }) {
         );
     }
     return (
-        <img
+        <InventorySignedImage
             src={url}
             alt={name}
-            loading="lazy"
-            decoding="async"
             className="h-12 w-12 rounded-lg object-contain bg-gray-100 shrink-0"
         />
     );
@@ -37,16 +37,21 @@ function Thumb({ url, name }: { url: string | null; name: string }) {
 function MobileListRow({
     row,
     onSelect,
+    highlighted,
 }: {
     row: InventoryItemStockListRow;
     onSelect: (itemId: string, stockId: string | null) => void;
+    highlighted?: boolean;
 }) {
     const status = inventoryStatusLabel(row.status, row.site);
     return (
         <button
             type="button"
+            data-inventory-item-id={row.itemId}
             onClick={() => onSelect(row.itemId, row.stockId)}
-            className="w-full text-left px-3 py-3 flex gap-3 hover:bg-gray-50 active:bg-gray-50 transition-colors"
+            className={`w-full text-left px-3 py-3 flex gap-3 hover:bg-gray-50 active:bg-gray-50 transition-colors ${
+                highlighted ? "bg-amber-50 ring-2 ring-inset ring-amber-400" : ""
+            }`}
         >
             <Thumb url={row.thumbUrl} name={row.name} />
             <div className="min-w-0 flex-1">
@@ -80,6 +85,7 @@ export default function InventoryListView({
     pageSize,
     onPageChange,
     onSelect,
+    highlightItemId = null,
 }: InventoryListViewProps) {
     const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
     const safePage = Math.min(page, totalPages);
@@ -97,7 +103,7 @@ export default function InventoryListView({
             label: "자재명",
             width: "16%",
             render: (_, row) => (
-                <div className="min-w-0">
+                <div className="min-w-0" data-inventory-item-id={row.itemId}>
                     <p className="font-medium text-gray-900 truncate">{row.name}</p>
                     {row.spec ? (
                         <p className="text-xs text-gray-500 truncate mt-0.5">{row.spec}</p>
@@ -174,12 +180,18 @@ export default function InventoryListView({
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 md:gap-4">
                         {pageRows.map((row) => {
                             const status = inventoryStatusLabel(row.status, row.site);
+                            const highlighted = highlightItemId === row.itemId;
                             return (
                                 <button
                                     key={row.rowKey}
                                     type="button"
+                                    data-inventory-item-id={row.itemId}
                                     onClick={() => onSelect(row.itemId, row.stockId)}
-                                    className="text-left rounded-2xl border border-gray-200 bg-white p-3 md:p-4 hover:border-gray-300 hover:shadow-sm transition"
+                                    className={`text-left rounded-2xl border bg-white p-3 md:p-4 hover:border-gray-300 hover:shadow-sm transition ${
+                                        highlighted
+                                            ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
+                                            : "border-gray-200"
+                                    }`}
                                 >
                                     <div className="flex items-start justify-between gap-2 mb-3">
                                         <Chip color="gray-500" variant="solid" size="sm">
@@ -191,11 +203,9 @@ export default function InventoryListView({
                                     </div>
                                     <div className="aspect-[4/3] rounded-xl bg-gray-50 overflow-hidden mb-3">
                                         {row.thumbUrl ? (
-                                            <img
+                                            <InventorySignedImage
                                                 src={row.thumbUrl}
                                                 alt={row.name}
-                                                loading="lazy"
-                                                decoding="async"
                                                 className="h-full w-full object-contain"
                                             />
                                         ) : (
@@ -241,6 +251,7 @@ export default function InventoryListView({
                             key={row.rowKey}
                             row={row}
                             onSelect={onSelect}
+                            highlighted={highlightItemId === row.itemId}
                         />
                     ))
                 )}
@@ -252,6 +263,11 @@ export default function InventoryListView({
                     data={pageRows}
                     rowKey="rowKey"
                     onRowClick={(row) => onSelect(row.itemId, row.stockId)}
+                    rowClassName={(row) =>
+                        highlightItemId === row.itemId
+                            ? "!bg-amber-50 hover:!bg-amber-50 ring-2 ring-inset ring-amber-400"
+                            : ""
+                    }
                     emptyText="등록된 자재가 없습니다."
                     pagination={
                         rows.length > pageSize

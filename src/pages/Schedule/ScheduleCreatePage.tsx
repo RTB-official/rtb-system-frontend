@@ -317,9 +317,6 @@ export default function ScheduleCreatePage() {
     const isMobile = useIsMobile();
     const { profile, loadingProfile } = useAuth();
     const [sidebarOpen, setSidebarOpen] = useSidebarOpen();
-    useEffect(() => {
-        setSidebarOpen(false);
-    }, [setSidebarOpen]);
 
     // 일정 등록은 admin만 접근 가능 (RequireAuth가 로드한 프로필 기준)
     useEffect(() => {
@@ -934,6 +931,14 @@ export default function ScheduleCreatePage() {
                                         {COPY.mergeCells}
                                     </Button>
                                 ) : null}
+                                {isMobile ? (
+                                    <ScheduleExtraColumnsToggle
+                                        open={revealExtraColumns}
+                                        onToggle={() =>
+                                            setRevealExtraColumns((prev) => !prev)
+                                        }
+                                    />
+                                ) : null}
                                 <Button
                                     type="button"
                                     variant={multiSelectMode ? "primary" : "outline"}
@@ -1011,7 +1016,10 @@ export default function ScheduleCreatePage() {
                                 </div>
                             </ActionMenu>
                             <div ref={tableMeasureRef} className="relative w-full">
-                            <ScheduleTableZoom revealExtraColumns={revealExtraColumns}>
+                            <ScheduleTableZoom
+                                revealExtraColumns={revealExtraColumns}
+                                hasExtraColumns
+                            >
                             <table
                                 className="border-collapse table-fixed"
                                 style={{
@@ -1195,16 +1203,18 @@ export default function ScheduleCreatePage() {
                                 </tbody>
                             </table>
                             </ScheduleTableZoom>
-                            <div className="pointer-events-none absolute right-2 top-[6px] z-10 md:right-3 md:top-[7px]">
-                                <div className="pointer-events-auto">
-                                    <ScheduleExtraColumnsToggle
-                                        open={revealExtraColumns}
-                                        onToggle={() =>
-                                            setRevealExtraColumns((prev) => !prev)
-                                        }
-                                    />
+                            {!isMobile ? (
+                                <div className="pointer-events-none absolute right-2 top-[6px] z-10 md:right-3 md:top-[7px]">
+                                    <div className="pointer-events-auto">
+                                        <ScheduleExtraColumnsToggle
+                                            open={revealExtraColumns}
+                                            onToggle={() =>
+                                                setRevealExtraColumns((prev) => !prev)
+                                            }
+                                        />
+                                    </div>
                                 </div>
-                            </div>
+                            ) : null}
                             </div>
                                 </>
                             )}

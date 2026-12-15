@@ -6,6 +6,7 @@ export const PATHS = {
     boardEdit: (id: string) => `/board/${id}/edit`,
     scheduleList: "/schedule",
     scheduleCreate: "/schedule/create",
+    schedulePersonal: "/schedule/personal",
     reportList: "/report",
     reportCreate: "/reportcreate",
     invoice: "/invoice",
