@@ -1,0 +1,4 @@
+node_modules
+.wrangler
+# 로컬 시험용 비밀값
+.dev.vars

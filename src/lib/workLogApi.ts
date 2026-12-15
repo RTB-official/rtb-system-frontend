@@ -1,5 +1,10 @@
 //workLogApi.ts
 import { supabase } from "./supabase";
+import {
+    createSignedUrls as createStorageSignedUrls,
+    removeFiles as removeStorageFiles,
+    uploadFile as uploadStorageFile,
+} from "./fileStorage";
 import { gangdongViaFromDetails } from "../utils/travelRouteParse";
 import {
     getGongmuTeamUserIds,
@@ -1093,15 +1098,13 @@ export async function uploadReceiptFile(
     const safeFileName = `${workLogId}_${categoryEn}_${timestamp}_${randomStr}.${fileExt}`;
     const filePath = `receipts/${safeFileName}`;
 
-    const { error: uploadError } = await supabase.storage
-        .from("work-log-recipts")
-        .upload(filePath, uploadFile, {
-            cacheControl: '3600',
-            upsert: false
+    try {
+        await uploadStorageFile("work-log-recipts", filePath, uploadFile, {
+            cacheControl: "3600",
+            contentType: uploadFile.type || undefined,
         });
-
-    if (uploadError) {
-        throw new Error(`파일 업로드 실패: ${uploadError.message || "알 수 없는 오류"}`);
+    } catch (uploadError: any) {
+        throw new Error(`파일 업로드 실패: ${uploadError?.message || "알 수 없는 오류"}`);
     }
 
     return { filePath, uploadedFile: uploadFile };
@@ -1764,11 +1767,36 @@ export async function getWorkLogReceipts(
         throw new Error(`영수증 조회 실패: ${error.message}`);
     }
 
-    // Storage에서 공개 URL 생성
+    // 버킷별로 보기 주소를 한 번에 만든다 (1년 유효 — 기존과 같음)
+    const urlByReceiptId = new Map<number, string>();
+    const pathsByBucket = new Map<string, Array<{ id: number; path: string }>>();
+    for (const receipt of data || []) {
+        if (!receipt.storage_path) continue;
+        const bucketName = receipt.storage_bucket || "work-log-recipts";
+        const list = pathsByBucket.get(bucketName) ?? [];
+        list.push({ id: receipt.id, path: receipt.storage_path });
+        pathsByBucket.set(bucketName, list);
+    }
+    for (const [bucketName, items] of pathsByBucket) {
+        try {
+            const urls = await createStorageSignedUrls(
+                bucketName,
+                items.map((it) => it.path),
+                60 * 60 * 24 * 365
+            );
+            items.forEach((it, i) => {
+                const u = urls[i];
+                if (u) urlByReceiptId.set(it.id, u);
+            });
+        } catch (err) {
+            console.error("Error creating signed URLs:", err);
+        }
+    }
+
     const receiptsWithUrl = await Promise.all(
         (data || []).map(async (receipt, index) => {
-            let fileUrl: string | undefined;
-            
+            const fileUrl: string | undefined = urlByReceiptId.get(receipt.id);
+
             // 디버깅: 각 영수증의 정보 로그
             if (import.meta.env.DEV) {
                 console.log(`getWorkLogReceipts - Receipt ${index + 1}:`, {
@@ -1779,34 +1807,12 @@ export async function getWorkLogReceipts(
                 });
             }
             
-            try {
-                // 버킷이 private이므로 signed URL 생성
-                const bucketName = receipt.storage_bucket || "work-log-recipts";
-                const { data: signedUrlData, error: signedUrlError } = await supabase.storage
-                    .from(bucketName)
-                    .createSignedUrl(receipt.storage_path, 60 * 60 * 24 * 365); // 1년 유효
-                
-                if (signedUrlError) {
-                    console.error("Error creating signed URL:", signedUrlError);
-                    // signed URL 실패 시 public URL 시도
-                    const { data: urlData } = await supabase.storage
-                        .from(bucketName)
-                        .getPublicUrl(receipt.storage_path);
-                    fileUrl = urlData?.publicUrl;
-                } else {
-                    fileUrl = signedUrlData?.signedUrl;
-                }
-                
-                // 디버깅: 생성된 URL 로그
-                if (import.meta.env.DEV) {
-                    console.log(`getWorkLogReceipts - Receipt ${index + 1} URL:`, {
-                        id: receipt.id,
-                        storage_path: receipt.storage_path,
-                        file_url: fileUrl,
-                    });
-                }
-            } catch (err) {
-                console.error("Error getting URL:", err);
+            if (import.meta.env.DEV) {
+                console.log(`getWorkLogReceipts - Receipt ${index + 1} URL:`, {
+                    id: receipt.id,
+                    storage_path: receipt.storage_path,
+                    file_url: fileUrl,
+                });
             }
 
             return {
@@ -1834,25 +1840,28 @@ export async function deleteWorkLogReceipt(
     storageBucket: string = "work-log-recipts"
 ): Promise<void> {
     try {
-        // 1. Storage에서 파일 삭제
-        const { error: storageError } = await supabase.storage
-            .from(storageBucket)
-            .remove([storagePath]);
-
-        if (storageError) {
-            console.error("Error deleting file from storage:", storageError);
-            // Storage 삭제 실패해도 DB는 삭제 시도
-        }
-
-        // 2. DB에서 레코드 삭제
-        const { error: dbError } = await supabase
+        // 1. DB 줄을 먼저 지운다. 파일을 먼저 지우면 DB 삭제가 실패했을 때 깨진 영수증 줄만 남는다.
+        const { data: deleted, error: dbError } = await supabase
             .from("work_log_receipt")
             .delete()
-            .eq("id", receiptId);
+            .eq("id", receiptId)
+            .select("storage_bucket, storage_path");
 
         if (dbError) {
             console.error("Error deleting receipt from DB:", dbError);
             throw new Error(`영수증 삭제 실패: ${dbError.message}`);
+        }
+        if (!deleted || deleted.length === 0) {
+            // 권한 등으로 지워지지 않았으면 파일도 남겨 둔다.
+            throw new Error("영수증 삭제 실패: 삭제할 수 없는 영수증입니다.");
+        }
+
+        // 2. 지워진 줄의 파일만 지운다. 파일 삭제 실패는 화면 동작을 막지 않는다(줄은 이미 없음).
+        const row = deleted[0];
+        try {
+            await removeStorageFiles(row.storage_bucket || storageBucket, [row.storage_path || storagePath]);
+        } catch (storageError) {
+            console.error("Error deleting file from storage:", storageError);
         }
     } catch (error: any) {
         console.error("Error deleting receipt:", error);
@@ -1904,38 +1913,32 @@ export async function deleteWorkLog(workLogId: number): Promise<void> {
             .delete()
             .eq("work_log_id", workLogId);
 
-        // work_log_receipts - Storage 파일도 함께 삭제
-        const { data: receiptsData } = await supabase
+        // work_log_receipts — DB 줄을 먼저 지우고, 실제로 지워진 줄의 파일만 지운다.
+        // (파일을 먼저 지우면 DB 삭제가 실패했을 때 깨진 영수증 줄만 남는다)
+        const { data: deletedReceipts, error: receiptDeleteError } = await supabase
             .from("work_log_receipt")
-            .select("id, storage_path, storage_bucket")
-            .eq("work_log_id", workLogId);
+            .delete()
+            .eq("work_log_id", workLogId)
+            .select("storage_path, storage_bucket");
 
-        if (receiptsData && receiptsData.length > 0) {
-            // Storage에서 파일 삭제
-            const storagePaths = receiptsData
-                .map((r) => r.storage_path)
-                .filter((path): path is string => Boolean(path));
-            
-            if (storagePaths.length > 0) {
-                // 버킷 이름 확인 (기본값: work-log-recipts)
-                const bucketName = receiptsData[0]?.storage_bucket || "work-log-recipts";
-                
-                const { error: storageError } = await supabase.storage
-                    .from(bucketName)
-                    .remove(storagePaths);
-
-                if (storageError) {
+        if (receiptDeleteError) {
+            console.error("Error deleting receipts from DB:", receiptDeleteError);
+        } else if (deletedReceipts && deletedReceipts.length > 0) {
+            // 줄마다 버킷이 다를 수 있으니 버킷별로 묶어 지운다.
+            const pathsByBucket = new Map<string, string[]>();
+            for (const r of deletedReceipts) {
+                if (!r.storage_path) continue;
+                const bucketName = r.storage_bucket || "work-log-recipts";
+                pathsByBucket.set(bucketName, [...(pathsByBucket.get(bucketName) ?? []), r.storage_path]);
+            }
+            for (const [bucketName, paths] of pathsByBucket) {
+                try {
+                    await removeStorageFiles(bucketName, paths);
+                } catch (storageError) {
                     console.error("Error deleting receipt files from storage:", storageError);
-                    // Storage 삭제 실패해도 DB는 삭제 시도
                 }
             }
         }
-
-        // DB에서 영수증 레코드 삭제
-        await supabase
-            .from("work_log_receipt")
-            .delete()
-            .eq("work_log_id", workLogId);
 
         // 2. work_logs 삭제
         const { error: deleteError } = await supabase
