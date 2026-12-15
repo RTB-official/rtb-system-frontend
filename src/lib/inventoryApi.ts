@@ -1,5 +1,10 @@
 import { matchesKoreanSearch } from "../utils/koreanChosung";
 import { supabase } from "./supabase";
+import {
+    createSignedUrls as createStorageSignedUrls,
+    removeFiles as removeStorageFiles,
+    uploadFile as uploadStorageFile,
+} from "./fileStorage";
 import { compressReceiptImage } from "./workLogApi";
 
 const PHOTO_BUCKET = "inventory-item-photos";
@@ -1269,30 +1274,19 @@ async function signPathsChunk(
 ): Promise<Map<string, string>> {
     const map = new Map<string, string>();
     if (paths.length === 0) return map;
-    const { data, error } = await supabase.storage
-        .from(PHOTO_BUCKET)
-        .createSignedUrls(paths, SIGNED_URL_TTL_SEC);
-    if (error) {
-        console.warn("[inventory] createSignedUrls failed:", error.message);
-        return map;
-    }
-    for (const row of data ?? []) {
-        if (!row.path || !row.signedUrl) {
-            if (row.error) {
-                console.warn(
-                    "[inventory] sign path failed:",
-                    row.path,
-                    row.error
-                );
-            }
-            continue;
+    const urls = await createStorageSignedUrls(PHOTO_BUCKET, paths, SIGNED_URL_TTL_SEC);
+    paths.forEach((path, i) => {
+        const url = urls[i];
+        if (!url) {
+            console.warn("[inventory] sign path failed:", path);
+            return;
         }
-        map.set(row.path, row.signedUrl);
-        signedUrlCache.set(row.path, {
-            url: row.signedUrl,
+        map.set(path, url);
+        signedUrlCache.set(path, {
+            url,
             expiresAt: now + SIGNED_URL_REUSE_MS,
         });
-    }
+    });
     return map;
 }
 
@@ -1526,13 +1520,13 @@ export async function updateInventoryCategoryImage(
     const path = `${user.id}/categories/${categoryId}/${Date.now()}_${Math.random()
         .toString(36)
         .slice(2, 10)}.${fileExtension(uploadFile)}`;
-    const { error: uploadError } = await supabase.storage
-        .from(PHOTO_BUCKET)
-        .upload(path, uploadFile, {
+    try {
+        await uploadStorageFile(PHOTO_BUCKET, path, uploadFile, {
             contentType: uploadFile.type || "image/jpeg",
-            upsert: false,
         });
-    if (uploadError) throw new Error(uploadError.message || "사진 업로드에 실패했습니다.");
+    } catch (uploadError) {
+        throw new Error((uploadError as Error)?.message || "사진 업로드에 실패했습니다.");
+    }
 
     const { error: updateError } = await supabase
         .from("inventory_categories")
@@ -1542,14 +1536,14 @@ export async function updateInventoryCategoryImage(
         })
         .eq("id", categoryId);
     if (updateError) {
-        await supabase.storage.from(PHOTO_BUCKET).remove([path]);
+        await removeStorageFiles(PHOTO_BUCKET, [path]).catch((e) => console.warn("[inventory] 사진 정리 실패:", e));
         throw new Error(updateError.message || "사진 저장에 실패했습니다.");
     }
     invalidateInventoryCategoriesCache();
 
     if (prevPath && prevPath !== path) {
         signedUrlCache.delete(prevPath);
-        void supabase.storage.from(PHOTO_BUCKET).remove([prevPath]);
+        void removeStorageFiles(PHOTO_BUCKET, [prevPath]).catch((e) => console.warn("[inventory] 사진 정리 실패:", e));
     }
 
     const signed = await signPaths([path]);
@@ -1591,7 +1585,7 @@ export async function removeInventoryCategoryImage(categoryId: string): Promise<
     invalidateInventoryCategoriesCache();
     signedUrlCache.delete(prevPath);
 
-    void supabase.storage.from(PHOTO_BUCKET).remove([prevPath]);
+    void removeStorageFiles(PHOTO_BUCKET, [prevPath]).catch((e) => console.warn("[inventory] 사진 정리 실패:", e));
 }
 
 export async function updateInventoryCategoryFormConfig(
@@ -2477,11 +2471,13 @@ async function uploadItemPhotos(userId: string, itemId: string, files: File[]) {
             const file = files[i];
             const uploadFile = await compressReceiptImage(file);
             const path = `${userId}/${itemId}/${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${fileExtension(uploadFile)}`;
-            const { error } = await supabase.storage.from(PHOTO_BUCKET).upload(path, uploadFile, {
-                contentType: uploadFile.type || "image/jpeg",
-                upsert: false,
-            });
-            if (error) throw new Error(error.message || "사진 업로드에 실패했습니다.");
+            try {
+                await uploadStorageFile(PHOTO_BUCKET, path, uploadFile, {
+                    contentType: uploadFile.type || "image/jpeg",
+                });
+            } catch (error) {
+                throw new Error((error as Error)?.message || "사진 업로드에 실패했습니다.");
+            }
             uploaded.push(path);
             rows.push({
                 item_id: itemId,
@@ -2497,7 +2493,7 @@ async function uploadItemPhotos(userId: string, itemId: string, files: File[]) {
         }
     } catch (err) {
         if (uploaded.length > 0) {
-            await supabase.storage.from(PHOTO_BUCKET).remove(uploaded);
+            await removeStorageFiles(PHOTO_BUCKET, uploaded).catch((e) => console.warn("[inventory] 사진 정리 실패:", e));
         }
         throw err;
     }
@@ -2678,7 +2674,7 @@ export async function updateInventoryItem(
             .in("id", input.removePhotoIds);
         const paths = (photos ?? []).map((p) => p.storage_path).filter(Boolean);
         if (paths.length > 0) {
-            await supabase.storage.from(PHOTO_BUCKET).remove(paths);
+            await removeStorageFiles(PHOTO_BUCKET, paths).catch((e) => console.warn("[inventory] 사진 정리 실패:", e));
         }
         await supabase.from("inventory_item_photos").delete().in("id", input.removePhotoIds);
     }
@@ -2701,7 +2697,7 @@ export async function deleteInventoryItem(itemId: string): Promise<void> {
         .eq("item_id", itemId);
     const paths = (photos ?? []).map((p) => p.storage_path).filter(Boolean);
     if (paths.length > 0) {
-        await supabase.storage.from(PHOTO_BUCKET).remove(paths);
+        await removeStorageFiles(PHOTO_BUCKET, paths).catch((e) => console.warn("[inventory] 사진 정리 실패:", e));
     }
     const { error } = await supabase.from("inventory_items").delete().eq("id", itemId);
     if (error) throw new Error(error.message || "자재 삭제에 실패했습니다.");

@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { compressImageFile } from "./imageUtils";
+import { getPublicUrl as getStoragePublicUrl, uploadFile as uploadStorageFile } from "./fileStorage";
 
 function buildMonthRange(year: number, monthZeroBased: number) {
     const monthNumber = monthZeroBased + 1;
@@ -851,27 +852,21 @@ export async function uploadPersonalExpenseReceipt(
     const fileName = `${userId}_${Date.now()}.${fileExt}`;
     const filePath = `personal-expenses/${fileName}`;
 
-    const { error: uploadError } = await supabase.storage
-        .from("personal-expense-receipts")
-        .upload(filePath, fileToUpload);
-
-    if (uploadError) {
+    try {
+        await uploadStorageFile("personal-expense-receipts", filePath, fileToUpload);
+    } catch (uploadError) {
         console.error("Error uploading receipt file:", uploadError);
-        throw new Error(`영수증 업로드 실패: ${uploadError.message}`);
+        throw new Error(`영수증 업로드 실패: ${uploadError instanceof Error ? uploadError.message : String(uploadError)}`);
     }
 
     return filePath;
 }
 
 /**
- * 개인 지출 영수증 public URL 가져오기
+ * 개인 지출 영수증 public URL 가져오기 (공개 버킷)
  */
 export function getPersonalExpenseReceiptUrl(receiptPath: string): string {
-    const { data } = supabase.storage
-        .from("personal-expense-receipts")
-        .getPublicUrl(receiptPath);
-
-    return data.publicUrl;
+    return getStoragePublicUrl("personal-expense-receipts", receiptPath);
 }
 
 // ==================== 유틸리티 함수 ====================

@@ -21,6 +21,7 @@ import {
     type BoardVisibility,
     type BoardAttachment,
 } from "../../lib/boardApi";
+import { resolveStoredPublicUrl } from "../../lib/fileStorage";
 import { useUser } from "../../hooks/useUser";
 import { useToast } from "../../components/ui/ToastProvider";
 import { PATHS } from "../../utils/paths";
@@ -247,7 +248,7 @@ export default function BoardEditPage() {
                         setBody(parsed.description?.trim() ?? "");
                         const opts = parsed.options?.length ? parsed.options : ["", ""];
                         setVoteOptions(opts);
-                        const imgs = parsed.optionImages ?? opts.map(() => "");
+                        const imgs = (parsed.optionImages ?? opts.map(() => "")).map(resolveStoredPublicUrl);
                         setVoteOptionImages(
                             imgs.length >= opts.length
                                 ? imgs.slice(0, opts.length)

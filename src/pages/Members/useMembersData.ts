@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "../../lib/supabase";
+import { downloadFile, removeFiles } from "../../lib/fileStorage";
 import {
     createNotificationsForUsers,
     getAdminUserIds,
@@ -339,10 +340,7 @@ export function useMembersData() {
         path: string,
         fileName: string,
     ) => {
-        const { data, error } = await supabase.storage
-            .from(bucket)
-            .download(path);
-        if (error || !data) throw error || new Error("파일 다운로드 실패");
+        const data = await downloadFile(bucket, path);
         const url = URL.createObjectURL(data);
         const a = document.createElement("a");
         a.href = url;
@@ -357,7 +355,7 @@ export function useMembersData() {
     const deleteStorageFile = async (bucket?: string, path?: string) => {
         if (!bucket || !path) return;
         try {
-            await supabase.storage.from(bucket).remove([path]);
+            await removeFiles(bucket, [path]);
         } catch (e: any) {
             console.warn("Storage 삭제 실패:", e?.message || e);
         }

@@ -21,6 +21,7 @@ import {
     type BoardPostRow,
     type BoardAttachment,
 } from "../../lib/boardApi";
+import { resolveStoredPublicUrl } from "../../lib/fileStorage";
 import { useUser } from "../../hooks/useUser";
 import { useToast } from "../../components/ui/ToastProvider";
 import { PATHS } from "../../utils/paths";
@@ -236,7 +237,7 @@ export default function BoardListPage() {
                                         };
                                         const description = parsed.description?.trim() ?? "";
                                         const options = parsed.options ?? [];
-                                        const optionImages = parsed.optionImages ?? [];
+                                        const optionImages = (parsed.optionImages ?? []).map(resolveStoredPublicUrl);
                                         const allowMultiple = !!parsed.allowMultiple;
                                         const selectedIndices = myVotes[row.id] ?? [];
                                         const counts = voteCounts[row.id] ?? {};

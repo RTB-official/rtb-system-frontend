@@ -1,6 +1,11 @@
 // 지출 > 공무팀 법인카드 내역: DB · 저장소
 // 표 · 정책 · 등록 함수는 supabase/migrations/20261210090000_corporate_card_expenses.sql
 import { supabase } from "./supabase";
+import {
+    createSignedUrls as createStorageSignedUrls,
+    removeFiles as removeStorageFiles,
+    uploadFile as uploadStorageFile,
+} from "./fileStorage";
 import { compressReceiptImage } from "./workLogApi";
 
 const RECEIPT_BUCKET = "corporate-card-receipts";
@@ -154,12 +159,10 @@ export async function fetchCorporateCardMonth(year: number, month: number): Prom
     const paths = rows.flatMap((row) => row.corporate_card_receipts.map((receipt) => receipt.storage_path));
     const urlByPath = new Map<string, string>();
     if (paths.length > 0) {
-        const { data: signed, error: signError } = await supabase.storage
-            .from(RECEIPT_BUCKET)
-            .createSignedUrls(paths, SIGNED_URL_SECONDS);
-        if (signError) throw new Error("영수증 주소를 만들지 못했습니다.");
-        (signed ?? []).forEach((item) => {
-            if (item.path && item.signedUrl) urlByPath.set(item.path, item.signedUrl);
+        const signed = await createStorageSignedUrls(RECEIPT_BUCKET, paths, SIGNED_URL_SECONDS);
+        paths.forEach((path, i) => {
+            const url = signed[i];
+            if (url) urlByPath.set(path, url);
         });
     }
 
@@ -207,12 +210,14 @@ export async function createCorporateCardExpenses(
             for (const original of item.receipts) {
                 const file = await compressReceiptImage(original);
                 const path = `${userId}/${month}/${crypto.randomUUID()}.${fileExtension(file)}`;
-                const { error } = await supabase.storage.from(RECEIPT_BUCKET).upload(path, file, {
-                    cacheControl: "3600",
-                    upsert: false,
-                    contentType: file.type || undefined,
-                });
-                if (error) throw new Error("영수증을 올리지 못했습니다. 다시 시도해 주세요.");
+                try {
+                    await uploadStorageFile(RECEIPT_BUCKET, path, file, {
+                        cacheControl: "3600",
+                        contentType: file.type || undefined,
+                    });
+                } catch {
+                    throw new Error("영수증을 올리지 못했습니다. 다시 시도해 주세요.");
+                }
                 uploadedPaths.push(path);
                 onProgress?.(uploadedPaths.length, total);
                 receipts.push({
@@ -237,7 +242,7 @@ export async function createCorporateCardExpenses(
         return Array.isArray(data) ? data.length : items.length;
     } catch (error) {
         if (uploadedPaths.length > 0) {
-            await supabase.storage.from(RECEIPT_BUCKET).remove(uploadedPaths);
+            await removeStorageFiles(RECEIPT_BUCKET, uploadedPaths).catch((e) => console.warn("법인카드 영수증 정리 실패:", e));
         }
         throw error instanceof Error ? error : new Error("등록하지 못했습니다.");
     }
@@ -252,7 +257,8 @@ export async function deleteCorporateCardExpense(expense: CorporateCardExpense):
     const paths = expense.receipts.map((receipt) => receipt.storagePath).filter(Boolean);
     if (paths.length > 0) {
         // 파일 지우기가 실패해도 내역은 이미 지워졌다. 남은 파일은 화면에 나오지 않는다
-        const { error: removeError } = await supabase.storage.from(RECEIPT_BUCKET).remove(paths);
-        if (removeError) console.warn("법인카드 영수증 파일 정리 실패:", removeError);
+        await removeStorageFiles(RECEIPT_BUCKET, paths).catch((removeError) =>
+            console.warn("법인카드 영수증 파일 정리 실패:", removeError)
+        );
     }
 }

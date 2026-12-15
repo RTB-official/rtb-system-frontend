@@ -1,5 +1,11 @@
 // src/lib/boardApi.ts
 import { supabase } from "./supabase";
+import {
+    createSignedUrls as createStorageSignedUrls,
+    getPublicUrl as getStoragePublicUrl,
+    removeFiles as removeStorageFiles,
+    uploadFile as uploadStorageFile,
+} from "./fileStorage";
 
 export type BoardPostType = "notice" | "post" | "vote";
 export type BoardVisibility = "staff" | "all" | "admin";
@@ -140,12 +146,12 @@ const BOARD_OPTION_IMAGES_BUCKET = "board-option-images";
 export async function uploadBoardOptionImage(userId: string, file: File): Promise<string> {
     const ext = file.name.split(".").pop()?.toLowerCase() || "jpg";
     const safeName = `${userId}/${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${ext}`;
-    const { error } = await supabase.storage
-        .from(BOARD_OPTION_IMAGES_BUCKET)
-        .upload(safeName, file, { contentType: file.type, upsert: false });
-    if (error) throw new Error(`이미지 업로드 실패: ${error.message}`);
-    const { data } = supabase.storage.from(BOARD_OPTION_IMAGES_BUCKET).getPublicUrl(safeName);
-    return data.publicUrl;
+    try {
+        await uploadStorageFile(BOARD_OPTION_IMAGES_BUCKET, safeName, file, { contentType: file.type });
+    } catch (error) {
+        throw new Error(`이미지 업로드 실패: ${(error as Error)?.message ?? String(error)}`);
+    }
+    return getStoragePublicUrl(BOARD_OPTION_IMAGES_BUCKET, safeName);
 }
 
 /** 글 삭제 */
@@ -310,9 +316,12 @@ export async function uploadBoardAttachment(
     file: File
 ): Promise<{ storage_path: string; file_name: string; content_type: string; file_size: number }> {
     const safeName = `${userId}/${Date.now()}_${Math.random().toString(36).slice(2, 10)}_${file.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-    const { error } = await supabase.storage
-        .from(BOARD_ATTACHMENTS_BUCKET)
-        .upload(safeName, file, { contentType: file.type || "application/octet-stream", upsert: false });
+    let error: Error | null = null;
+    try {
+        await uploadStorageFile(BOARD_ATTACHMENTS_BUCKET, safeName, file, { contentType: file.type || "application/octet-stream" });
+    } catch (e) {
+        error = e instanceof Error ? e : new Error(String(e));
+    }
     if (error) {
         const msg = error.message || String(error);
         if (msg.includes("Bucket") || msg.includes("bucket") || msg.includes("not found")) {
@@ -364,19 +373,11 @@ export async function getBoardAttachments(postId: string): Promise<BoardAttachme
     const list = (data ?? []) as BoardAttachment[];
     if (list.length === 0) return list;
     const paths = list.map((a) => a.storage_path);
-    const { data: signedData, error: signedError } = await supabase.storage
-        .from(BOARD_ATTACHMENTS_BUCKET)
-        .createSignedUrls(paths, ATTACHMENT_URL_EXPIRES_IN);
-    if (!signedError && signedData?.length) {
-        const urlByPath = new Map(signedData.map((d) => [d.path, d.signedUrl ?? ""]));
-        list.forEach((a) => {
-            a.url = urlByPath.get(a.storage_path) || supabase.storage.from(BOARD_ATTACHMENTS_BUCKET).getPublicUrl(a.storage_path).data.publicUrl;
-        });
-    } else {
-        list.forEach((a) => {
-            a.url = supabase.storage.from(BOARD_ATTACHMENTS_BUCKET).getPublicUrl(a.storage_path).data.publicUrl;
-        });
-    }
+    const signed = await createStorageSignedUrls(BOARD_ATTACHMENTS_BUCKET, paths, ATTACHMENT_URL_EXPIRES_IN);
+    const urlByPath = new Map(paths.map((p, i) => [p, signed[i] ?? ""]));
+    list.forEach((a) => {
+        a.url = urlByPath.get(a.storage_path) || getStoragePublicUrl(BOARD_ATTACHMENTS_BUCKET, a.storage_path);
+    });
     return list;
 }
 
@@ -397,19 +398,11 @@ export async function getBoardAttachmentsByPostIds(postIds: string[]): Promise<R
     });
     if (list.length === 0) return result;
     const paths = list.map((a) => a.storage_path);
-    const { data: signedData, error: signedError } = await supabase.storage
-        .from(BOARD_ATTACHMENTS_BUCKET)
-        .createSignedUrls(paths, ATTACHMENT_URL_EXPIRES_IN);
-    if (!signedError && signedData?.length) {
-        const urlByPath = new Map(signedData.map((d) => [d.path, d.signedUrl ?? ""]));
-        list.forEach((a) => {
-            (a as BoardAttachment).url = urlByPath.get(a.storage_path) || supabase.storage.from(BOARD_ATTACHMENTS_BUCKET).getPublicUrl(a.storage_path).data.publicUrl;
-        });
-    } else {
-        list.forEach((a) => {
-            (a as BoardAttachment).url = supabase.storage.from(BOARD_ATTACHMENTS_BUCKET).getPublicUrl(a.storage_path).data.publicUrl;
-        });
-    }
+    const signed = await createStorageSignedUrls(BOARD_ATTACHMENTS_BUCKET, paths, ATTACHMENT_URL_EXPIRES_IN);
+    const urlByPath = new Map(paths.map((p, i) => [p, signed[i] ?? ""]));
+    list.forEach((a) => {
+        (a as BoardAttachment).url = urlByPath.get(a.storage_path) || getStoragePublicUrl(BOARD_ATTACHMENTS_BUCKET, a.storage_path);
+    });
     return result;
 }
 
@@ -421,7 +414,7 @@ export async function deleteBoardAttachment(attachmentId: string): Promise<void>
 
 /** 스토리지에서 첨부 파일 삭제 (선택적 정리용) */
 export async function removeBoardAttachmentFromStorage(storagePath: string): Promise<void> {
-    await supabase.storage.from(BOARD_ATTACHMENTS_BUCKET).remove([storagePath]);
+    await removeStorageFiles(BOARD_ATTACHMENTS_BUCKET, [storagePath]).catch((e) => console.warn("첨부 파일 정리 실패:", e));
 }
 
 // ==================== 댓글 ====================
