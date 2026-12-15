@@ -14,6 +14,8 @@ interface InputProps
   labelClassName?: string;
   /** Applied to the inner <input> (wrapper uses className). */
   inputClassName?: string;
+  /** inner <input> ref */
+  inputRef?: React.Ref<HTMLInputElement>;
 
   // ✅ 추가
   iconClickable?: boolean;
@@ -33,6 +35,7 @@ export default function Input({
   labelClassName = "",
   className = "",
   inputClassName = "",
+  inputRef,
   iconClickable = false,
   onIconClick,
   iconAriaLabel,
@@ -68,6 +71,7 @@ export default function Input({
         )}
 
         <input
+          ref={inputRef}
           className={`${baseStyles} ${iconPadding} ${
             error ? "border-red-300 focus:border-red-500 focus:ring-red-500/20" : ""
           } h-full ${inputClassName}`}

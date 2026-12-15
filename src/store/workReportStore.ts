@@ -84,6 +84,7 @@ export const VEHICLES = ['5423', '4272', '0598', '5739', '7203', '6298', '카니
 // 자재 단위 매핑
 export const MATERIAL_UNITS: Record<string, string> = {
   '장갑': '타',
+  '코팅장갑': '타',
   '보루': 'EA',
   '청테이프': 'EA',
   '지퍼백': 'EA',

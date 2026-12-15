@@ -53,6 +53,7 @@ import {
     formatPersonalSchedulePeriod,
     type PersonalScheduleEntry,
 } from "../../../components/schedule/PersonalScheduleModal";
+import { useAuth } from "../../../store/auth";
 
 interface CalendarGridProps {
     weeks: {
@@ -116,6 +117,10 @@ interface CalendarGridProps {
     >;
     /** 개인 일정 — 날짜칸 상단 빨간 이름 (일정표·막대에는 없음) */
     personalEntriesByDay?: Record<string, PersonalScheduleEntry[]>;
+    personalEntryLabel?: "names" | "reason";
+    expandPersonalOnMobile?: boolean;
+    hidePersonalInline?: boolean;
+    showScheduleBarLabels?: boolean;
     onPersonalEntrySave?: (
         entry: PersonalScheduleEntry
     ) => void | Promise<void>;
@@ -2060,6 +2065,10 @@ export default function CalendarGrid({
     scheduleBars = [],
     dayAvailability,
     personalEntriesByDay,
+    personalEntryLabel = "names",
+    expandPersonalOnMobile = false,
+    hidePersonalInline = false,
+    showScheduleBarLabels = false,
     onPersonalEntrySave,
     onPersonalEntryDelete,
     dayDetailDateKey = null,
@@ -2068,6 +2077,9 @@ export default function CalendarGrid({
     onDayDetailClose,
 }: CalendarGridProps) {
     const dayHoverStaffSortMeta = useStaffSortMeta();
+    const { profile } = useAuth();
+    const myName = profile?.name?.trim() ?? "";
+    const isStaffRole = profile?.role === "staff";
     const [dayHover, setDayHover] = useState<DayScheduleHoverInfo | null>(null);
     const [dayScheduleIndex, setDayScheduleIndex] = useState(0);
     const dayHoverCloseTimer = useRef<number | null>(null);
@@ -2079,6 +2091,14 @@ export default function CalendarGrid({
     const [personalEditEnd, setPersonalEditEnd] = useState("");
     const [personalEditReason, setPersonalEditReason] = useState("");
     const [personalSaving, setPersonalSaving] = useState(false);
+
+    const canAccessPersonalEntry = (entry: PersonalScheduleEntry) => {
+        if (!isStaffRole) return true;
+        if (!myName) return false;
+        return entry.names.some((name) => name.trim() === myName);
+    };
+    const canManagePersonalDetail =
+        personalDetail != null && canAccessPersonalEntry(personalDetail);
 
     const openPersonalDetail = (entry: PersonalScheduleEntry) => {
         setPersonalDetail(entry);
@@ -2202,14 +2222,24 @@ export default function CalendarGrid({
         dayHoverStaffSortMeta,
         { priorityFirst: SCHEDULE_TEAM_LEADERS }
     );
-    // 공사 일정이 있는 날만 팝오버 (빈 날·개인일정만 있는 날은 열지 않음)
-    const dayHoverHasContent = dayHoverScheduleCount > 0;
+    /** 개인 일정 페이지: hidePersonalInline — 등록용(투입가능/호선) 팝오버 대신 개인 일정 전용 UI */
+    const isPersonalPagePopover = hidePersonalInline;
+    // 공사 일정(또는 개인 일정 페이지의 막대)이 있는 날만 팝오버
+    const dayHoverHasContent =
+        dayHoverScheduleCount > 0 ||
+        (isPersonalPagePopover && dayHoverPersonalEntries.length > 0);
     const dayHoverHoliday =
         dayHover != null
             ? getEventsForDate(dayHover.dateKey, sortedEvents).find(
                   (event) => event.isHoliday
               ) ?? null
             : null;
+    const personalBarColorByName = new Map(
+        (dayHover?.schedules ?? []).map((schedule) => [
+            schedule.teamMember.trim(),
+            schedule.color,
+        ])
+    );
 
     const scheduleBarBaseTop = isMobile ? 28 : 40;
     const scheduleBarAvailable = Math.max(
@@ -2366,9 +2396,37 @@ export default function CalendarGrid({
                         scheduleBars={lanedScheduleBars}
                         dayAvailability={dayAvailability}
                         personalEntriesByDay={personalEntriesByDay}
+                        personalEntryLabel={personalEntryLabel}
+                        expandPersonalOnMobile={expandPersonalOnMobile}
+                        hidePersonalInline={hidePersonalInline}
+                        showScheduleBarLabels={showScheduleBarLabels}
                         onPersonalEntryClick={openPersonalDetail}
-                        onDayScheduleHover={handleDayScheduleHover}
-                        onDayScheduleLeave={handleDayScheduleLeave}
+                        onScheduleBarClick={
+                            hidePersonalInline
+                                ? (id) => {
+                                      const entryId = id.includes("::")
+                                          ? id.slice(0, id.indexOf("::"))
+                                          : id;
+                                      const entries = Object.values(
+                                          personalEntriesByDay ?? {}
+                                      ).flat();
+                                      const entry = entries.find(
+                                          (item) => item.id === entryId
+                                      );
+                                      if (entry) openPersonalDetail(entry);
+                                  }
+                                : undefined
+                        }
+                        onDayScheduleHover={
+                            isPersonalPagePopover
+                                ? undefined
+                                : handleDayScheduleHover
+                        }
+                        onDayScheduleLeave={
+                            isPersonalPagePopover
+                                ? undefined
+                                : handleDayScheduleLeave
+                        }
                         uniformColumns={uniformColumns}
                         rowHeight={rowHeight}
                     />
@@ -2390,6 +2448,7 @@ export default function CalendarGrid({
             })}
             <ActionMenu
                 isOpen={
+                    !isPersonalPagePopover &&
                     dayHover != null &&
                     dayHoverHasContent &&
                     !suppressDayDetail
@@ -2411,14 +2470,20 @@ export default function CalendarGrid({
                 showDelete={false}
                 showLogout={false}
                 placement="bottom-right"
-                width={`w-[${dayHoverMenuWidthPx}px]`}
+                width={
+                    isPersonalPagePopover
+                        ? "w-[280px]"
+                        : `w-[${dayHoverMenuWidthPx}px]`
+                }
                 estimatedHeight={
-                    120 +
-                    (dayHoverAvailableNames.length > 0 ? 72 : 0) +
-                    (dayHoverPersonalEntries.length > 0 ? 72 : 0) +
-                    (isMobile
-                        ? 200
-                        : Math.max(dayHoverScheduleCount, 1) * 120)
+                    isPersonalPagePopover
+                        ? 96 + Math.max(dayHoverPersonalNames.length, 1) * 36
+                        : 120 +
+                          (dayHoverAvailableNames.length > 0 ? 72 : 0) +
+                          (dayHoverPersonalEntries.length > 0 ? 72 : 0) +
+                          (isMobile
+                              ? 200
+                              : Math.max(dayHoverScheduleCount, 1) * 120)
                 }
             >
                 {dayHover && dayHoverHasContent ? (
@@ -2439,7 +2504,9 @@ export default function CalendarGrid({
                                     {dayHover.dateKey
                                         .slice(5)
                                         .replace("-", "/")}{" "}
-                                    일정
+                                    {isPersonalPagePopover
+                                        ? "개인 일정"
+                                        : "일정"}
                                 </p>
                                 {dayHoverHoliday ? (
                                     <span className="inline-flex min-w-0 items-center gap-1 text-[12px] font-medium text-red-500">
@@ -2465,48 +2532,101 @@ export default function CalendarGrid({
                                 />
                             ) : null}
                         </div>
-                        <div className="px-1">
-                            <p className="flex flex-wrap items-baseline gap-x-1.5 text-[12px] text-gray-500">
-                                <span>투입가능 인원</span>
-                                <span className="text-[14px] font-medium text-gray-900">
-                                    {dayHoverAvailableNames.length}명
-                                </span>
-                            </p>
-                            {dayHoverAvailableNames.length > 0 ? (
-                                <p className="mt-0.5 break-words text-[14px] font-medium text-gray-900">
-                                    {dayHoverAvailableNames.join(", ")}
-                                </p>
-                            ) : null}
-                        </div>
-                        {dayHoverPersonalEntries.length > 0 ? (
+                        {!isPersonalPagePopover ? (
                             <div className="px-1">
                                 <p className="flex flex-wrap items-baseline gap-x-1.5 text-[12px] text-gray-500">
-                                    <span>개인 일정</span>
-                                    <span className="text-[14px] font-medium text-red-500">
-                                        {dayHoverPersonalNames.length}명
+                                    <span>투입가능 인원</span>
+                                    <span className="text-[14px] font-medium text-gray-900">
+                                        {dayHoverAvailableNames.length}명
                                     </span>
                                 </p>
-                                <div className="mt-1 flex flex-wrap gap-1">
+                                {dayHoverAvailableNames.length > 0 ? (
+                                    <p className="mt-0.5 break-words text-[14px] font-medium text-gray-900">
+                                        {dayHoverAvailableNames.join(", ")}
+                                    </p>
+                                ) : null}
+                            </div>
+                        ) : null}
+                        {dayHoverPersonalEntries.length > 0 ? (
+                            <div className="px-1">
+                                {!isPersonalPagePopover ? (
+                                    <p className="flex flex-wrap items-baseline gap-x-1.5 text-[12px] text-gray-500">
+                                        <span>개인 일정</span>
+                                        <span className="text-[14px] font-medium text-red-500">
+                                            {dayHoverPersonalNames.length}명
+                                        </span>
+                                    </p>
+                                ) : (
+                                    <p className="flex flex-wrap items-baseline gap-x-1.5 text-[12px] text-gray-500">
+                                        <span>인원</span>
+                                        <span className="text-[14px] font-medium text-gray-900">
+                                            {dayHoverPersonalNames.length}명
+                                        </span>
+                                    </p>
+                                )}
+                                <div
+                                    className={
+                                        isPersonalPagePopover
+                                            ? "mt-1 flex flex-col gap-1.5"
+                                            : "mt-1 flex flex-wrap gap-1"
+                                    }
+                                >
                                     {dayHoverPersonalEntries.map((entry) =>
-                                        entry.names.map((name) => (
-                                            <button
-                                                key={`${entry.id}-${name}`}
-                                                type="button"
-                                                className="inline-flex items-center rounded-[6px] bg-red-50 px-1.5 py-[3px] text-[11px] font-medium text-red-500 transition-colors hover:bg-red-100"
-                                                title={entry.reason || name}
-                                                onClick={() => {
-                                                    closeDayDetail();
-                                                    openPersonalDetail(entry);
-                                                }}
-                                            >
-                                                {name}
-                                            </button>
-                                        ))
+                                        entry.names.map((name) => {
+                                            const trimmed = name.trim();
+                                            const barColor =
+                                                personalBarColorByName.get(
+                                                    trimmed
+                                                ) ?? "#FEE2E2";
+                                            return (
+                                                <button
+                                                    key={`${entry.id}-${name}`}
+                                                    type="button"
+                                                    className={`inline-flex items-center rounded-[6px] px-1.5 py-[3px] text-[11px] font-medium text-gray-800 transition-colors hover:brightness-95 ${
+                                                        isPersonalPagePopover
+                                                            ? "w-full justify-start gap-1.5 border border-transparent py-1.5 text-[13px]"
+                                                            : "bg-red-50 text-red-500 hover:bg-red-100"
+                                                    }`}
+                                                    style={
+                                                        isPersonalPagePopover
+                                                            ? {
+                                                                  backgroundColor:
+                                                                      barColor,
+                                                              }
+                                                            : undefined
+                                                    }
+                                                    title={
+                                                        canAccessPersonalEntry(
+                                                            entry
+                                                        )
+                                                            ? entry.reason ||
+                                                              name
+                                                            : name
+                                                    }
+                                                    onClick={() => {
+                                                        closeDayDetail();
+                                                        openPersonalDetail(
+                                                            entry
+                                                        );
+                                                    }}
+                                                >
+                                                    {isPersonalPagePopover
+                                                        ? `일정 (${trimmed || "—"})`
+                                                        : name}
+                                                </button>
+                                            );
+                                        })
                                     )}
                                 </div>
                             </div>
+                        ) : isPersonalPagePopover ? (
+                            <p className="px-1 text-[13px] text-gray-500">
+                                개인 일정이 없습니다.
+                            </p>
                         ) : null}
-                        {isMobile && dayHoverScheduleCount > 0 ? (
+                        {!isPersonalPagePopover &&
+                        isMobile &&
+                        dayHoverScheduleCount > 0 ? (
                             <div className="flex flex-wrap gap-1.5 px-1">
                                 {dayHover.schedules.map((schedule, index) => {
                                     const selected = index === safeDayScheduleIndex;
@@ -2546,83 +2666,95 @@ export default function CalendarGrid({
                                 })}
                             </div>
                         ) : null}
-                        <div
-                            className="grid gap-3"
-                            style={{
-                                gridTemplateColumns: `repeat(${dayHoverColumnCount}, minmax(0, 1fr))`,
-                            }}
-                        >
-                            {visibleDaySchedules.map((schedule, index) => (
-                                <div
-                                    key={schedule.id}
-                                    className={`flex min-w-0 flex-col gap-1.5 px-1 ${
-                                        !isMobile && index > 0
-                                            ? "border-l border-gray-100 pl-3"
-                                            : ""
-                                    }`}
-                                >
-                                    {!isMobile ? (
-                                        <div className="flex items-center gap-2">
-                                            <span
-                                                className="h-2.5 w-2.5 shrink-0 rounded-full"
-                                                style={{ backgroundColor: schedule.color }}
-                                                aria-hidden
-                                            />
-                                            <div className="min-w-0">
-                                                <p className="text-[12px] text-gray-500">호선</p>
-                                                <p className="truncate text-[14px] font-medium text-gray-900">
-                                                    {schedule.shipName || "—"}
-                                                </p>
+                        {!isPersonalPagePopover ? (
+                            <div
+                                className="grid gap-3"
+                                style={{
+                                    gridTemplateColumns: `repeat(${dayHoverColumnCount}, minmax(0, 1fr))`,
+                                }}
+                            >
+                                {visibleDaySchedules.map((schedule, index) => (
+                                    <div
+                                        key={schedule.id}
+                                        className={`flex min-w-0 flex-col gap-1.5 px-1 ${
+                                            !isMobile && index > 0
+                                                ? "border-l border-gray-100 pl-3"
+                                                : ""
+                                        }`}
+                                    >
+                                        {!isMobile ? (
+                                            <div className="flex items-center gap-2">
+                                                <span
+                                                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                                    style={{
+                                                        backgroundColor: schedule.color,
+                                                    }}
+                                                    aria-hidden
+                                                />
+                                                <div className="min-w-0">
+                                                    <p className="text-[12px] text-gray-500">
+                                                        호선
+                                                    </p>
+                                                    <p className="truncate text-[14px] font-medium text-gray-900">
+                                                        {schedule.shipName || "—"}
+                                                    </p>
+                                                </div>
                                             </div>
-                                        </div>
-                                    ) : null}
-                                    <div>
-                                        <p className="text-[12px] text-gray-500">인원</p>
-                                        {schedule.teamMember.trim() ? (
-                                            <div className="mt-1 grid grid-cols-4 gap-1">
-                                                {sortPeopleByRoleAndJoinDate(
-                                                    schedule.teamMember
-                                                        .split(/\s+/)
-                                                        .filter(Boolean),
-                                                    dayHoverStaffSortMeta,
-                                                    { priorityFirst: SCHEDULE_TEAM_LEADERS }
-                                                ).map((name) => {
-                                                    const isSf = (
-                                                        SCHEDULE_TEAM_LEADERS as readonly string[]
-                                                    ).includes(name);
-                                                    if (isSf) {
+                                        ) : null}
+                                        <div>
+                                            <p className="text-[12px] text-gray-500">인원</p>
+                                            {schedule.teamMember.trim() ? (
+                                                <div className="mt-1 grid grid-cols-4 gap-1">
+                                                    {sortPeopleByRoleAndJoinDate(
+                                                        schedule.teamMember
+                                                            .split(/\s+/)
+                                                            .filter(Boolean),
+                                                        dayHoverStaffSortMeta,
+                                                        {
+                                                            priorityFirst:
+                                                                SCHEDULE_TEAM_LEADERS,
+                                                        }
+                                                    ).map((name) => {
+                                                        const isSf = (
+                                                            SCHEDULE_TEAM_LEADERS as readonly string[]
+                                                        ).includes(name);
+                                                        if (isSf) {
+                                                            return (
+                                                                <span
+                                                                    key={`${schedule.id}-${name}`}
+                                                                    className="inline-flex min-w-0 items-center justify-center rounded-[6px] border border-transparent px-1 py-[3px] text-[11px] font-medium text-gray-800"
+                                                                    style={{
+                                                                        backgroundColor:
+                                                                            schedule.color,
+                                                                    }}
+                                                                >
+                                                                    {name}
+                                                                </span>
+                                                            );
+                                                        }
                                                         return (
-                                                            <span
+                                                            <Chip
                                                                 key={`${schedule.id}-${name}`}
-                                                                className="inline-flex min-w-0 items-center justify-center rounded-[6px] border border-transparent px-1 py-[3px] text-[11px] font-medium text-gray-800"
-                                                                style={{
-                                                                    backgroundColor: schedule.color,
-                                                                }}
+                                                                color="gray-600"
+                                                                variant="solid"
+                                                                size="sm"
+                                                                className="min-w-0 justify-center !px-1"
                                                             >
                                                                 {name}
-                                                            </span>
+                                                            </Chip>
                                                         );
-                                                    }
-                                                    return (
-                                                        <Chip
-                                                            key={`${schedule.id}-${name}`}
-                                                            color="gray-600"
-                                                            variant="solid"
-                                                            size="sm"
-                                                            className="min-w-0 justify-center !px-1"
-                                                        >
-                                                            {name}
-                                                        </Chip>
-                                                    );
-                                                })}
-                                            </div>
-                                        ) : (
-                                            <p className="text-[14px] font-medium text-gray-900">—</p>
-                                        )}
+                                                    })}
+                                                </div>
+                                            ) : (
+                                                <p className="text-[14px] font-medium text-gray-900">
+                                                    —
+                                                </p>
+                                            )}
+                                        </div>
                                     </div>
-                                </div>
-                            ))}
-                        </div>
+                                ))}
+                            </div>
+                        ) : null}
                     </div>
                 ) : null}
             </ActionMenu>
@@ -2632,7 +2764,7 @@ export default function CalendarGrid({
                 title={personalDetailEditing ? "개인 일정 수정" : "개인 일정"}
                 maxWidth="max-w-[400px]"
                 footer={
-                    personalDetail ? (
+                    personalDetail && canManagePersonalDetail ? (
                         personalDetailEditing ? (
                             <div className="flex w-full gap-2">
                                 <Button
@@ -2744,7 +2876,7 @@ export default function CalendarGrid({
                                 {personalDetail.names.join(", ") || "—"}
                             </p>
                         </div>
-                        {personalDetailEditing ? (
+                        {personalDetailEditing && canManagePersonalDetail ? (
                             <>
                                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                                     <DatePicker
@@ -2784,14 +2916,16 @@ export default function CalendarGrid({
                                         )}
                                     </p>
                                 </div>
-                                <div>
-                                    <p className="mb-1 text-sm font-medium text-gray-500">
-                                        사유
-                                    </p>
-                                    <p className="break-words text-[15px] font-medium text-gray-900">
-                                        {personalDetail.reason || "—"}
-                                    </p>
-                                </div>
+                                {canManagePersonalDetail ? (
+                                    <div>
+                                        <p className="mb-1 text-sm font-medium text-gray-500">
+                                            사유
+                                        </p>
+                                        <p className="break-words text-[15px] font-medium text-gray-900">
+                                            {personalDetail.reason || "—"}
+                                        </p>
+                                    </div>
+                                ) : null}
                             </>
                         )}
                     </div>

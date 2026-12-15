@@ -167,6 +167,7 @@ export default function InventoryCategoryFieldsSidePanel({
     const buttonGroupSnapshotsRef = useRef<
         Record<string, InventoryCategoryFormButtonGroup | null>
     >({});
+    const fieldLabelInputRef = useRef<HTMLInputElement>(null);
     /** 상위(상속) 버튼 그룹 수정 중인 id */
     const [editingInheritedGroupIds, setEditingInheritedGroupIds] = useState<string[]>([]);
     /** 상위 버튼 그룹 수정 초안 (groupId → draft) */
@@ -349,6 +350,12 @@ export default function InventoryCategoryFieldsSidePanel({
         setDraftDateWarnDays(String(getInventoryDateDdayWarnDays(field)));
     };
 
+    const focusFieldLabelInput = () => {
+        requestAnimationFrame(() => {
+            fieldLabelInputRef.current?.focus();
+        });
+    };
+
     const addOrUpdateField = () => {
         const label = draftLabel.trim();
         const unit = draftUnitOff ? "" : draftUnit.trim();
@@ -371,6 +378,7 @@ export default function InventoryCategoryFieldsSidePanel({
                 })
             );
             clearFieldDraft();
+            focusFieldLabelInput();
             return;
         }
         setFields((current) => [
@@ -383,6 +391,7 @@ export default function InventoryCategoryFieldsSidePanel({
             },
         ]);
         clearFieldDraft();
+        focusFieldLabelInput();
     };
 
     const addOrUpdateDateField = () => {
@@ -934,6 +943,7 @@ export default function InventoryCategoryFieldsSidePanel({
                             onChange={setDraftLabel}
                             placeholder="예: 시리얼번호"
                             disabled={controlsDisabled}
+                            inputRef={fieldLabelInputRef}
                             onKeyDown={(e) => {
                                 if (e.key === "Enter") {
                                     e.preventDefault();
@@ -970,6 +980,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                         onChange={setDraftLabel}
                                         placeholder="예: 나사규격"
                                         disabled={controlsDisabled}
+                                        inputRef={fieldLabelInputRef}
                                         onKeyDown={(e) => {
                                             if (e.key === "Enter") {
                                                 e.preventDefault();
@@ -986,6 +997,7 @@ export default function InventoryCategoryFieldsSidePanel({
                                         onChange={setDraftLabel}
                                         placeholder="예: 토크"
                                         disabled={controlsDisabled}
+                                        inputRef={fieldLabelInputRef}
                                         onKeyDown={(e) => {
                                             if (e.key === "Enter") {
                                                 e.preventDefault();

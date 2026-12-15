@@ -178,6 +178,8 @@ export default function MaterialStatusPage() {
     const [selectedStockId, setSelectedStockId] = useState<string | null>(null);
     const [masterManageKind, setMasterManageKind] = useState<"category" | "location" | null>(null);
     const [listVersion, setListVersion] = useState(0);
+    /** 등록 직후 목록에서 스크롤·하이라이트할 자재 */
+    const [focusItemId, setFocusItemId] = useState<string | null>(null);
 
     const flatCategories = useMemo(
         () => flattenInventoryCategories(categories),
@@ -421,6 +423,59 @@ export default function MaterialStatusPage() {
         setSelectedItemId(null);
         setSelectedStockId(null);
     }, []);
+
+    const handleItemCreated = useCallback(
+        (payload: { itemId: string; categoryId: string | null }) => {
+            // 카테고리 사이드 필터는「전체」로 유지 — 등록 카테고리로 좁히면 다른 자재가 안 보임
+            setSelectedCategoryId(null);
+            setFocusItemId(payload.itemId);
+            void payload.categoryId;
+        },
+        []
+    );
+
+    useEffect(() => {
+        if (!focusItemId || loading) return;
+
+        if (mainTab === "list") {
+            const idx = listRows.findIndex((row) => row.itemId === focusItemId);
+            if (idx >= 0) {
+                const nextPage = Math.floor(idx / PAGE_SIZE) + 1;
+                if (nextPage !== page) {
+                    setPage(nextPage);
+                    return;
+                }
+            }
+        }
+
+        let attempts = 0;
+        let clearTimer: number | undefined;
+        const tryScroll = () => {
+            const el = document.querySelector<HTMLElement>(
+                `[data-inventory-item-id="${focusItemId}"]`
+            );
+            if (el) {
+                el.scrollIntoView({ behavior: "smooth", block: "center" });
+                clearTimer = window.setTimeout(
+                    () => setFocusItemId(null),
+                    2200
+                );
+                return;
+            }
+            attempts += 1;
+            if (attempts < 8) {
+                clearTimer = window.setTimeout(tryScroll, 100);
+            } else {
+                setFocusItemId(null);
+            }
+        };
+        const timer = window.setTimeout(tryScroll, 80);
+
+        return () => {
+            window.clearTimeout(timer);
+            if (clearTimer) window.clearTimeout(clearTimer);
+        };
+    }, [focusItemId, loading, mainTab, listRows, page, items]);
 
     if (!statusSite) {
         return <Navigate to={PATHS.materialsStatusFactory} replace />;
@@ -786,6 +841,7 @@ export default function MaterialStatusPage() {
                                     page={page}
                                     pageSize={PAGE_SIZE}
                                     onPageChange={setPage}
+                                    highlightItemId={focusItemId}
                                     onSelect={(itemId, stockId) => {
                                         setCreateMode(false);
                                         setSelectedItemId(itemId);
@@ -804,6 +860,7 @@ export default function MaterialStatusPage() {
                                         setSelectedItemId(itemId);
                                         setSelectedStockId(stockId);
                                     }}
+                                    highlightItemId={focusItemId}
                                     viewMode={viewMode}
                                     canManage
                                     onEditMasters={() => setMasterManageKind("category")}
@@ -823,6 +880,7 @@ export default function MaterialStatusPage() {
                                         setSelectedItemId(itemId);
                                         setSelectedStockId(stockId);
                                     }}
+                                    highlightItemId={focusItemId}
                                     canManage
                                     onEditMasters={() => setMasterManageKind("location")}
                                 />
@@ -872,6 +930,7 @@ export default function MaterialStatusPage() {
                 isAdmin={!!isAdmin}
                 onClose={handleItemPanelClose}
                 onChanged={refresh}
+                onCreated={handleItemCreated}
             />
 
             <InventoryMasterManageSidePanel

@@ -299,9 +299,6 @@ function sheetsAfterVersionDelete(
 
 export default function ScheduleListPage() {
     const [sidebarOpen, setSidebarOpen] = useSidebarOpen();
-    useEffect(() => {
-        setSidebarOpen(false);
-    }, [setSidebarOpen]);
     const { userPermissions } = useUser();
     const [allDates, setAllDates] = useState<string[]>([]);
     const [dayLimit, setDayLimit] = useState(INITIAL_DAY_LIMIT);

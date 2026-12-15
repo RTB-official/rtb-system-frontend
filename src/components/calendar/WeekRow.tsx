@@ -77,6 +77,11 @@ interface WeekRowProps {
             reason: string;
         }[]
     >;
+    personalEntryLabel?: "names" | "reason";
+    expandPersonalOnMobile?: boolean;
+    hidePersonalInline?: boolean;
+    /** true면 막대 중앙에 shipName 라벨 표시 (개인 일정 페이지) */
+    showScheduleBarLabels?: boolean;
     onPersonalEntryClick?: (entry: {
         id: string;
         start: string;
@@ -84,8 +89,57 @@ interface WeekRowProps {
         names: string[];
         reason: string;
     }) => void;
+    onScheduleBarClick?: (id: string) => void;
     onDayScheduleHover?: (info: DayScheduleHoverInfo) => void;
     onDayScheduleLeave?: () => void;
+}
+
+const SCHEDULE_BAR_EDGE_INSET = 6;
+
+function scheduleBarLabelBox(
+    bar: { start: string; end: string; ratio: number; priorLaneRatios: number[] },
+    weekDateKeys: string[],
+    cellWidth: number,
+    isMobile: boolean,
+    cellHeight: number
+): { left: number; width: number; top: number; height: number } | null {
+    if (cellWidth <= 0 || weekDateKeys.length === 0) return null;
+    const indices: number[] = [];
+    weekDateKeys.forEach((key, index) => {
+        if (key >= bar.start && key <= bar.end) indices.push(index);
+    });
+    if (indices.length === 0) return null;
+
+    const firstIdx = indices[0];
+    const lastIdx = indices[indices.length - 1];
+    const firstKey = weekDateKeys[firstIdx];
+    const lastKey = weekDateKeys[lastIdx];
+    const startInset = firstKey === bar.start ? SCHEDULE_BAR_EDGE_INSET : 0;
+    const endInset = lastKey === bar.end ? SCHEDULE_BAR_EDGE_INSET : 0;
+    const left = firstIdx * cellWidth + startInset;
+    const width =
+        (lastIdx - firstIdx + 1) * cellWidth - startInset - endInset;
+    if (width <= 0) return null;
+
+    const baseTop = isMobile ? 28 : 40;
+    const minHeight = isMobile ? 4 : 6;
+    const gap = 2;
+    const available = Math.max(
+        minHeight,
+        cellHeight > 0 ? cellHeight - baseTop - 4 : 80
+    );
+    const rawHeight = (ratio: number) =>
+        Math.max(minHeight, available * Math.min(1, Math.max(0, ratio)));
+    let offset = 0;
+    bar.priorLaneRatios.forEach((ratio) => {
+        offset += rawHeight(ratio) + gap;
+    });
+    return {
+        left,
+        width,
+        top: baseTop + offset,
+        height: rawHeight(bar.ratio),
+    };
 }
 
 const pad = (n: number) => (n < 10 ? "0" + n : String(n));
@@ -134,7 +188,12 @@ const WeekRow: React.FC<WeekRowProps> = ({
     scheduleBars = [],
     dayAvailability,
     personalEntriesByDay,
+    personalEntryLabel = "names",
+    expandPersonalOnMobile = false,
+    hidePersonalInline = false,
+    showScheduleBarLabels = false,
     onPersonalEntryClick,
+    onScheduleBarClick,
     onDayScheduleHover,
     onDayScheduleLeave,
 }) => {
@@ -312,6 +371,52 @@ const WeekRow: React.FC<WeekRowProps> = ({
                     })}
             </div>
 
+            {/* 일정 막대 라벨 — 막대 전체 너비 기준 정중앙 */}
+            {showScheduleBarLabels && cellWidth > 0 ? (
+                <div className="pointer-events-none absolute inset-0 z-[3] overflow-visible">
+                    {(() => {
+                        const weekDateKeys = week.map(
+                            ({ date }) =>
+                                `${date.getFullYear()}-${pad(
+                                    date.getMonth() + 1
+                                )}-${pad(date.getDate())}`
+                        );
+                        const sampleHeight =
+                            rowHeight ??
+                            weekDateKeys.reduce(
+                                (max, key) => Math.max(max, cellHeights[key] || 0),
+                                0
+                            );
+                        return scheduleBars
+                            .filter((bar) => bar.shipName?.trim())
+                            .map((bar) => {
+                                const box = scheduleBarLabelBox(
+                                    bar,
+                                    weekDateKeys,
+                                    cellWidth,
+                                    isMobile,
+                                    sampleHeight
+                                );
+                                if (!box) return null;
+                                return (
+                                    <span
+                                        key={`bar-label-${bar.id}`}
+                                        className="absolute flex items-center justify-center truncate px-0.5 text-center text-[10px] font-semibold leading-none text-gray-800 md:text-[11px]"
+                                        style={{
+                                            left: box.left,
+                                            width: box.width,
+                                            top: box.top,
+                                            height: box.height,
+                                        }}
+                                    >
+                                        {bar.shipName.trim()}
+                                    </span>
+                                );
+                            });
+                    })()}
+                </div>
+            ) : null}
+
             {/* 날짜 셀 */}
             {week.map(({ date, inMonth, isFollowingMonth }, dayIdx) => {
                 const dateKey = `${date.getFullYear()}-${pad(
@@ -421,7 +526,11 @@ const WeekRow: React.FC<WeekRowProps> = ({
                         scheduleCellHeight={rowHeight ?? cellHeight}
                         dayAvailability={dayAvailability?.[dateKey]}
                         personalEntries={personalEntriesByDay?.[dateKey]}
+                        personalEntryLabel={personalEntryLabel}
+                        expandPersonalOnMobile={expandPersonalOnMobile}
+                        hidePersonalInline={hidePersonalInline}
                         onPersonalEntryClick={onPersonalEntryClick}
+                        onScheduleBarClick={onScheduleBarClick}
                         onDayScheduleHover={onDayScheduleHover}
                         onDayScheduleLeave={onDayScheduleLeave}
                     />

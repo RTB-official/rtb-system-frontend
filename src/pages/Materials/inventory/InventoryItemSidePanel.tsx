@@ -66,6 +66,11 @@ interface InventoryItemSidePanelProps {
     isAdmin: boolean;
     onClose: () => void;
     onChanged: () => void;
+    /** 등록 성공 시 생성된 자재 id (목록 포커스용) */
+    onCreated?: (payload: {
+        itemId: string;
+        categoryId: string | null;
+    }) => void;
 }
 
 function detailToFormValues(
@@ -137,6 +142,7 @@ export default function InventoryItemSidePanel({
     isAdmin,
     onClose,
     onChanged,
+    onCreated,
 }: InventoryItemSidePanelProps) {
     const { user } = useAuth();
     const { showError, showSuccess } = useToast();
@@ -380,7 +386,7 @@ export default function InventoryItemSidePanel({
             );
 
             if (isCreate) {
-                await createInventoryItem({
+                const createdId = await createInventoryItem({
                     site,
                     name: form.name,
                     spec,
@@ -399,6 +405,10 @@ export default function InventoryItemSidePanel({
                 showSuccess("자재가 등록되었습니다.");
                 revokePreviews(form);
                 onChanged();
+                onCreated?.({
+                    itemId: createdId,
+                    categoryId: form.categoryId || null,
+                });
                 if (createStayOpen) {
                     // 연속 등록: 자재명·카테고리·보관위치 유지, 수량·사진 등은 초기화
                     const keptLocationId =
@@ -853,14 +863,18 @@ export default function InventoryItemSidePanel({
                     ) : detail ? (
                         <div className="flex flex-col gap-5">
                             {detail.photos.length > 0 ? (
-                                <div className="grid grid-cols-2 gap-2">
+                                <div className="flex flex-col gap-2">
                                     {detail.photos.map((photo) => (
-                                        <img
+                                        <div
                                             key={photo.id}
-                                            src={photo.url}
-                                            alt=""
-                                            className="w-full aspect-square rounded-xl object-contain bg-gray-50"
-                                        />
+                                            className="overflow-hidden rounded-xl bg-gray-50"
+                                        >
+                                            <img
+                                                src={photo.url}
+                                                alt=""
+                                                className="w-full aspect-[4/3] object-contain"
+                                            />
+                                        </div>
                                     ))}
                                 </div>
                             ) : categoryFallbackImageUrl ? (

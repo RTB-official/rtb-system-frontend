@@ -1,8 +1,16 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Button from "../../../components/common/Button";
 import Input from "../../../components/common/Input";
 import DatePicker from "../../../components/ui/DatePicker";
 import Chip from "../../../components/ui/Chip";
+import { useToast } from "../../../components/ui/ToastProvider";
+import {
+    nameCapturedImage,
+    RECEIPT_DRAG_OVER_CLASS,
+    ReceiptDropHint,
+    useReceiptDropTarget,
+    useReceiptPasteAndDropGuard,
+} from "../../../components/receipt/receiptInput";
 import { IconChevronRight, IconPlus } from "../../../components/icons/Icons";
 import {
     findInventoryUncategorizedCategory,
@@ -18,12 +26,14 @@ import {
     resolveInventoryCategoryFormButtonGroups,
     resolveInventoryCategoryFormFields,
     resolveInventoryCategoryFormHashtags,
+    resolveInventoryCategoryImage,
     type InventoryCategory,
     type InventoryCategoryFormButtonGroup,
     type InventoryCategoryFormField,
     type InventoryLocation,
     type InventorySite,
 } from "../../../lib/inventoryApi";
+import InventorySignedImage from "./InventorySignedImage";
 
 function ddayChipColor(
     status: "ok" | "soon" | "expired"
@@ -353,9 +363,10 @@ function QuantityStepperButtons({
     );
 }
 
+/** 말단 카테고리명·해시태그만 매칭 (상위 경로명은 검색 대상 아님) */
 function scoreCategoryMatch(
     query: string,
-    cat: { name: string; pathLabel: string; depth: number },
+    cat: { name: string; depth: number },
     hashtagLabels: string[]
 ) {
     const rawQuery = query.trim();
@@ -364,7 +375,6 @@ function scoreCategoryMatch(
     const q = normalizeCategoryText(rawQuery);
     if (!q) return 0;
     const name = normalizeCategoryText(cat.name);
-    const path = normalizeCategoryText(cat.pathLabel);
     const hashtags = hashtagLabels
         .map((label) => normalizeCategoryText(label))
         .filter(Boolean);
@@ -386,22 +396,12 @@ function scoreCategoryMatch(
             else if (matchesChosung(tag, queryCho)) score = Math.max(score, 80);
         }
 
-        // 경로 구간별 초성 (전체 경로 이어붙이기 매칭은 오탐 유발)
-        const pathParts = cat.pathLabel.split(/\s*[›>]\s*/).filter(Boolean);
-        for (const part of pathParts) {
-            const partCho = extractChosung(part);
-            if (queryCho.length > partCho.length) continue;
-            if (partCho === queryCho) score = Math.max(score, 55);
-            else if (matchesChosung(part, queryCho)) score = Math.max(score, 48);
-        }
-
         if (score > 0) score += Math.min(cat.depth, 6);
         return score;
     }
 
     if (name === q) score = 100;
     else if (name.includes(q) || q.includes(name)) score = 80;
-    else if (path.includes(q)) score = 55;
 
     for (const tag of hashtags) {
         if (tag === q) score = Math.max(score, 98);
@@ -421,7 +421,6 @@ function scoreCategoryMatch(
         if (!t) continue;
         if (name === t) score = Math.max(score, 95);
         else if (name.includes(t) || t.includes(name)) score = Math.max(score, 75);
-        else if (path.includes(t)) score = Math.max(score, 45);
         for (const tag of hashtags) {
             if (tag === t) score = Math.max(score, 96);
             else if (tag.includes(t) || t.includes(tag)) score = Math.max(score, 82);
@@ -437,133 +436,6 @@ function scoreCategoryMatch(
 }
 
 type FlatCategory = InventoryCategory & { depth: number; pathLabel: string };
-
-type MiniOrgNode = {
-    id: string;
-    name: string;
-    selectable: boolean;
-    uncategorized?: boolean;
-    children: MiniOrgNode[];
-};
-
-const MINI_ORG_CARD_HEIGHT = 34;
-const MINI_ORG_GUTTER = 14;
-const MINI_ORG_ELBOW = MINI_ORG_CARD_HEIGHT / 2;
-/** 한눈에 보이도록 표시 단수 상한 (말단 포함) */
-const MINI_ORG_MAX_LEVELS = 3;
-
-function miniOrgTreeDepth(node: MiniOrgNode): number {
-    if (node.children.length === 0) return 1;
-    return 1 + Math.max(...node.children.map(miniOrgTreeDepth));
-}
-
-/** 상단부터 잘라 최대 단수 이하로 */
-function trimMiniOrgFromTop(node: MiniOrgNode, maxLevels: number): MiniOrgNode[] {
-    if (miniOrgTreeDepth(node) <= maxLevels) return [node];
-    if (node.children.length === 0) return [node];
-    return node.children.flatMap((child) => trimMiniOrgFromTop(child, maxLevels));
-}
-
-/**
- * 가로 스크롤을 줄이기 위해 공통 1단계 생략 + 최대 3단으로 압축
- */
-function compressMiniOrgForest(forest: MiniOrgNode[]): MiniOrgNode[] {
-    if (forest.length === 0) return [];
-    let next = forest;
-    // 단일 루트(공통 상위)는 1단계 생략
-    if (next.length === 1 && next[0].children.length > 0) {
-        next = next[0].children;
-    }
-    return next.flatMap((node) => trimMiniOrgFromTop(node, MINI_ORG_MAX_LEVELS));
-}
-
-/** 제안된 말단 + 조상만으로 미니 조직도 트리 구성 */
-function buildMiniOrgForest(
-    flatCategories: FlatCategory[],
-    leafIds: string[]
-): MiniOrgNode[] {
-    if (leafIds.length === 0) return [];
-    const byId = new Map(flatCategories.map((c) => [c.id, c]));
-    const leafSet = new Set(leafIds);
-    const keep = new Set<string>();
-    for (const id of leafIds) {
-        let cur: string | null | undefined = id;
-        while (cur) {
-            keep.add(cur);
-            cur = byId.get(cur)?.parentId ?? null;
-        }
-    }
-
-    const children = new Map<string | null, FlatCategory[]>();
-    for (const cat of flatCategories) {
-        if (!keep.has(cat.id)) continue;
-        const parentInKeep =
-            cat.parentId && keep.has(cat.parentId) ? cat.parentId : null;
-        const list = children.get(parentInKeep) ?? [];
-        list.push(cat);
-        children.set(parentInKeep, list);
-    }
-    for (const list of children.values()) {
-        list.sort(
-            (a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, "ko")
-        );
-    }
-
-    const walk = (parentId: string | null): MiniOrgNode[] =>
-        (children.get(parentId) ?? []).map((cat) => ({
-            id: cat.id,
-            name: cat.name,
-            selectable: leafSet.has(cat.id),
-            uncategorized: isInventoryUncategorizedCategory(cat),
-            children: walk(cat.id),
-        }));
-
-    return compressMiniOrgForest(walk(null));
-}
-
-function MiniOrgBranchRow({
-    isFirst,
-    isLast,
-    showSpine,
-    children,
-}: {
-    isFirst: boolean;
-    isLast: boolean;
-    showSpine: boolean;
-    children: ReactNode;
-}) {
-    return (
-        <div className={`relative ${isLast ? "" : "pb-2"}`}>
-            <div
-                className="absolute left-0 top-0 bottom-0 pointer-events-none"
-                style={{ width: MINI_ORG_GUTTER }}
-                aria-hidden
-            >
-                {showSpine &&
-                    (isFirst && isLast ? null : isFirst ? (
-                        <div
-                            className="absolute left-0 w-px bg-gray-300"
-                            style={{ top: MINI_ORG_ELBOW, bottom: 0 }}
-                        />
-                    ) : isLast ? (
-                        <div
-                            className="absolute left-0 top-0 w-px bg-gray-300"
-                            style={{ height: MINI_ORG_ELBOW }}
-                        />
-                    ) : (
-                        <div className="absolute left-0 top-0 bottom-0 w-px bg-gray-300" />
-                    ))}
-                <div
-                    className="absolute left-0 right-0 h-px bg-gray-300"
-                    style={{ top: MINI_ORG_ELBOW }}
-                />
-            </div>
-            <div className="min-w-0" style={{ paddingLeft: MINI_ORG_GUTTER }}>
-                {children}
-            </div>
-        </div>
-    );
-}
 
 function UncategorizedCategoryChip({
     id,
@@ -601,87 +473,66 @@ function UncategorizedCategoryChip({
     );
 }
 
-function MiniOrgNodeView({
-    node,
-    selectedId,
+function CategorySuggestionCard({
+    category,
+    categories,
+    selected,
     disabled,
     onSelect,
 }: {
-    node: MiniOrgNode;
-    selectedId: string;
+    category: FlatCategory;
+    categories: InventoryCategory[];
+    selected: boolean;
     disabled: boolean;
     onSelect: (id: string) => void;
 }) {
-    const isSelected = selectedId === node.id;
-    const hasChildren = node.children.length > 0;
-
-    if (node.uncategorized && !hasChildren) {
-        return (
-            <UncategorizedCategoryChip
-                id={node.id}
-                name={node.name}
-                selected={isSelected}
-                disabled={disabled}
-                onSelect={onSelect}
-            />
-        );
-    }
+    const appearance = resolveInventoryCategoryImage(categories, category.id);
+    const imagePath =
+        (appearance.sourceCategoryId
+            ? categories.find((c) => c.id === appearance.sourceCategoryId)
+                  ?.imagePath
+            : null) || category.imagePath;
+    const imageUrl = appearance.url || category.imageUrl;
+    const hasImage = !!(imageUrl || imagePath);
 
     return (
-        <div className="flex items-start">
-            <div className="relative shrink-0">
-                <button
-                    type="button"
-                    disabled={disabled || !node.selectable}
-                    title={node.name}
-                    onClick={() => {
-                        if (!node.selectable || disabled) return;
-                        onSelect(isSelected ? "" : node.id);
-                    }}
-                    style={{ height: MINI_ORG_CARD_HEIGHT }}
-                    className={`rounded-lg border px-2 min-w-[72px] max-w-[104px] text-center flex items-center justify-center transition-all duration-150 ${
-                        node.selectable
-                            ? isSelected
-                                ? "border-gray-900 bg-gray-900 text-white shadow-sm cursor-pointer"
-                                : "border-gray-200 bg-white text-gray-900 hover:border-gray-400 hover:bg-gray-50 cursor-pointer"
-                            : "border-transparent bg-white/70 text-gray-500 cursor-default"
-                    } disabled:opacity-50`}
-                >
-                    <span className="font-medium text-[11px] leading-tight truncate w-full">
-                        {node.name}
-                    </span>
-                </button>
-                {hasChildren && (
-                    <div
-                        className="absolute left-full h-px bg-gray-300 pointer-events-none"
-                        style={{ top: MINI_ORG_ELBOW, width: MINI_ORG_GUTTER }}
-                        aria-hidden
+        <button
+            type="button"
+            disabled={disabled}
+            title={category.pathLabel}
+            onClick={() => onSelect(selected ? "" : category.id)}
+            className={`flex min-w-0 items-center gap-2 rounded-xl border px-2 py-2 text-left transition-colors disabled:opacity-50 ${
+                selected
+                    ? "border-gray-900 bg-gray-900 text-white shadow-sm"
+                    : "border-gray-200 bg-white text-gray-900 hover:border-gray-400 hover:bg-gray-50"
+            }`}
+        >
+            <div
+                className={`flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg ${
+                    selected ? "bg-white/15" : "bg-gray-100"
+                }`}
+            >
+                {hasImage ? (
+                    <InventorySignedImage
+                        src={imageUrl}
+                        storagePath={imagePath}
+                        alt={category.name}
+                        className="h-full w-full object-contain"
                     />
+                ) : (
+                    <span
+                        className={`text-[10px] ${
+                            selected ? "text-white/50" : "text-gray-300"
+                        }`}
+                    >
+                        —
+                    </span>
                 )}
             </div>
-            {hasChildren && (
-                <div
-                    className="flex flex-col"
-                    style={{ marginLeft: MINI_ORG_GUTTER }}
-                >
-                    {node.children.map((child, index) => (
-                        <MiniOrgBranchRow
-                            key={child.id}
-                            isFirst={index === 0}
-                            isLast={index === node.children.length - 1}
-                            showSpine={node.children.length > 1}
-                        >
-                            <MiniOrgNodeView
-                                node={child}
-                                selectedId={selectedId}
-                                disabled={disabled}
-                                onSelect={onSelect}
-                            />
-                        </MiniOrgBranchRow>
-                    ))}
-                </div>
-            )}
-        </div>
+            <span className="min-w-0 flex-1 truncate text-xs font-medium leading-snug">
+                {category.name}
+            </span>
+        </button>
     );
 }
 
@@ -766,8 +617,10 @@ export default function InventoryItemForm({
     disabled = false,
     onPickFile,
 }: InventoryItemFormProps) {
+    const { showError } = useToast();
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [categoryTreeOpen, setCategoryTreeOpen] = useState(true);
+    const [photoAreaHovered, setPhotoAreaHovered] = useState(false);
     const flatCategories = flattenInventoryCategories(categories);
     const visibleExisting = values.existingPhotos.filter(
         (p) => !values.removePhotoIds.includes(p.id)
@@ -794,7 +647,7 @@ export default function InventoryItemForm({
         [categories]
     );
 
-    const suggestedOrgForest = useMemo(() => {
+    const suggestedLeaves = useMemo(() => {
         const query = values.name.trim();
         const parentIds = new Set(
             flatCategories.map((c) => c.parentId).filter((id): id is string => !!id)
@@ -810,17 +663,20 @@ export default function InventoryItemForm({
 
         // 자재명 없으면 「미분류」만 박스에 표시
         if (query.length < 1) {
-            if (!uncategorizedFlat) return [];
-            return buildMiniOrgForest(flatCategories, [uncategorizedFlat.id]);
+            return uncategorizedFlat ? [uncategorizedFlat] : [];
         }
 
         // 말단(하위 없는) 카테고리만 제안 — 미분류는 항상 포함
         const scored = flatCategories
-            .filter((cat) => !parentIds.has(cat.id) || isInventoryUncategorizedCategory(cat))
+            .filter(
+                (cat) =>
+                    !parentIds.has(cat.id) || isInventoryUncategorizedCategory(cat)
+            )
             .map((cat) => {
-                const hashtags = resolveInventoryCategoryFormHashtags(cat, categories).map(
-                    (tag) => tag.label
-                );
+                const hashtags = resolveInventoryCategoryFormHashtags(
+                    cat,
+                    categories
+                ).map((tag) => tag.label);
                 const base = scoreCategoryMatch(query, cat, hashtags);
                 const score = isInventoryUncategorizedCategory(cat)
                     ? Math.max(base, 1)
@@ -841,14 +697,56 @@ export default function InventoryItemForm({
         ) {
             leaves.push(uncategorizedFlat);
         }
-        return buildMiniOrgForest(
-            flatCategories,
-            leaves.map((c) => c.id)
-        );
+        return leaves;
     }, [categories, flatCategories, uncategorizedCategory, values.name]);
 
-    const uncategorizedRoots = suggestedOrgForest.filter((n) => n.uncategorized);
-    const categoryTreeRoots = suggestedOrgForest.filter((n) => !n.uncategorized);
+    // 선택됨: 선택 카테고리 고정 표시.
+    // 자재명이 선택명과 같거나 비면 선택만, 다른 검색어면 선택 아래 검색 결과 나열.
+    const visibleSuggestions = (() => {
+        if (!values.categoryId) return suggestedLeaves;
+
+        const selected =
+            suggestedLeaves.find((c) => c.id === values.categoryId) ??
+            flatCategories.find((c) => c.id === values.categoryId) ??
+            null;
+        if (!selected) return suggestedLeaves;
+
+        const query = values.name.trim();
+        const nameMatchesSelected =
+            !query ||
+            normalizeCategoryText(query) ===
+                normalizeCategoryText(selected.name);
+
+        if (nameMatchesSelected) return [selected];
+
+        const others = suggestedLeaves.filter(
+            (c) => c.id !== values.categoryId
+        );
+        return [selected, ...others];
+    })();
+    const selectedSuggestion =
+        values.categoryId
+            ? visibleSuggestions.find((c) => c.id === values.categoryId) ?? null
+            : null;
+    const restSuggestions = visibleSuggestions.filter(
+        (c) => c.id !== values.categoryId
+    );
+    const uncategorizedSuggestions = restSuggestions.filter((c) =>
+        isInventoryUncategorizedCategory(c)
+    );
+    const otherLeafSuggestions = restSuggestions.filter(
+        (c) => !isInventoryUncategorizedCategory(c)
+    );
+    const selectedLeafSuggestion =
+        selectedSuggestion &&
+        !isInventoryUncategorizedCategory(selectedSuggestion)
+            ? selectedSuggestion
+            : null;
+    const selectedUncategorized =
+        selectedSuggestion &&
+        isInventoryUncategorizedCategory(selectedSuggestion)
+            ? selectedSuggestion
+            : null;
 
     const patch = (partial: Partial<InventoryItemFormValues>) => {
         onChange({ ...values, ...partial });
@@ -892,7 +790,6 @@ export default function InventoryItemForm({
                           : s
                   )
                 : values.stocks;
-        setCategoryTreeOpen(false);
         patch({
             categoryId,
             // 카테고리 선택 시 자재명을 해당 카테고리명으로 맞춤 (미분류는 제외)
@@ -991,17 +888,47 @@ export default function InventoryItemForm({
         patch({ stocks: values.stocks.filter((_, i) => i !== index) });
     };
 
-    const handleFiles = (fileList: FileList | null) => {
-        if (!fileList || fileList.length === 0) return;
-        const files = Array.from(fileList);
+    const appendImageFiles = (incoming: File[]) => {
+        const images = incoming.filter((file) => file.type.startsWith("image/"));
+        if (images.length === 0) {
+            if (incoming.length > 0) showError("이미지만 첨부할 수 있습니다.");
+            return;
+        }
+        if (images.length < incoming.length) {
+            showError("이미지 외 파일은 제외하고 첨부했습니다.");
+        }
         patch({
-            newPhotos: [...values.newPhotos, ...files],
+            newPhotos: [...values.newPhotos, ...images],
             newPreviews: [
                 ...values.newPreviews,
-                ...files.map((f) => URL.createObjectURL(f)),
+                ...images.map((f) => URL.createObjectURL(f)),
             ],
         });
     };
+
+    const handleFiles = (fileList: FileList | null) => {
+        if (!fileList || fileList.length === 0) return;
+        appendImageFiles(Array.from(fileList));
+    };
+
+    const { dragging: photoDragging, dropHandlers: photoDropHandlers } =
+        useReceiptDropTarget((files) => {
+            if (disabled) return;
+            appendImageFiles(files);
+        }, disabled);
+
+    useReceiptPasteAndDropGuard((files) => {
+        if (disabled || !photoAreaHovered) return false;
+        const images = files
+            .filter((file) => file.type.startsWith("image/"))
+            .map(nameCapturedImage);
+        if (images.length === 0) {
+            showError("이미지만 첨부할 수 있습니다.");
+            return true;
+        }
+        appendImageFiles(images);
+        return true;
+    }, !disabled);
 
     const removeNewPhoto = (index: number) => {
         URL.revokeObjectURL(values.newPreviews[index]);
@@ -1010,6 +937,9 @@ export default function InventoryItemForm({
             newPreviews: values.newPreviews.filter((_, i) => i !== index),
         });
     };
+
+    const hasAnyPhoto =
+        visibleExisting.length > 0 || values.newPreviews.length > 0;
 
     return (
         <div className="flex flex-col gap-3">
@@ -1059,7 +989,7 @@ export default function InventoryItemForm({
                     )}
 
                     {(!selectedCategory || categoryTreeOpen) &&
-                        (suggestedOrgForest.length === 0 ? (
+                        (visibleSuggestions.length === 0 ? (
                             <p className="text-sm text-gray-400 py-2">
                                 {values.name.trim()
                                     ? "관련 카테고리가 없습니다. 「미분류」를 선택하세요."
@@ -1067,32 +997,59 @@ export default function InventoryItemForm({
                             </p>
                         ) : (
                             <div className="flex flex-col gap-2.5 py-0.5">
-                                {uncategorizedRoots.map((root) => (
+                                {selectedUncategorized && (
                                     <UncategorizedCategoryChip
-                                        key={root.id}
-                                        id={root.id}
-                                        name={root.name}
-                                        selected={values.categoryId === root.id}
+                                        id={selectedUncategorized.id}
+                                        name={selectedUncategorized.name}
+                                        selected
                                         disabled={disabled}
                                         onSelect={applyCategoryId}
                                     />
-                                ))}
-                                {uncategorizedRoots.length > 0 &&
-                                    categoryTreeRoots.length > 0 && (
+                                )}
+                                {selectedLeafSuggestion && (
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <CategorySuggestionCard
+                                            category={selectedLeafSuggestion}
+                                            categories={categories}
+                                            selected
+                                            disabled={disabled}
+                                            onSelect={applyCategoryId}
+                                        />
+                                    </div>
+                                )}
+                                {(uncategorizedSuggestions.length > 0 ||
+                                    otherLeafSuggestions.length > 0) &&
+                                    (selectedUncategorized ||
+                                        selectedLeafSuggestion) && (
                                         <div
                                             className="border-t border-gray-200/80"
                                             aria-hidden
                                         />
                                     )}
-                                {categoryTreeRoots.map((root) => (
-                                    <MiniOrgNodeView
-                                        key={root.id}
-                                        node={root}
-                                        selectedId={values.categoryId}
+                                {uncategorizedSuggestions.map((cat) => (
+                                    <UncategorizedCategoryChip
+                                        key={cat.id}
+                                        id={cat.id}
+                                        name={cat.name}
+                                        selected={false}
                                         disabled={disabled}
                                         onSelect={applyCategoryId}
                                     />
                                 ))}
+                                {otherLeafSuggestions.length > 0 && (
+                                    <div className="grid grid-cols-2 gap-2">
+                                        {otherLeafSuggestions.map((cat) => (
+                                            <CategorySuggestionCard
+                                                key={cat.id}
+                                                category={cat}
+                                                categories={categories}
+                                                selected={false}
+                                                disabled={disabled}
+                                                onSelect={applyCategoryId}
+                                            />
+                                        ))}
+                                    </div>
+                                )}
                             </div>
                         ))}
                 </div>
@@ -1385,69 +1342,139 @@ export default function InventoryItemForm({
 
             <div>
                 <p className="text-sm font-medium text-gray-700 mb-2">사진</p>
-                <div className="flex flex-wrap gap-2 mb-2">
-                    {visibleExisting.map((photo) => (
-                        <div key={photo.id} className="relative h-16 w-16">
-                            <img
-                                src={photo.url}
-                                alt=""
-                                className="h-16 w-16 rounded-lg object-contain border border-gray-200 bg-gray-50"
-                            />
-                            <button
-                                type="button"
-                                disabled={disabled}
-                                className="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-gray-900 text-white text-xs disabled:opacity-50"
-                                onClick={() =>
-                                    patch({
-                                        removePhotoIds: [...values.removePhotoIds, photo.id],
-                                    })
-                                }
-                            >
-                                ×
-                            </button>
-                        </div>
-                    ))}
-                    {values.newPreviews.map((url, index) => (
-                        <div key={url} className="relative h-16 w-16">
-                            <img
-                                src={url}
-                                alt=""
-                                className="h-16 w-16 rounded-lg object-contain border border-gray-200 bg-gray-50"
-                            />
-                            <button
-                                type="button"
-                                disabled={disabled}
-                                className="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-gray-900 text-white text-xs disabled:opacity-50"
-                                onClick={() => removeNewPhoto(index)}
-                            >
-                                ×
-                            </button>
-                        </div>
-                    ))}
-                </div>
                 <input
                     ref={fileInputRef}
                     type="file"
                     accept="image/*"
                     multiple
                     className="hidden"
+                    disabled={disabled}
                     onChange={(e) => {
                         handleFiles(e.target.files);
                         e.target.value = "";
                     }}
                 />
-                <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={disabled}
+                <div
+                    className={`relative w-full overflow-hidden rounded-xl bg-gray-50 transition-[outline-color,background-color] ${
+                        photoDragging
+                            ? `bg-blue-50 ${RECEIPT_DRAG_OVER_CLASS}`
+                            : photoAreaHovered && !disabled
+                              ? "pointer-fine:outline-2 pointer-fine:outline-blue-400"
+                              : "outline-2 outline-transparent"
+                    } ${disabled ? "opacity-60" : "cursor-pointer"}`}
+                    onPointerEnter={(e) => {
+                        if (e.pointerType === "mouse" && !disabled) {
+                            setPhotoAreaHovered(true);
+                        }
+                    }}
+                    onPointerLeave={() => setPhotoAreaHovered(false)}
                     onClick={() => {
+                        if (disabled) return;
                         onPickFile?.();
                         fileInputRef.current?.click();
                     }}
+                    {...(disabled ? {} : photoDropHandlers)}
                 >
-                    + 사진 추가
-                </Button>
+                    {hasAnyPhoto ? (
+                        <div className="flex flex-wrap gap-2 p-3">
+                            {visibleExisting.map((photo) => (
+                                <div
+                                    key={photo.id}
+                                    className="relative h-16 w-16"
+                                    onClick={(e) => e.stopPropagation()}
+                                >
+                                    <img
+                                        src={photo.url}
+                                        alt=""
+                                        className="h-16 w-16 rounded-lg object-contain border border-gray-200 bg-white"
+                                    />
+                                    <button
+                                        type="button"
+                                        disabled={disabled}
+                                        className="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-gray-900 text-white text-xs disabled:opacity-50"
+                                        onClick={() =>
+                                            patch({
+                                                removePhotoIds: [
+                                                    ...values.removePhotoIds,
+                                                    photo.id,
+                                                ],
+                                            })
+                                        }
+                                    >
+                                        ×
+                                    </button>
+                                </div>
+                            ))}
+                            {values.newPreviews.map((url, index) => (
+                                <div
+                                    key={url}
+                                    className="relative h-16 w-16"
+                                    onClick={(e) => e.stopPropagation()}
+                                >
+                                    <img
+                                        src={url}
+                                        alt=""
+                                        className="h-16 w-16 rounded-lg object-contain border border-gray-200 bg-white"
+                                    />
+                                    <button
+                                        type="button"
+                                        disabled={disabled}
+                                        className="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-gray-900 text-white text-xs disabled:opacity-50"
+                                        onClick={() => removeNewPhoto(index)}
+                                    >
+                                        ×
+                                    </button>
+                                </div>
+                            ))}
+                            {!disabled ? (
+                                <div className="flex h-16 min-w-[4rem] flex-1 items-center px-1">
+                                    <ReceiptDropHint active={photoAreaHovered}>
+                                        {photoDragging
+                                            ? "여기에 놓으면 첨부됩니다"
+                                            : photoAreaHovered
+                                              ? "Ctrl+V로 여기에 붙여넣기 · 끌어다 놓기"
+                                              : "끌어다 놓기 · 이 칸에 마우스를 올리고 Ctrl+V"}
+                                    </ReceiptDropHint>
+                                </div>
+                            ) : null}
+                        </div>
+                    ) : (
+                        <div className="flex min-h-[7.5rem] flex-col items-center justify-center gap-1 px-3 py-6 text-sm text-gray-400 pointer-events-none">
+                            <span>
+                                {photoDragging
+                                    ? "여기에 놓으면 첨부됩니다"
+                                    : "등록된 사진이 없습니다."}
+                            </span>
+                            {!disabled && !photoDragging ? (
+                                <ReceiptDropHint active={photoAreaHovered}>
+                                    {photoAreaHovered
+                                        ? "Ctrl+V로 여기에 붙여넣기 · 끌어다 놓기"
+                                        : "끌어다 놓기 · 이 칸에 마우스를 올리고 Ctrl+V"}
+                                </ReceiptDropHint>
+                            ) : null}
+                        </div>
+                    )}
+                    {photoDragging && hasAnyPhoto ? (
+                        <div className="absolute inset-0 flex items-center justify-center bg-blue-50/80 text-sm font-medium text-blue-600 pointer-events-none">
+                            여기에 놓으면 첨부됩니다
+                        </div>
+                    ) : null}
+                </div>
+                {!disabled ? (
+                    <div className="mt-2">
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                                onPickFile?.();
+                                fileInputRef.current?.click();
+                            }}
+                        >
+                            + 사진 추가
+                        </Button>
+                    </div>
+                ) : null}
             </div>
 
             <div className="flex flex-col gap-2">

@@ -20,7 +20,9 @@ export function useSidebarRoutes() {
     const isReportEditRoute = isReportEditByQuery || isReportEditByPath;
 
     const isScheduleRoute =
-        isMatch(PATHS.scheduleList) || isMatch(PATHS.scheduleCreate);
+        isMatch(PATHS.scheduleList) ||
+        isMatch(PATHS.scheduleCreate) ||
+        isMatch(PATHS.schedulePersonal);
     const isReportRoute =
         isMatch(PATHS.reportList) || isMatch(PATHS.reportCreate) || isReportEditRoute;
     const isTbmRoute =

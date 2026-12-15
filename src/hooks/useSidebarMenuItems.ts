@@ -21,6 +21,7 @@ export function useSidebarMenuItems(
     const scheduleSubMenuItems = useMemo<MenuItem[]>(() => {
         const items: MenuItem[] = [{ label: "일정 목록", to: PATHS.scheduleList }];
         if (stablePermissions.isAdmin) {
+            items.push({ label: "개인 일정", to: PATHS.schedulePersonal });
             items.push({ label: "일정 등록", to: PATHS.scheduleCreate });
         }
         return items;

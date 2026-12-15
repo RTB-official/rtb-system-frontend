@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
     findInventoryUncategorizedCategory,
     flattenInventoryCategories,
@@ -6,7 +6,7 @@ import {
     parseInventorySpecSortNumber,
     inventorySiteLabel,
     isInventoryUncategorizedCategory,
-    resolveInventoryCategoryImageUrl,
+    resolveInventoryCategoryImage,
     type InventoryCategory,
     type InventoryItemListRow,
     type InventoryLocation,
@@ -14,6 +14,7 @@ import {
 } from "../../../lib/inventoryApi";
 import Chip from "../../../components/ui/Chip";
 import { IconChevronRight } from "../../../components/icons/Icons";
+import InventorySignedImage from "./InventorySignedImage";
 
 interface InventoryCategoryViewProps {
     categories: InventoryCategory[];
@@ -27,6 +28,7 @@ interface InventoryCategoryViewProps {
     canManage?: boolean;
     onEditMasters?: () => void;
     onCategoriesChanged?: () => void;
+    highlightItemId?: string | null;
 }
 
 /**
@@ -309,6 +311,7 @@ export default function InventoryCategoryView({
     viewMode = "list",
     canManage = false,
     onEditMasters,
+    highlightItemId = null,
 }: InventoryCategoryViewProps) {
     const isListMode = viewMode === "list";
     const [collapsedIds, setCollapsedIds] = useState<Set<string>>(
@@ -325,6 +328,19 @@ export default function InventoryCategoryView({
             return next;
         });
     };
+
+    useEffect(() => {
+        if (!highlightItemId) return;
+        const item = items.find((i) => i.id === highlightItemId);
+        const categoryId = item?.categoryId;
+        if (!categoryId) return;
+        setCollapsedIds((prev) => {
+            if (!prev.has(categoryId)) return prev;
+            const next = new Set(prev);
+            next.delete(categoryId);
+            return next;
+        });
+    }, [highlightItemId, items]);
 
     const selectedCategory = useMemo(() => {
         if (!selectedCategoryId) return null;
@@ -448,12 +464,10 @@ export default function InventoryCategoryView({
                             }`}
                         >
                             <span className="flex min-w-0 items-center gap-2">
-                                {category.imageUrl ? (
-                                    <img
+                                {category.imageUrl || category.imagePath ? (
+                                    <InventorySignedImage
                                         src={category.imageUrl}
-                                        alt=""
-                                        loading="lazy"
-                                        decoding="async"
+                                        storagePath={category.imagePath}
                                         className={`h-7 w-7 shrink-0 rounded-md object-cover ${
                                             active ? "ring-1 ring-white/40" : ""
                                         }`}
@@ -480,11 +494,19 @@ export default function InventoryCategoryView({
                     </div>
                 ) : (
                     groups.map((group) => {
+                        const categoryImage = resolveInventoryCategoryImage(
+                            categories,
+                            group.category.id
+                        );
                         const categoryImageUrl =
-                            resolveInventoryCategoryImageUrl(
-                                categories,
-                                group.category.id
-                            ) || group.category.imageUrl;
+                            categoryImage.url || group.category.imageUrl;
+                        const categoryImagePath =
+                            (categoryImage.sourceCategoryId
+                                ? categories.find(
+                                      (c) =>
+                                          c.id === categoryImage.sourceCategoryId
+                                  )?.imagePath
+                                : null) || group.category.imagePath;
                         const visibleCards = group.cards;
                         const sectionName = group.category.name.trim();
 
@@ -498,12 +520,10 @@ export default function InventoryCategoryView({
                                             : "h-9 w-9"
                                     }`}
                                 >
-                                    {categoryImageUrl ? (
-                                        <img
+                                    {categoryImageUrl || categoryImagePath ? (
+                                        <InventorySignedImage
                                             src={categoryImageUrl}
-                                            alt=""
-                                            loading="lazy"
-                                            decoding="async"
+                                            storagePath={categoryImagePath}
                                             className="h-full w-full object-contain"
                                         />
                                     ) : null}
@@ -552,11 +572,16 @@ export default function InventoryCategoryView({
                                             const showName =
                                                 card.name.trim() !==
                                                 sectionName;
+                                            const highlighted =
+                                                highlightItemId === card.itemId;
                                             return (
                                                 <div
                                                     key={card.key}
                                                     role="button"
                                                     tabIndex={0}
+                                                    data-inventory-item-id={
+                                                        card.itemId
+                                                    }
                                                     onClick={() =>
                                                         onSelectItem(
                                                             card.itemId,
@@ -575,7 +600,11 @@ export default function InventoryCategoryView({
                                                             );
                                                         }
                                                     }}
-                                                    className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-left transition-colors hover:border-gray-300 hover:bg-gray-50 sm:gap-2 sm:px-2.5"
+                                                    className={`flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border bg-white px-2 py-1.5 text-left transition-colors hover:border-gray-300 hover:bg-gray-50 sm:gap-2 sm:px-2.5 ${
+                                                        highlighted
+                                                            ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
+                                                            : "border-gray-200"
+                                                    }`}
                                                 >
                                                     <div className="min-w-0 flex-1 overflow-hidden">
                                                         {showName ? (
@@ -646,11 +675,16 @@ export default function InventoryCategoryView({
                                             const showName =
                                                 card.name.trim() !==
                                                 sectionName;
+                                            const highlighted =
+                                                highlightItemId === card.itemId;
                                             return (
                                                 <div
                                                     key={card.key}
                                                     role="button"
                                                     tabIndex={0}
+                                                    data-inventory-item-id={
+                                                        card.itemId
+                                                    }
                                                     onClick={() =>
                                                         onSelectItem(
                                                             card.itemId,
@@ -669,20 +703,22 @@ export default function InventoryCategoryView({
                                                             );
                                                         }
                                                     }}
-                                                    className="flex cursor-pointer flex-col rounded-xl border border-gray-200 bg-white p-3 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-gray-300 hover:bg-gray-50 hover:shadow-md active:translate-y-0 active:shadow-sm"
+                                                    className={`flex cursor-pointer flex-col rounded-xl border bg-white p-3 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-gray-300 hover:bg-gray-50 hover:shadow-md active:translate-y-0 active:shadow-sm ${
+                                                        highlighted
+                                                            ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
+                                                            : "border-gray-200"
+                                                    }`}
                                                 >
                                                     <div className="flex items-center gap-2 sm:gap-3">
                                                         <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-100 sm:h-12 sm:w-12">
                                                             {card.thumbUrl ? (
-                                                                <img
+                                                                <InventorySignedImage
                                                                     src={
                                                                         card.thumbUrl
                                                                     }
                                                                     alt={
                                                                         card.name
                                                                     }
-                                                                    loading="lazy"
-                                                                    decoding="async"
                                                                     className="h-full w-full object-contain"
                                                                 />
                                                             ) : null}
