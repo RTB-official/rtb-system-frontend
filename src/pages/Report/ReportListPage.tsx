@@ -31,6 +31,7 @@ import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import Avatar from "../../components/common/Avatar";
 import ReportMultiLineTitle from "../../components/common/ReportMultiLineTitle";
 import { supabase } from "../../lib/supabase";
+import { createSignedUrl as createStorageSignedUrl } from "../../lib/fileStorage";
 import useIsMobile from "../../hooks/useIsMobile";
 
 type ReportItem = ReportListItem;
@@ -135,15 +136,13 @@ export default function ReportListPage() {
                     .single();
 
                 if (settings?.slogan_path) {
-                    const { data: signed } = await supabase.storage
-                        .from("safe-slogans")
-                        .createSignedUrl(settings.slogan_path, 60 * 60);
+                    const signedUrl = await createStorageSignedUrl("safe-slogans", settings.slogan_path, 60 * 60);
 
-                    if (signed?.signedUrl) {
+                    if (signedUrl) {
                         showSuccess({
                             message: "",
                             hideIcon: true,
-                            imageUrl: signed.signedUrl,
+                            imageUrl: signedUrl,
                             imageAlt: "안전 슬로건",
                             duration: 6000,
                         });

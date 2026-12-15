@@ -6,6 +6,11 @@ import Sidebar from "../../components/Sidebar";
 import Header from "../../components/common/Header";
 import Button from "../../components/common/Button";
 import { supabase } from "../../lib/supabase";
+import {
+  createSignedUrl as createStorageSignedUrl,
+  removeFiles as removeStorageFiles,
+  uploadFile as uploadStorageFile,
+} from "../../lib/fileStorage";
 import { useToast } from "../../components/ui/ToastProvider";
 
 export default function SafePhrasePage() {
@@ -59,16 +64,8 @@ export default function SafePhrasePage() {
 
         const path = data?.slogan_path;
         if (path) {
-          const { data: signed, error: signErr } = await supabase.storage
-            .from("safe-slogans")
-            .createSignedUrl(path, 60 * 60); // 1시간
-
-          if (signErr) {
-            console.error(signErr);
-            setSloganImage("");
-          } else {
-            setSloganImage(signed.signedUrl);
-          }
+          const signedUrl = await createStorageSignedUrl("safe-slogans", path, 60 * 60); // 1시간
+          setSloganImage(signedUrl ?? "");
         } else {
           setSloganImage("");
         }
@@ -100,29 +97,15 @@ export default function SafePhrasePage() {
 const objectPath = `global/slogan.png`;
 
 
-      // ✅ 1) 먼저 upload 시도 → 이미 있으면 update로 재시도
-      let upErr: any = null;
-
-      const uploadRes = await supabase.storage
-        .from("safe-slogans")
-        .upload(objectPath, file, {
+      // ✅ 1) 같은 경로에 덮어쓰기 (없으면 새로 올림)
+      try {
+        await uploadStorageFile("safe-slogans", objectPath, file, {
           contentType: file.type,
+          upsert: true,
         });
-
-      upErr = uploadRes.error;
-
-      // 파일이 이미 존재하면 update로 교체 업로드
-      if (upErr) {
-        const updateRes = await supabase.storage
-          .from("safe-slogans")
-          .update(objectPath, file, { contentType: file.type });
-
-        upErr = updateRes.error;
-      }
-
-      if (upErr) {
+      } catch (upErr: any) {
         console.error(upErr);
-        showError(upErr.message ?? "이미지 업로드에 실패했습니다.");
+        showError(upErr?.message ?? "이미지 업로드에 실패했습니다.");
         return;
       }
 
@@ -148,17 +131,14 @@ const objectPath = `global/slogan.png`;
       }
 
       // 3) signed url로 표시
-      const { data: signed, error: signErr } = await supabase.storage
-        .from("safe-slogans")
-        .createSignedUrl(objectPath, 60 * 60);
+      const signedUrl = await createStorageSignedUrl("safe-slogans", objectPath, 60 * 60);
 
-      if (signErr) {
-        console.error(signErr);
+      if (!signedUrl) {
         showError("이미지 표시용 URL 생성 실패");
         return;
       }
 
-      setSloganImage(signed.signedUrl);
+      setSloganImage(signedUrl);
       showSuccess("이미지가 저장되었습니다.");
     } catch (e: any) {
       console.error(e);
@@ -181,11 +161,9 @@ const objectPath = `global/slogan.png`;
       const objectPath = `global/slogan.png`;
 
       // 1) Storage 파일 삭제(없어도 에러 안 나올 수 있음)
-      const { error: delErr } = await supabase.storage
-        .from("safe-slogans")
-        .remove([objectPath]);
-
-      if (delErr) {
+      try {
+        await removeStorageFiles("safe-slogans", [objectPath]);
+      } catch (delErr) {
         console.error(delErr);
         // 파일이 없을 수도 있으니 진행은 계속
       }

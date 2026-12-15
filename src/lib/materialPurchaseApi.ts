@@ -1,4 +1,9 @@
 import { supabase } from "./supabase";
+import {
+    createSignedUrls as createStorageSignedUrls,
+    removeFiles as removeStorageFiles,
+    uploadFile as uploadStorageFile,
+} from "./fileStorage";
 import { compressReceiptImage } from "./workLogApi";
 
 const RECEIPT_BUCKET = "material-purchase-receipts";
@@ -82,7 +87,7 @@ export async function createMaterialPurchase(input: CreateMaterialPurchaseInput)
 
     const rollback = async () => {
         if (uploadedPaths.length > 0) {
-            await supabase.storage.from(RECEIPT_BUCKET).remove(uploadedPaths);
+            await removeStorageFiles(RECEIPT_BUCKET, uploadedPaths).catch((e) => console.warn("영수증 정리 실패:", e));
         }
         await supabase.from("material_purchases").delete().eq("id", purchaseId);
     };
@@ -128,13 +133,13 @@ export async function createMaterialPurchase(input: CreateMaterialPurchaseInput)
             for (const file of line.receipts) {
                 const uploadFile = await compressReceiptImage(file);
                 const path = `${user.id}/${purchaseId}/${lineId}/${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${fileExtension(uploadFile)}`;
-                const { error: uploadError } = await supabase.storage.from(RECEIPT_BUCKET).upload(path, uploadFile, {
-                    cacheControl: "3600",
-                    upsert: false,
-                    contentType: uploadFile.type || undefined,
-                });
-                if (uploadError) {
-                    throw new Error(uploadError.message || "영수증 업로드에 실패했습니다.");
+                try {
+                    await uploadStorageFile(RECEIPT_BUCKET, path, uploadFile, {
+                        cacheControl: "3600",
+                        contentType: uploadFile.type || undefined,
+                    });
+                } catch (uploadError) {
+                    throw new Error((uploadError as Error)?.message || "영수증 업로드에 실패했습니다.");
                 }
                 uploadedPaths.push(path);
                 receiptRows.push({
@@ -290,10 +295,11 @@ export async function fetchMaterialPurchaseList(): Promise<MaterialPurchaseListI
     ];
     const signedByPath = new Map<string, string>();
     if (receiptPaths.length > 0) {
-        const { data: signed } = await supabase.storage.from(RECEIPT_BUCKET).createSignedUrls(receiptPaths, 60 * 60);
-        for (const row of signed ?? []) {
-            if (row.path && row.signedUrl) signedByPath.set(row.path, row.signedUrl);
-        }
+        const signed = await createStorageSignedUrls(RECEIPT_BUCKET, receiptPaths, 60 * 60);
+        receiptPaths.forEach((path, i) => {
+            const url = signed[i];
+            if (url) signedByPath.set(path, url);
+        });
     }
 
     const items: MaterialPurchaseListItem[] = [];
@@ -483,8 +489,11 @@ export async function deleteMaterialPurchaseLine(item: {
 
     const paths = (receipts ?? []).map((receipt) => receipt.storage_path).filter(Boolean);
     if (paths.length > 0) {
-        const { error: storageError } = await supabase.storage.from(RECEIPT_BUCKET).remove(paths);
-        if (storageError) throw new Error(storageError.message || "영수증 파일 삭제에 실패했습니다.");
+        try {
+            await removeStorageFiles(RECEIPT_BUCKET, paths);
+        } catch (storageError) {
+            throw new Error((storageError as Error)?.message || "영수증 파일 삭제에 실패했습니다.");
+        }
     }
 
     const { error: lineError } = await supabase.from("material_purchase_lines").delete().eq("id", item.lineId);
@@ -590,10 +599,11 @@ export async function fetchMaterialPurchaseDetail(
     ];
     const signedByPath = new Map<string, string>();
     if (receiptPaths.length > 0) {
-        const { data: signed } = await supabase.storage.from(RECEIPT_BUCKET).createSignedUrls(receiptPaths, 60 * 60);
-        for (const row of signed ?? []) {
-            if (row.path && row.signedUrl) signedByPath.set(row.path, row.signedUrl);
-        }
+        const signed = await createStorageSignedUrls(RECEIPT_BUCKET, receiptPaths, 60 * 60);
+        receiptPaths.forEach((path, i) => {
+            const url = signed[i];
+            if (url) signedByPath.set(path, url);
+        });
     }
 
     const detailLines: MaterialPurchaseLineDetail[] = lines.map((line) => {
@@ -767,12 +777,14 @@ async function uploadReceiptFiles(userId: string, purchaseId: string, lineId: st
         for (const file of files) {
             const uploadFile = await compressReceiptImage(file);
             const path = `${userId}/${purchaseId}/${lineId}/${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${fileExtension(uploadFile)}`;
-            const { error: uploadError } = await supabase.storage.from(RECEIPT_BUCKET).upload(path, uploadFile, {
-                cacheControl: "3600",
-                upsert: false,
-                contentType: uploadFile.type || undefined,
-            });
-            if (uploadError) throw new Error(uploadError.message || "영수증 업로드에 실패했습니다.");
+            try {
+                await uploadStorageFile(RECEIPT_BUCKET, path, uploadFile, {
+                    cacheControl: "3600",
+                    contentType: uploadFile.type || undefined,
+                });
+            } catch (uploadError) {
+                throw new Error((uploadError as Error)?.message || "영수증 업로드에 실패했습니다.");
+            }
             uploadedPaths.push(path);
             receiptRows.push({
                 line_id: lineId,
@@ -786,7 +798,7 @@ async function uploadReceiptFiles(userId: string, purchaseId: string, lineId: st
         if (receiptError) throw new Error(receiptError.message || "영수증 저장에 실패했습니다.");
     } catch (error) {
         if (uploadedPaths.length > 0) {
-            await supabase.storage.from(RECEIPT_BUCKET).remove(uploadedPaths);
+            await removeStorageFiles(RECEIPT_BUCKET, uploadedPaths).catch((e) => console.warn("영수증 정리 실패:", e));
         }
         throw error instanceof Error ? error : new Error("영수증 저장에 실패했습니다.");
     }
@@ -797,8 +809,11 @@ export async function deleteMaterialPurchaseReceipt(receipt: {
     storagePath: string;
 }): Promise<void> {
     if (receipt.storagePath) {
-        const { error: storageError } = await supabase.storage.from(RECEIPT_BUCKET).remove([receipt.storagePath]);
-        if (storageError) throw new Error(storageError.message || "영수증 파일 삭제에 실패했습니다.");
+        try {
+            await removeStorageFiles(RECEIPT_BUCKET, [receipt.storagePath]);
+        } catch (storageError) {
+            throw new Error((storageError as Error)?.message || "영수증 파일 삭제에 실패했습니다.");
+        }
     }
     const { error } = await supabase.from("material_purchase_receipts").delete().eq("id", receipt.id);
     if (error) throw new Error(error.message || "영수증 삭제에 실패했습니다.");
@@ -879,8 +894,11 @@ export async function updateMaterialPurchase(input: UpdateMaterialPurchaseInput)
     if (removed.length > 0) {
         const paths = removed.map((receipt) => receipt.storage_path).filter(Boolean);
         if (paths.length > 0) {
-            const { error: storageError } = await supabase.storage.from(RECEIPT_BUCKET).remove(paths);
-            if (storageError) throw new Error(storageError.message || "영수증 파일 삭제에 실패했습니다.");
+            try {
+                await removeStorageFiles(RECEIPT_BUCKET, paths);
+            } catch (storageError) {
+                throw new Error((storageError as Error)?.message || "영수증 파일 삭제에 실패했습니다.");
+            }
         }
         const { error: deleteError } = await supabase
             .from("material_purchase_receipts")

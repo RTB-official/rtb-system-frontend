@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { downloadFile } from "./fileStorage";
 
 export type InvoiceExcelFieldMappings = {
     /** cells 주소에 시트를 생략했을 때 사용 */
@@ -79,13 +80,11 @@ export async function fetchActiveInvoiceExcelTemplateBySlug(
 export async function downloadInvoiceExcelTemplateArrayBuffer(
     storagePath: string
 ): Promise<ArrayBuffer> {
-    const { data: blob, error } = await supabase.storage
-        .from(BUCKET)
-        .download(storagePath);
-
-    if (error) {
+    try {
+        const blob = await downloadFile(BUCKET, storagePath);
+        return await blob.arrayBuffer();
+    } catch (error) {
         console.error("인보이스 엑셀 템플릿 다운로드 실패:", error);
         throw error;
     }
-    return await blob.arrayBuffer();
 }
