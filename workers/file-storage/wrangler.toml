@@ -14,4 +14,4 @@ bucket_name = "rtb-system-files"
 [vars]
 SUPABASE_URL = "https://kojdzbhewqjxdqfplqzj.supabase.co"
 # 화면이 열리는 주소. 한 칸의 * 는 점 없는 글자와 맞는다.
-ALLOWED_ORIGINS = "https://rtb-system.vercel.app,https://rtb-system-frontend.pages.dev,https://*.rtb-system-frontend.pages.dev,https://rtb-system-*-kangminjis-projects.vercel.app,http://localhost:5173,http://localhost:5193"
+ALLOWED_ORIGINS = "https://rtb-kor.com,https://rtb-system.vercel.app,https://rtb-system-frontend.pages.dev,https://*.rtb-system-frontend.pages.dev,https://rtb-system-*-kangminjis-projects.vercel.app,http://localhost:5173,http://localhost:5193"
