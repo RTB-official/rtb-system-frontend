@@ -1,5 +1,6 @@
 // src/lib/reportPdfData.ts
 import { supabase } from "./supabase";
+import { createSignedUrl } from "./fileStorage";
 
 export type PdfWorkLog = Record<string, any>;
 
@@ -185,21 +186,9 @@ export async function getReportPdfData(workLogId: number) {
             try {
                 const bucketName = r.storage_bucket || "work-log-recipts";
                 
-                // signed URL 우선 시도 (private bucket의 경우)
-                const { data: signedUrlData, error: signedUrlError } = await supabase.storage
-                    .from(bucketName)
-                    .createSignedUrl(storagePath, 60 * 60 * 24 * 365); // 1년 유효
-                
-                if (signedUrlError) {
-                    console.error("Error creating signed URL:", signedUrlError);
-                    // signed URL 실패 시 public URL 시도
-                    const { data: urlData } = await supabase.storage
-                        .from(bucketName)
-                        .getPublicUrl(storagePath);
-                    fileUrl = urlData?.publicUrl || null;
-                } else {
-                    fileUrl = signedUrlData?.signedUrl || null;
-                }
+                // 보기 주소 (1년 유효). R2 로 옮긴 버킷이면 파일 Worker 가, 아니면 Supabase 가 만든다.
+                fileUrl = await createSignedUrl(bucketName, storagePath, 60 * 60 * 24 * 365);
+                if (!fileUrl) console.error("Error creating signed URL:", bucketName, storagePath);
                 
                 // 디버깅: 생성된 URL 로그
                 if (process.env.NODE_ENV === 'development') {

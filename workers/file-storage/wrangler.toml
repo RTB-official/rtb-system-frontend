@@ -1,0 +1,17 @@
+# R2 버킷이 있는 Cloudflare 계정에 올린다(사이트가 있는 계정과 다르다).
+# 비밀값은 여기에 적지 않는다 — wrangler secret put 으로 넣는다(README 참고).
+name = "rtb-file-storage"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+# 주소는 <이름>.workers.dev 하나만 쓴다. 버전마다 생기는 미리보기 주소는 끈다.
+workers_dev = true
+preview_urls = false
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "rtb-system-files"
+
+[vars]
+SUPABASE_URL = "https://kojdzbhewqjxdqfplqzj.supabase.co"
+# 화면이 열리는 주소. 한 칸의 * 는 점 없는 글자와 맞는다.
+ALLOWED_ORIGINS = "https://rtb-system.vercel.app,https://rtb-system-frontend.pages.dev,https://*.rtb-system-frontend.pages.dev,https://rtb-system-*-kangminjis-projects.vercel.app,http://localhost:5173,http://localhost:5193"
