@@ -20,6 +20,24 @@ const supabasePublic = createClient(supabaseUrl, supabaseAnonKey, {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * 로그인 전: 아이디로 로그인용 이메일 하나만 받는다 (DB 함수 get_login_email).
+ * 예전에는 로그인 안 한 사람이 profiles 표를 통째로 읽을 수 있었다 (2026-12-16 막음).
+ * DB 함수가 아직 없으면(PGRST202) 옛 조회로 한 번 더 — SQL 을 다 돌린 뒤 이 대체 경로는 지워도 된다.
+ */
+async function lookupLoginEmail(username: string): Promise<{ email: string | null; error: unknown }> {
+  const rpc = await supabasePublic.rpc("get_login_email", { p_username: username });
+  if (!rpc.error) return { email: typeof rpc.data === "string" && rpc.data ? rpc.data : null, error: null };
+  if ((rpc.error as { code?: string }).code !== "PGRST202") return { email: null, error: rpc.error };
+
+  const exact = await supabasePublic.from("profiles").select("email").eq("username", username).maybeSingle();
+  if (exact.error) return { email: null, error: exact.error };
+  if (exact.data?.email) return { email: exact.data.email, error: null };
+  const prefixed = await supabasePublic.from("profiles").select("email").like("username", `${username}_%`).limit(1);
+  if (prefixed.error) return { email: null, error: prefixed.error };
+  return { email: prefixed.data?.[0]?.email ?? null, error: null };
+}
+
 type Profile = {
   id: string;
   email: string | null;
@@ -98,19 +116,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (error || !data) {
         console.error("profiles 조회 실패:", error);
 
-        // 세션 저장소 전환/토큰 갱신 직후 authenticated 클라이언트가
-        // 일시적으로 profile을 못 읽는 경우가 있어, 로그인 공개 조회 정책으로 한 번 더 확인한다.
-        const { data: publicProfile, error: publicError } = await supabasePublic
+        // 세션 저장소 전환/토큰 갱신 직후 잠깐 못 읽는 경우가 있어 조금 기다렸다 한 번 더 읽는다.
+        // (예전에는 로그인 안 한 상태의 공개 조회로 대신 읽었지만, 그 공개 조회는 막았다.)
+        await sleep(800);
+        const { data: retryProfile, error: retryError } = await supabase
           .from("profiles")
           .select("id, email, username, name, role, position, department")
           .eq("id", userId)
           .maybeSingle();
 
-        if (publicProfile && !publicError) {
-          return applyProfile(publicProfile);
+        if (retryProfile && !retryError) {
+          return applyProfile(retryProfile);
         }
 
-        console.error("profiles 공개 fallback 조회 실패:", publicError);
+        console.error("profiles 다시 읽기 실패:", retryError);
         setProfile(null);
         return null;
       }
@@ -175,17 +194,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         const p = await loadProfile(userId);
         if (!p) {
-          const { data: profileByEmail } = await supabasePublic
-            .from("profiles")
-            .select("id, email, username, name, role, position, department")
-            .eq("id", userId)
-            .maybeSingle();
-
-          if (profileByEmail) {
-            const fallbackProfile = applyProfile(profileByEmail);
-            return { ok: true, role: fallbackProfile.role ?? undefined };
-          }
-
           return { ok: false, message: "프로필 정보를 불러오지 못했습니다." };
         }
 
@@ -195,67 +203,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       async signInWithUsername(username, password) {
         const trimmedUsername = username.trim();
 
-        // username으로 profiles 테이블에서 email 찾기
-        // username이 "brian.ko_01b7a9" 형식으로 저장되어 있을 수 있으므로
-        // 정확히 일치하거나, 입력한 username으로 시작하는 경우를 모두 확인
-        let profile: any = null;
-        let profileError: any = null;
-
+        // 아이디로 로그인용 이메일 찾기. 저장된 아이디가 "brian.ko_01b7a9" 처럼 뒤에 꼬리가 붙어 있어도
+        // 입력한 "brian.ko" 로 찾는다 (정확히 같은 것 먼저) — DB 함수 get_login_email 이 처리한다.
+        let lookup: { email: string | null; error: unknown };
         try {
-          const res1 = await supabasePublic
-            .from("profiles")
-            .select("id, email, name, username, role, position, department")
-            .eq("username", trimmedUsername)
-            .maybeSingle();
-
-          profile = res1.data;
-          profileError = res1.error;
+          lookup = await lookupLoginEmail(trimmedUsername);
         } catch (e: any) {
           // AbortError면 1회 재시도
-          if (e?.name === "AbortError") {
-            const res2 = await supabasePublic
-              .from("profiles")
-              .select("id, email, name, username, role, position, department")
-              .eq("username", trimmedUsername)
-              .maybeSingle();
-
-            profile = res2.data;
-            profileError = res2.error;
-          } else {
-            throw e;
-          }
+          if (e?.name !== "AbortError") throw e;
+          lookup = await lookupLoginEmail(trimmedUsername);
         }
 
-
-
-        // 정확히 일치하는 경우가 없으면, username으로 시작하는 경우 찾기
-        if (!profile && !profileError) {
-          const { data: profiles, error: searchError } = await supabasePublic
-            .from("profiles")
-            .select("id, email, name, username, role, position, department")
-            .like("username", `${trimmedUsername}_%`)
-            .limit(1);
-
-          if (!searchError && profiles && profiles.length > 0) {
-            profile = profiles[0];
-          } else if (searchError) {
-            profileError = searchError;
-          }
-        }
-
-
-        if (profileError) {
-          console.error("username lookup error:", profileError);
+        if (lookup.error) {
+          console.error("username lookup error:", lookup.error);
           return { ok: false, message: "사용자명 조회 중 오류가 발생했습니다." };
         }
 
-        if (!profile || !profile.email) {
+        if (!lookup.email) {
           return { ok: false, message: `사용자명 "${trimmedUsername}"을(를) 찾을 수 없습니다. 사용자명을 확인해 주세요.` };
         }
 
         // 찾은 email로 로그인
         const { data: signInData, error } = await supabase.auth.signInWithPassword({
-          email: profile.email,
+          email: lookup.email,
           password,
         });
 
@@ -277,11 +247,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         const p = await loadProfile(userId);
         if (!p) {
-          if (profile?.id === userId) {
-            const fallbackProfile = applyProfile(profile);
-            return { ok: true, role: fallbackProfile.role ?? undefined };
-          }
-
           return { ok: false, message: "프로필 정보를 불러오지 못했습니다." };
         }
 

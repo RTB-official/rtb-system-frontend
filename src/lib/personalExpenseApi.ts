@@ -1,6 +1,6 @@
 import { supabase } from "./supabase";
 import { compressImageFile } from "./imageUtils";
-import { getPublicUrl as getStoragePublicUrl, uploadFile as uploadStorageFile } from "./fileStorage";
+import { createSignedUrls, uploadFile as uploadStorageFile } from "./fileStorage";
 
 function buildMonthRange(year: number, monthZeroBased: number) {
     const monthNumber = monthZeroBased + 1;
@@ -862,11 +862,20 @@ export async function uploadPersonalExpenseReceipt(
     return filePath;
 }
 
+const RECEIPT_URL_TTL_SECONDS = 60 * 60;
+
 /**
- * 개인 지출 영수증 public URL 가져오기 (공개 버킷)
+ * 개인 지출 영수증 보기 주소. 로그인한 사람만 받을 수 있는 1시간짜리 주소다.
+ * (예전에는 누구나 여는 공개 주소였다.)
  */
-export function getPersonalExpenseReceiptUrl(receiptPath: string): string {
-    return getStoragePublicUrl("personal-expense-receipts", receiptPath);
+export async function getPersonalExpenseReceiptUrl(receiptPath: string): Promise<string | null> {
+    const [url] = await getPersonalExpenseReceiptUrls([receiptPath]);
+    return url ?? null;
+}
+
+/** 여러 장을 한 번에. 결과는 넘긴 순서와 같고, 못 만든 칸은 null. */
+export async function getPersonalExpenseReceiptUrls(receiptPaths: string[]): Promise<Array<string | null>> {
+    return createSignedUrls("personal-expense-receipts", receiptPaths, RECEIPT_URL_TTL_SECONDS);
 }
 
 // ==================== 유틸리티 함수 ====================

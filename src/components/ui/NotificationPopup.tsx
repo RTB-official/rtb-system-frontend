@@ -92,9 +92,13 @@ export default function NotificationPopup({
 
     const resolveNotificationRoute = (item: NotificationItem) => {
         const meta = parseMeta(item.meta);
+        // 알림 내용(meta)은 남이 넣을 수 있는 값이라, 앱 안 경로("/..." 한 개)일 때만 따른다.
+        // "//다른사이트", "/\\다른사이트", 공백·제어 문자가 섞인 값은 버린다.
+        const safeInternalPath = (v: unknown): string | null =>
+            typeof v === "string" && /^\/(?![\/\\])[^\\\s\u0000-\u001f\u007f]*$/.test(v) ? v : null;
         const metaRoute =
-            meta?.route ||
-            meta?.path ||
+            safeInternalPath(meta?.route) ||
+            safeInternalPath(meta?.path) ||
             (meta?.tbm_id ? `/tbm/${meta.tbm_id}` : null) ||
             (meta?.tbmId ? `/tbm/${meta.tbmId}` : null);
 
