@@ -31,6 +31,7 @@ export default function MembersPage() {
         isAdmin,
         isStaff,
         isStaffRole,
+        isRoleAdmin,
         myUserId,
         fetchMembers,
         downloadStorageFile,
@@ -182,6 +183,7 @@ export default function MembersPage() {
                 isOpen={editModalOpen}
                 onClose={() => setEditModalOpen(false)}
                 member={selectedMember}
+                canEditTeamPosition={isRoleAdmin}
                 onSubmit={async (payload) => {
                     if (!selectedMemberId || !selectedMember) return;
                     if ((isStaffRole || !isAdmin) && selectedMemberId !== myUserId) {
@@ -203,8 +205,8 @@ export default function MembersPage() {
                             email: nextEmail,
                             phone_number: payload.phone,
                             address: payload.address,
-                            department: payload.team,
-                            position: payload.position,
+                            // 팀 · 직급은 관리자(role = admin)만 바꾼다. 아니면 보내지 않는다 (DB 트리거가 바뀐 값을 거절함).
+                            ...(isRoleAdmin ? { department: payload.team, position: payload.position } : {}),
                         })
                         .eq("id", selectedMemberId);
 

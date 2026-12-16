@@ -160,6 +160,8 @@ export function useMembersData() {
     const [isAdmin, setIsAdmin] = useState(false);
     const [isStaff, setIsStaff] = useState(false);
     const [isStaffRole, setIsStaffRole] = useState(false);
+    // DB 의 is_admin() 과 같은 기준 (role = admin). 팀 · 직급 · role 은 이 사람만 바꿀 수 있다 (DB 트리거가 막음).
+    const [isRoleAdmin, setIsRoleAdmin] = useState(false);
     const [myUserId, setMyUserId] = useState<string | null>(null);
     const passportNotifyRanRef = useRef(false);
 
@@ -307,6 +309,7 @@ export function useMembersData() {
         setIsAdmin(adminVal);
         setIsStaff(isStaffVal);
         setIsStaffRole(myProfile?.role === "staff");
+        setIsRoleAdmin(myProfile?.role === "admin");
 
         const mapped = mapProfileRowsToMembers(rows, user.id, isStaffVal);
 
@@ -370,6 +373,7 @@ export function useMembersData() {
         isAdmin,
         isStaff,
         isStaffRole,
+        isRoleAdmin,
         myUserId,
         fetchMembers,
         downloadStorageFile,

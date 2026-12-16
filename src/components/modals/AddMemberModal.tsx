@@ -12,6 +12,8 @@ type Props = {
     isOpen: boolean;
     onClose: () => void;
     member?: any;
+    /** 팀 · 직급을 바꿀 수 있는지. 관리자(role = admin)만 true. */
+    canEditTeamPosition?: boolean;
     onSubmit?: (payload: {
         selectedMember: string;
         joinDate: string;
@@ -35,6 +37,7 @@ export default function AddMemberModal({
     isOpen,
     onClose,
     member,
+    canEditTeamPosition = true,
     onSubmit,
 }: Props) {
     const [joinDate, setJoinDate] = useState("");
@@ -342,6 +345,7 @@ export default function AddMemberModal({
                             labelClassName="text-[12px] font-medium text-gray-900"
                             value={team}
                             onChange={setTeam}
+                            disabled={!canEditTeamPosition}
                             options={[
                                 { value: "공무팀", label: "공무팀" },
                                 { value: "공사팀", label: "공사팀" },
@@ -359,6 +363,7 @@ export default function AddMemberModal({
                             labelClassName="text-[12px] font-medium text-gray-900"
                             value={position}
                             onChange={setPosition}
+                            disabled={!canEditTeamPosition}
                             options={[
                                 { value: "대표", label: "대표" },
                                 { value: "감사", label: "감사" },
