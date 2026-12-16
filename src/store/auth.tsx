@@ -22,20 +22,12 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * 로그인 전: 아이디로 로그인용 이메일 하나만 받는다 (DB 함수 get_login_email).
- * 예전에는 로그인 안 한 사람이 profiles 표를 통째로 읽을 수 있었다 (2026-12-16 막음).
- * DB 함수가 아직 없으면(PGRST202) 옛 조회로 한 번 더 — SQL 을 다 돌린 뒤 이 대체 경로는 지워도 된다.
+ * 로그인 안 한 사람은 profiles 표를 읽을 수 없다 (2026-12-16 막음).
  */
 async function lookupLoginEmail(username: string): Promise<{ email: string | null; error: unknown }> {
-  const rpc = await supabasePublic.rpc("get_login_email", { p_username: username });
-  if (!rpc.error) return { email: typeof rpc.data === "string" && rpc.data ? rpc.data : null, error: null };
-  if ((rpc.error as { code?: string }).code !== "PGRST202") return { email: null, error: rpc.error };
-
-  const exact = await supabasePublic.from("profiles").select("email").eq("username", username).maybeSingle();
-  if (exact.error) return { email: null, error: exact.error };
-  if (exact.data?.email) return { email: exact.data.email, error: null };
-  const prefixed = await supabasePublic.from("profiles").select("email").like("username", `${username}_%`).limit(1);
-  if (prefixed.error) return { email: null, error: prefixed.error };
-  return { email: prefixed.data?.[0]?.email ?? null, error: null };
+  const { data, error } = await supabasePublic.rpc("get_login_email", { p_username: username });
+  if (error) return { email: null, error };
+  return { email: typeof data === "string" && data ? data : null, error: null };
 }
 
 type Profile = {
