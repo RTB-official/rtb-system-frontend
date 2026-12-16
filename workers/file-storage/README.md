@@ -9,7 +9,7 @@ R2 는 Supabase 로그인을 모르므로 화면은 R2 에 직접 붙지 않고 
 | `POST /api/sign` `{ bucket, paths[], expiresIn }` | 보기 주소. R2 에 없거나 볼 권한이 없는 파일은 `url: null` |
 | `POST /api/delete` `{ bucket, paths[] }` | 지우기. 권한이 없는 파일은 남기고 `skipped` 로 알려 준다 (Supabase 와 같음) |
 | `GET /f/<bucket>/<path>?exp&sig` | 서명 주소로 파일 내주기 (로그인 없이, 서명 · 만료 확인) |
-| `GET /p/<bucket>/<path>` | 공개 버킷 파일 내주기 (로그인 없이). R2 에 없으면 Supabase 공개 주소로 넘긴다 |
+| `GET /p/<bucket>/<path>` | 공개 버킷 파일 내주기 (로그인 없이). 지금은 `board-option-images` 하나뿐(글 본문에 공개 주소가 저장돼 있어서). R2 에 없으면 Supabase 공개 주소로 넘긴다. `personal-expense-receipts` · `board-attachments` 는 2026-12-16 부터 로그인한 사람만 (`/api/sign`) |
 
 - `/api/*` 는 `Authorization: Bearer <Supabase 로그인 토큰>` 이 필요하다. Worker 가 Supabase `/auth/v1/user` 로 확인한다.
 - R2 안의 키는 `<버킷>/<경로>` — DB 의 `storage_bucket` + `storage_path` 를 그대로 이어 붙인 모양이다.

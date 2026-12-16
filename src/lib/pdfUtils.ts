@@ -55,10 +55,10 @@ const parseDate = (
 };
 
 // 영수증 URL 가져오기
-const getReceiptUrl = (receiptPath: string | null): string | null => {
+const getReceiptUrl = async (receiptPath: string | null): Promise<string | null> => {
     if (!receiptPath) return null;
     try {
-        return getPersonalExpenseReceiptUrl(receiptPath);
+        return await getPersonalExpenseReceiptUrl(receiptPath);
     } catch (error) {
         console.error("영수증 URL 생성 실패:", error);
         return null;
@@ -536,7 +536,7 @@ export async function generateExpenseReportPDF({
                 const receiptText = `${dateStr} - ${item.category || "기타"} (${formatCurrency(item.amount || 0)}${item.currency || "원"})`;
                 doc.text(receiptText, margin, yPos);
 
-                const receiptUrl = item.receipt_path ? getReceiptUrl(item.receipt_path) : null;
+                const receiptUrl = item.receipt_path ? await getReceiptUrl(item.receipt_path) : null;
 
                 if (receiptUrl) {
                     try {
