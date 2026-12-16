@@ -77,6 +77,12 @@ export default function MemberExpensePage() {
         []
     );
     const [selectedReceipt, setSelectedReceipt] = useState<string | null>(null);
+    // 영수증은 로그인한 사람만 여는 주소라 누를 때 주소를 받아 온다.
+    const openReceipt = async (path: string) => {
+        const url = await getPersonalExpenseReceiptUrl(path);
+        if (url) setSelectedReceipt(url);
+        else showError("영수증을 불러오지 못했습니다.");
+    };
     const summaryCacheRef = useRef<Map<string, MemberExpenseSummaryItem[]>>(new Map());
     const loadRequestIdRef = useRef(0);
 
@@ -276,11 +282,7 @@ export default function MemberExpensePage() {
                         <button
                             onClick={(e) => {
                                 e.stopPropagation();
-                                setSelectedReceipt(
-                                    row.receipt_path
-                                        ? getPersonalExpenseReceiptUrl(row.receipt_path)
-                                        : null
-                                );
+                                if (row.receipt_path) void openReceipt(row.receipt_path);
                             }}
                             className="text-blue-500 underline cursor-pointer hover:text-blue-700"
                         >
@@ -583,7 +585,7 @@ export default function MemberExpensePage() {
                                                                     mileageColumns={mileageColumns}
                                                                     cardColumns={cardColumns}
                                                                     variant="dropdown"
-                                                                    onReceiptClick={(path) => setSelectedReceipt(getPersonalExpenseReceiptUrl(path))}
+                                                                    onReceiptClick={(path) => void openReceipt(path)}
                                                                 />
                                                             )}
                                                         </ExpandableDetailPanel>

@@ -24,7 +24,7 @@ import {
     updatePersonalExpense,
     updatePersonalMileage,
     uploadPersonalExpenseReceipt,
-    getPersonalExpenseReceiptUrl,
+    getPersonalExpenseReceiptUrls,
     type PersonalExpense,
     type PersonalMileage,
 } from "../../lib/personalExpenseApi";
@@ -66,6 +66,31 @@ export default function PersonalExpensePage() {
 
     const [loading, setLoading] = useState(false);
     const [expenses, setExpenses] = useState<PersonalExpense[]>([]);
+    // 영수증은 로그인한 사람만 여는 주소라, 목록이 바뀔 때 한 번에 받아 둔다.
+    const [receiptUrls, setReceiptUrls] = useState<Map<string, string>>(new Map());
+
+    useEffect(() => {
+        const paths = [...new Set(expenses.map((e) => e.receipt_path).filter((p): p is string => !!p))];
+        if (paths.length === 0) {
+            setReceiptUrls(new Map());
+            return;
+        }
+        let cancelled = false;
+        getPersonalExpenseReceiptUrls(paths)
+            .then((urls) => {
+                if (cancelled) return;
+                const next = new Map<string, string>();
+                paths.forEach((p, i) => {
+                    const u = urls[i];
+                    if (u) next.set(p, u);
+                });
+                setReceiptUrls(next);
+            })
+            .catch((err) => console.error("영수증 보기 주소 실패:", err));
+        return () => {
+            cancelled = true;
+        };
+    }, [expenses]);
     const [mileages, setMileages] = useState<PersonalMileage[]>([]);
 
     const [confirmState, setConfirmState] = useState<{
@@ -375,9 +400,7 @@ export default function PersonalExpensePage() {
                 amount: `${formatCurrency(Number(it.amount || 0))}${it.currency || "원"}`,
                 tag: it.expense_type || "기타",
                 desc: it.detail || "",
-                img: it.receipt_path
-                    ? getPersonalExpenseReceiptUrl(it.receipt_path)
-                    : null,
+                img: it.receipt_path ? receiptUrls.get(it.receipt_path) ?? null : null,
                 isSubmitted: it.is_submitted,
             }))
             .sort((a, b) => {
@@ -387,7 +410,7 @@ export default function PersonalExpensePage() {
                 }
                 return 0;
             });
-    }, [expenses, year, month]);
+    }, [expenses, receiptUrls, year, month]);
 
     // 모두 제출 핸들러
     const handleSubmitAll = () => {

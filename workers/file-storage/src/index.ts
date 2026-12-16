@@ -93,8 +93,9 @@ const BUCKET_RULES: Record<string, BucketRule> = {
         read: anyone, write: anyone, delete: anyone,
         mime: ["image/jpeg", "image/png", "image/webp", "application/pdf"],
     },
-    "personal-expense-receipts": { read: "public", write: anyone },
-    "board-attachments": { read: "public", write: anyone, delete: anyone },
+    // Supabase 에서는 공개 버킷이었지만 영수증 · 첨부는 로그인한 사람만 보게 좁혔다 (2026-12-16).
+    "personal-expense-receipts": { read: anyone, write: anyone },
+    "board-attachments": { read: anyone, write: anyone, delete: anyone },
     "board-option-images": { read: "public", write: ownFolder },
     "corporate-card-receipts": {
         read: and(ownFolder, corporateCardUser),
