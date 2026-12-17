@@ -1,0 +1,882 @@
+{
+  "counts": {
+    "local": 73,
+    "remote": 68,
+    "remoteOnly": 25,
+    "localOnly": 30,
+    "versionDiff": 42,
+    "equal": 1
+  },
+  "rows": [
+    {
+      "name": "add_board_votes",
+      "local": [],
+      "remote": [
+        "20260218232536"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "add_currency_to_work_log_expenses",
+      "local": [],
+      "remote": [
+        "20260310022527"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "add_current_km_to_vehicles",
+      "local": [],
+      "remote": [
+        "20260223062327"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "add_engine_oil_km",
+      "local": [],
+      "remote": [
+        "20260127"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "add_signature_fields_to_profiles",
+      "local": [],
+      "remote": [
+        "20260223043743"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "add_signatures_bucket_policies",
+      "local": [],
+      "remote": [
+        "20260223045506"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "add_tbm_line_name",
+      "local": [],
+      "remote": [
+        "20260129"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "add_vacations_admin_update_policy",
+      "local": [],
+      "remote": [
+        "20260123"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "board_attachments_storage_policy",
+      "local": [
+        "20250310400000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "board_comment_update_rpc",
+      "local": [
+        "20250310100000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "board_comments",
+      "local": [
+        "20250310000000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "board_post_attachments",
+      "local": [
+        "20250310300000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "board_secret_comments",
+      "local": [
+        "20250310200000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "board_votes_allow_multiple",
+      "local": [],
+      "remote": [
+        "20260218234215"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "close_anon_access",
+      "local": [
+        "20261216090200"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "close_public_storage_buckets",
+      "local": [
+        "20261216090100"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "corporate_card_expenses",
+      "local": [
+        "20261210090000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "corporate_card_receipts_r2",
+      "local": [
+        "20261215120000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "create_board_posts_and_reads",
+      "local": [],
+      "remote": [
+        "20260213010358"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "create_tbm_tables",
+      "local": [],
+      "remote": [
+        "20260128"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "create_vehicles_table",
+      "local": [],
+      "remote": [
+        "20260126"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "disable_child_worklog_notifications",
+      "local": [],
+      "remote": [
+        "20260209140000"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "email_recipients_and_triggers",
+      "local": [],
+      "remote": [
+        "20260206000000"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "enable_child_worklog_notifications",
+      "local": [],
+      "remote": [
+        "20260209130000"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "fix_draft_to_submit_always_send_email",
+      "local": [],
+      "remote": [
+        "20260206110000"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "fix_notify_email_trigger_is_draft_vacations",
+      "local": [],
+      "remote": [
+        "20260211044239"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "inventory_categories_hierarchy",
+      "local": [
+        "20261026042121"
+      ],
+      "remote": [
+        "20261026042140"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "inventory_category_additions_insert_only",
+      "local": [
+        "20261217100000"
+      ],
+      "remote": [
+        "20261217003112"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "inventory_category_form_fields",
+      "local": [
+        "20261028235425"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "inventory_category_hashtags_merge",
+      "local": [
+        "20261217110000"
+      ],
+      "remote": [
+        "20261217004734"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "inventory_items_form_metadata",
+      "local": [
+        "20261029014500"
+      ],
+      "remote": [
+        "20261208013425"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "inventory_masters_write_authenticated",
+      "local": [
+        "20261026015413"
+      ],
+      "remote": [
+        "20261026015426"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "inventory_measuring_tools_digital_categories",
+      "local": [
+        "20261215100000"
+      ],
+      "remote": [
+        "20261215003917"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "inventory_site_scope",
+      "local": [
+        "20261203090000"
+      ],
+      "remote": [
+        "20261203000203"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "inventory_site_ulsan_to_workteam",
+      "local": [
+        "20261209020000"
+      ],
+      "remote": [
+        "20261209020215"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "inventory_status_phase1",
+      "local": [
+        "20261026013818"
+      ],
+      "remote": [
+        "20261026013923"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "inventory_tool_categories_phase4_schema",
+      "local": [
+        "20261027010728"
+      ],
+      "remote": [
+        "20261027010728"
+      ],
+      "status": "equal"
+    },
+    {
+      "name": "inventory_tool_categories_phase4_seed",
+      "local": [
+        "20261027010952"
+      ],
+      "remote": [
+        "20261027011235"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "inventory_tool_categories_under_gonggu",
+      "local": [
+        "20261027011433"
+      ],
+      "remote": [
+        "20261027011450"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "inventory_transfers_phase1",
+      "local": [
+        "20261217113942"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "invoice_draft_group_vessel_from_ship_name",
+      "local": [
+        "20260929064106"
+      ],
+      "remote": [
+        "20260929064203"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "invoice_draft_list_group_rpc",
+      "local": [
+        "20260708120000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "invoice_drafts",
+      "local": [
+        "20260508131000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "invoice_drafts_admin_select",
+      "local": [
+        "20260518120000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "invoice_drafts_grants",
+      "local": [
+        "20260509120000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "invoice_excel_templates",
+      "local": [
+        "20260507120000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "login_email_rpc",
+      "local": [
+        "20261216090000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "material_purchase_approval",
+      "local": [
+        "20260930011000"
+      ],
+      "remote": [
+        "20260930012056"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "material_purchase_content_update",
+      "local": [
+        "20261001143000"
+      ],
+      "remote": [
+        "20261001051403"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "material_purchase_line_spec_grade",
+      "local": [
+        "20261001103000"
+      ],
+      "remote": [
+        "20261001012750"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "material_purchase_line_urgent",
+      "local": [
+        "20261001130000"
+      ],
+      "remote": [
+        "20261001040649"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "material_purchase_purchased",
+      "local": [
+        "20261001140000"
+      ],
+      "remote": [
+        "20261001045302"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "material_purchases",
+      "local": [
+        "20260930090500"
+      ],
+      "remote": [
+        "20260930001021"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "material_purchases_admin_delete_all",
+      "local": [
+        "20261023051928"
+      ],
+      "remote": [
+        "20261023051951"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "material_purchases_author_toggle_purchased",
+      "local": [
+        "20261023051316"
+      ],
+      "remote": [
+        "20261023051401"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "material_purchases_insert_all_authenticated",
+      "local": [
+        "20261023051514"
+      ],
+      "remote": [
+        "20261023051535"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "material_purchases_select_all_authenticated",
+      "local": [
+        "20261023051008"
+      ],
+      "remote": [
+        "20261023051029"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "member_expense_summary_currency",
+      "local": [
+        "20260828140000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "member_expense_summary_rpc",
+      "local": [
+        "20260708160000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "notifications_meta",
+      "local": [
+        "20250310500000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "notify_email_minimal_payload",
+      "local": [],
+      "remote": [
+        "20260206120000"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "notify_email_on_insert",
+      "local": [],
+      "remote": [
+        "20260129000100"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "notify_email_only_from_work_logs",
+      "local": [],
+      "remote": [
+        "20260209100000"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "personal_expenses_currency",
+      "local": [
+        "20260828130000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "profiles_guard_privileged_columns",
+      "local": [
+        "20261217090000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "report_list_paging_tab_optional",
+      "local": [
+        "20260709100000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "report_list_rpc",
+      "local": [
+        "20260707140000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "restore_core_authenticated_select_policies",
+      "local": [
+        "20260602153500"
+      ],
+      "remote": [
+        "20260602063529"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "restore_email_events_rls_policies",
+      "local": [
+        "20260602152000"
+      ],
+      "remote": [
+        "20260602061108"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "restore_personal_expense_rls_policies",
+      "local": [
+        "20260602130000"
+      ],
+      "remote": [
+        "20260602055139"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "restore_work_log_rls_policies",
+      "local": [
+        "20260602120000"
+      ],
+      "remote": [
+        "20260602054553"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "save_work_log_rpc",
+      "local": [
+        "20261203120000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "schedule_content_addressed_tables",
+      "local": [
+        "20260922020446"
+      ],
+      "remote": [
+        "20260922020419"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "schedule_entry_application_material_prep",
+      "local": [
+        "20261117075548"
+      ],
+      "remote": [
+        "20261117080100"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "schedule_personal_entries",
+      "local": [
+        "20261021160000"
+      ],
+      "remote": [
+        "20261021065503"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "schedule_personal_entries_update",
+      "local": [
+        "20261021163000"
+      ],
+      "remote": [
+        "20261021070603"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "schedule_rpc_fix_repack_and_next_label",
+      "local": [],
+      "remote": [
+        "20260922042151"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "schedule_save_delete_repack_rpcs",
+      "local": [
+        "20260922042243"
+      ],
+      "remote": [
+        "20260922042120"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "schedule_version_cell_merges",
+      "local": [
+        "20261109071533"
+      ],
+      "remote": [
+        "20261109071656"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "seed_uncategorized_inventory_category",
+      "local": [],
+      "remote": [
+        "20261209010738"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "skip_email_when_work_log_draft_or_child_of_draft",
+      "local": [],
+      "remote": [
+        "20260206100000"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "storage_board_option_images_rls",
+      "local": [],
+      "remote": [
+        "20260219021034"
+      ],
+      "status": "remoteOnly"
+    },
+    {
+      "name": "support_reports_gongmu_only",
+      "local": [
+        "20261119090000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "tbm_list_paging_rpc",
+      "local": [
+        "20260708140000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "tbm_participants_admin_sign",
+      "local": [
+        "20260619120000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "temp_login_columns",
+      "local": [
+        "20261216090300"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "work_log_draft_readable_by_participants",
+      "local": [
+        "20261117012024"
+      ],
+      "remote": [
+        "20261117012058"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "work_log_editor_counts",
+      "local": [
+        "20261006141000"
+      ],
+      "remote": [
+        "20261006052111"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "work_log_editor_grant_owner_only",
+      "local": [
+        "20261006150000"
+      ],
+      "remote": [
+        "20261006054814"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "work_log_editor_names",
+      "local": [
+        "20261006143000"
+      ],
+      "remote": [
+        "20261006052429"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "work_log_editors",
+      "local": [
+        "20261006130000"
+      ],
+      "remote": [
+        "20261006045503"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "work_log_entries_move_via",
+      "local": [
+        "20261011232951"
+      ],
+      "remote": [
+        "20261011233059"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "work_log_entries_split_group_id",
+      "local": [
+        "20260421120000"
+      ],
+      "remote": [
+        "20260602060054"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "work_log_expenses_amount_decimal",
+      "local": [
+        "20260706120000"
+      ],
+      "remote": [
+        "20260706003818"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "work_log_receipt_insert_rls_fix",
+      "local": [
+        "20260707120000"
+      ],
+      "remote": [
+        "20260707013619"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "work_log_select_policy_fix_insert_returning",
+      "local": [
+        "20261117063343"
+      ],
+      "remote": [
+        "20261117063415"
+      ],
+      "status": "versionDiff"
+    },
+    {
+      "name": "work_logs_report_type_support",
+      "local": [
+        "20261118090000"
+      ],
+      "remote": [],
+      "status": "localOnly"
+    },
+    {
+      "name": "worklog_email_throttle",
+      "local": [],
+      "remote": [
+        "20260209133000"
+      ],
+      "status": "remoteOnly"
+    }
+  ]
+}

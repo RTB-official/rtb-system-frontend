@@ -45,6 +45,9 @@ const CorporateCardPage = lazy(() => import("./pages/Expense/CorporateCardPage")
 const MaterialsPage = lazy(() => import("./pages/Materials/MaterialsPage"));
 const MaterialPurchasePage = lazy(() => import("./pages/Materials/MaterialPurchasePage"));
 const MaterialStatusPage = lazy(() => import("./pages/Materials/MaterialStatusPage"));
+const InventoryTransferPreviewPage = import.meta.env.DEV
+  ? lazy(() => import("./pages/Materials/inventory/transfer/InventoryTransferPreviewPage"))
+  : null;
 
 const MembersPage = lazy(() => import("./pages/Members/MembersPage"));
 const VehiclesPage = lazy(() => import("./pages/Vehicles/VehiclesPage"));
@@ -82,6 +85,12 @@ function App() {
             <Routes>
               {/* public */}
               <Route path="/login" element={<LoginPage />} />
+              {InventoryTransferPreviewPage ? (
+                <Route
+                  path="/dev/inventory-transfer-preview/*"
+                  element={<InventoryTransferPreviewPage />}
+                />
+              ) : null}
 
               {/* protected */}
               <Route element={<RequireAuth />}>

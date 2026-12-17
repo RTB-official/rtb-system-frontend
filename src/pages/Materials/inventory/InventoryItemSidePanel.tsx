@@ -7,6 +7,8 @@ import { IconCategory, IconClose } from "../../../components/icons/Icons";
 import { useToast } from "../../../components/ui/ToastProvider";
 import { useAuth } from "../../../store/auth";
 import {
+    buildInventoryInfoPatch,
+    buildInventoryStockChanges,
     buildInventoryItemSpecLabel,
     computeItemStatus,
     createInventoryItem,
@@ -18,6 +20,7 @@ import {
     getInventoryDateDdayInfo,
     getInventoryDateDdayWarnDays,
     inventoryStatusLabel,
+    inventoryStockBelongsToSite,
     isInventoryDateDdayField,
     isInventoryDateFormField,
     isInventoryQuantityFormField,
@@ -25,20 +28,19 @@ import {
     resolveInventoryCategoryFormButtonGroups,
     resolveInventoryCategoryFormFields,
     resolveInventoryCategoryImageUrl,
-    updateInventoryItem,
+    saveInventoryItemEdits,
     type InventoryCategory,
     type InventoryItemDetail,
     type InventoryLocation,
     type InventorySite,
+    type InventoryStock,
 } from "../../../lib/inventoryApi";
 import InventoryItemForm, {
     createEmptyInventoryItemFormValues,
     formatInventoryStockLocationBadge,
     type InventoryItemFormValues,
 } from "./InventoryItemForm";
-import InventoryLocationMovePopover, {
-    type InventoryStockMoveDraft,
-} from "./InventoryLocationMovePopover";
+import InventoryLocationMovePopover from "./InventoryLocationMovePopover";
 import InventoryMasterManageSidePanel, {
     type InventoryMasterManageHandle,
 } from "./InventoryMasterManageSidePanel";
@@ -66,6 +68,8 @@ interface InventoryItemSidePanelProps {
     isAdmin: boolean;
     onClose: () => void;
     onChanged: () => void;
+    loadDetail?: typeof fetchInventoryItemDetail;
+    onMove: (item: InventoryItemDetail, stock: InventoryStock, target: string | null, quantity: number) => Promise<boolean>;
     /** 등록 성공 시 생성된 자재 id (목록 포커스용) */
     onCreated?: (payload: {
         itemId: string;
@@ -102,7 +106,7 @@ function detailToFormValues(
                       key: s.id,
                       id: s.id,
                       locationId: s.locationId ?? "",
-                      site: resolveSite(s.locationId),
+                      site: s.locationSite ?? resolveSite(s.locationId),
                       slotCode: s.slotCode,
                       quantity: String(s.quantity),
                   }))
@@ -142,6 +146,8 @@ export default function InventoryItemSidePanel({
     isAdmin,
     onClose,
     onChanged,
+    loadDetail = fetchInventoryItemDetail,
+    onMove,
     onCreated,
 }: InventoryItemSidePanelProps) {
     const { user } = useAuth();
@@ -270,14 +276,17 @@ export default function InventoryItemSidePanel({
         setLoading(true);
         setEditing(false);
         const knownCategories = categoriesRef.current;
-        fetchInventoryItemDetail(
+        loadDetail(
             itemId,
             knownCategories.length > 0 ? { categories: knownCategories } : {}
         )
             .then((next) => {
                 if (cancelled) return;
-                if (next.site !== site) {
-                    showErrorRef.current("다른 현장의 자재입니다.");
+                const visibleOnSite =
+                    (next.totalQuantity === 0 && next.site === site) ||
+                    next.stocks.some((s) => s.quantity > 0 && inventoryStockBelongsToSite(s, next.site, site));
+                if (!visibleOnSite) {
+                    showErrorRef.current("이 화면에 표시할 재고가 없는 자재입니다.");
                     onCloseRef.current();
                     return;
                 }
@@ -296,7 +305,7 @@ export default function InventoryItemSidePanel({
         return () => {
             cancelled = true;
         };
-    }, [itemId, createMode, site]);
+    }, [itemId, createMode, site, loadDetail]);
 
     useEffect(() => {
         return () => {
@@ -322,7 +331,11 @@ export default function InventoryItemSidePanel({
         if (!detail) return;
         revokePreviews(form);
         setLocationPopoverStockId(null);
-        setForm(detailToFormValues(detail, defaultLocationSite, locations));
+        const initial = detailToFormValues(detail, defaultLocationSite, locations);
+        // 기존 수량 입력란은 첫 행을 편집한다. 행에서 진입했다면 바로 그 재고로 고정한다.
+        const index = initial.stocks.findIndex((stock) => stock.id === focusStockId);
+        if (index > 0) initial.stocks.unshift(...initial.stocks.splice(index, 1));
+        setForm(initial);
         setEditing(true);
     };
 
@@ -339,6 +352,23 @@ export default function InventoryItemSidePanel({
 
     const handleFormChange = (next: InventoryItemFormValues) => {
         setForm(next);
+    };
+
+    const refreshAfterWrite = async (id: string) => {
+        onChanged();
+        try {
+            const next = await loadDetail(id, categories.length ? { categories } : {});
+            if (next.totalQuantity > 0 && !next.stocks.some((s) =>
+                s.quantity > 0 && inventoryStockBelongsToSite(s, next.site, site)
+            )) {
+                onClose();
+                return;
+            }
+            setDetail(next);
+        } catch {
+            onClose();
+            throw new Error("저장은 완료됐지만 상세 조회에 실패했습니다. 목록을 새로고침해 주세요.");
+        }
     };
 
     const save = async () => {
@@ -372,18 +402,19 @@ export default function InventoryItemSidePanel({
                     categories
                 )
             );
+            const buttonsChanged = isCreate || !detail ||
+                JSON.stringify(form.activeButtonIds) !== JSON.stringify(detail.formData.activeButtonIds);
             const formData = {
                 fieldValues: form.fieldValues,
-                activeButtonIds: orderedButtonIds,
+                activeButtonIds: buttonsChanged ? orderedButtonIds : form.activeButtonIds,
                 modelName: form.modelName,
                 manufacturer: form.manufacturer,
             };
-            const spec = buildInventoryItemSpecLabel(
-                formData,
-                selectedCategory,
-                categories,
-                form.spec
-            );
+            const specChanged = buttonsChanged || !detail || detail.categoryId !== form.categoryId ||
+                JSON.stringify(form.fieldValues) !== JSON.stringify(detail.formData.fieldValues);
+            const spec = specChanged
+                ? buildInventoryItemSpecLabel(formData, selectedCategory, categories, form.spec)
+                : form.spec;
 
             if (isCreate) {
                 const createdId = await createInventoryItem({
@@ -396,6 +427,7 @@ export default function InventoryItemSidePanel({
                     note: form.note,
                     formData,
                     stocks: form.stocks.map((s) => ({
+                        site: s.site,
                         locationId: s.locationId || null,
                         slotCode: s.slotCode,
                         quantity: Number(s.quantity.replace(/,/g, "")) || 0,
@@ -431,33 +463,22 @@ export default function InventoryItemSidePanel({
             }
 
             if (!detail) return;
-            await updateInventoryItem(detail.id, {
-                name: form.name,
-                spec,
-                categoryId: form.categoryId || null,
-                unit: form.unit,
-                minQuantity: Number(form.minQuantity) || 0,
-                note: form.note,
-                formData,
-                stocks: form.stocks.map((s) => ({
-                    id: s.id,
-                    locationId: s.locationId || null,
-                    slotCode: s.slotCode,
-                    quantity: Number(s.quantity.replace(/,/g, "")) || 0,
-                })),
-                newPhotos: form.newPhotos,
-                removePhotoIds: form.removePhotoIds,
+            const changes = buildInventoryStockChanges(detail, form.stocks, form.removedStockIds);
+            if (changes.length) {
+                throw new Error("기본정보 저장으로 재고를 조정할 수 없습니다. 이동은 위치 바로 변경을 이용해 주세요.");
+            }
+            const patch = buildInventoryInfoPatch(detail, {
+                name: form.name, spec, categoryId: form.categoryId || null,
+                minQuantity: Number(form.minQuantity) || 0, note: form.note, formData,
             });
-            const refreshed = await fetchInventoryItemDetail(
-                detail.id,
-                categories.length > 0 ? { categories } : {}
-            );
+            if (form.removePhotoIds.length) patch.remove_photos = form.removePhotoIds;
+            const warning = await saveInventoryItemEdits(detail, patch, changes, form.newPhotos);
             revokePreviews(form);
-            setDetail(refreshed);
             setForm(createEmptyInventoryItemFormValues());
             setEditing(false);
-            showSuccess("저장되었습니다.");
-            onChanged();
+            await refreshAfterWrite(detail.id);
+            if (warning) showError(warning);
+            else showSuccess("저장되었습니다.");
         } catch (error) {
             showError(
                 error instanceof Error
@@ -471,41 +492,19 @@ export default function InventoryItemSidePanel({
         }
     };
 
-    const canDeleteOnlyFocusedStock =
-        !!focusStockId &&
-        !!detail &&
-        detail.stocks.length > 1 &&
-        detail.stocks.some((s) => s.id === focusStockId);
-
     const handleDelete = async () => {
         if (!detail) return;
         setDeleting(true);
         try {
-            // 목록에서 특정 위치 행으로 연 경우: 그 위치 재고만 제거하고 다른 위치는 유지
-            if (canDeleteOnlyFocusedStock && focusStockId) {
-                const remaining = detail.stocks
-                    .filter((s) => s.id !== focusStockId)
-                    .map((s) => ({
-                        id: s.id,
-                        locationId: s.locationId,
-                        slotCode: s.slotCode,
-                        quantity: s.quantity,
-                    }));
-                await updateInventoryItem(detail.id, {
-                    name: detail.name,
-                    spec: detail.spec,
-                    categoryId: detail.categoryId,
-                    unit: detail.unit,
-                    minQuantity: detail.minQuantity,
-                    note: detail.note,
-                    formData: detail.formData,
-                    stocks: remaining,
-                });
-                showSuccess("해당 위치 재고가 삭제되었습니다.");
-            } else {
-                await deleteInventoryItem(detail.id);
-                showSuccess("삭제되었습니다.");
+            if (focusStockId && !detail.stocks.some((s) => s.id === focusStockId)) {
+                throw new Error("선택한 위치의 재고가 변경되었습니다. 목록을 새로고침해 주세요.");
             }
+            if (detail.totalQuantity > 0) {
+                throw new Error("재고가 남은 자재는 삭제할 수 없습니다.");
+            }
+            const warning = await deleteInventoryItem(detail.id, detail.revision);
+            if (warning) showError(warning);
+            else showSuccess("삭제되었습니다.");
             setDeleteOpen(false);
             onChanged();
             onClose();
@@ -516,28 +515,31 @@ export default function InventoryItemSidePanel({
         }
     };
 
-    const handleLocationMove = async (nextStocks: InventoryStockMoveDraft[]) => {
+    const handleLocationMove = async (change: {
+        site: InventorySite;
+        location_id: string | null;
+        quantity: number;
+        sourceStockId: string;
+    }) => {
         if (!detail) return;
+        const source = detail.stocks.find((s) => s.id === change.sourceStockId);
+        if (!source) {
+            showError("재고를 다시 확인해 주세요.");
+            return;
+        }
         setLocationMoving(true);
         try {
-            await updateInventoryItem(detail.id, {
-                name: detail.name,
-                spec: detail.spec,
-                categoryId: detail.categoryId,
-                unit: detail.unit,
-                minQuantity: detail.minQuantity,
-                note: detail.note,
-                formData: detail.formData,
-                stocks: nextStocks,
-            });
-            const refreshed = await fetchInventoryItemDetail(
-                detail.id,
-                categories.length > 0 ? { categories } : {}
-            );
-            setDetail(refreshed);
+            if (!change.location_id && change.site !== "factory") {
+                throw new Error("작업팀은 위치 미지정을 사용할 수 없습니다.");
+            }
+            if (!await onMove(detail, source, change.location_id, change.quantity)) return;
             setLocationPopoverStockId(null);
-            showSuccess("위치가 변경되었습니다.");
-            onChanged();
+            try {
+                await refreshAfterWrite(detail.id);
+                showSuccess("위치가 변경되었습니다.");
+            } catch {
+                showError("위치 변경은 완료되었습니다. 다시 이동하지 말고 목록을 새로고침해 주세요.");
+            }
         } catch (error) {
             showError(
                 error instanceof Error
@@ -557,12 +559,14 @@ export default function InventoryItemSidePanel({
     const detailStocksForHeader = (() => {
         if (!detail) return [];
         if (detail.stocks.length === 0) return [];
+        const visible = detail.stocks.filter((s) => s.quantity > 0 && inventoryStockBelongsToSite(s, detail.site, site));
         if (focusStockId) {
-            const focused = detail.stocks.filter((s) => s.id === focusStockId);
+            const focused = visible.filter((s) => s.id === focusStockId);
             if (focused.length > 0) return focused;
         }
-        return detail.stocks;
+        return visible;
     })();
+    const selectedQuantity = detailStocksForHeader.reduce((sum, s) => sum + s.quantity, 0);
 
     const headerLocationBadges = showForm
         ? form.stocks.map((stock) =>
@@ -587,13 +591,7 @@ export default function InventoryItemSidePanel({
                         detail.site
                     );
                 })
-              : [
-                    formatInventoryStockLocationBadge(
-                        { locationId: "", site: detail.site },
-                        locations,
-                        detail.site
-                    ),
-                ]
+              : []
           : [];
 
     const liveFormStatus = (() => {
@@ -603,9 +601,7 @@ export default function InventoryItemSidePanel({
             0
         );
         const minQty = Number(form.minQuantity) || 0;
-        const hasUnlocated =
-            form.stocks.length === 0 ||
-            form.stocks.some((s) => !s.locationId);
+        const hasUnlocated = form.stocks.some((s) => !s.locationId && Number(s.quantity.replace(/,/g, "")) > 0);
         return inventoryStatusLabel(
             computeItemStatus(totalQty, minQty, hasUnlocated),
             defaultLocationSite
@@ -615,28 +611,8 @@ export default function InventoryItemSidePanel({
     const status = showForm
         ? liveFormStatus
         : detail
-          ? (() => {
-                const focused =
-                    focusStockId
-                        ? detail.stocks.find((s) => s.id === focusStockId)
-                        : null;
-                if (focused) {
-                    const rowSite =
-                        focused.locationSite ??
-                        (focused.locationId
-                            ? locations.find((l) => l.id === focused.locationId)
-                                  ?.site
-                            : null) ??
-                        detail.site;
-                    const rowStatus = !focused.locationId
-                        ? ("unlocated" as const)
-                        : detail.totalQuantity <= detail.minQuantity
-                          ? ("low" as const)
-                          : ("normal" as const);
-                    return inventoryStatusLabel(rowStatus, rowSite);
-                }
-                return inventoryStatusLabel(detail.status, detail.site);
-            })()
+          ? inventoryStatusLabel(computeItemStatus(selectedQuantity, detail.minQuantity,
+                detailStocksForHeader.some((s) => !s.locationId)), site)
           : null;
     const detailCategory = detail?.categoryId
         ? flattenInventoryCategories(categories).find((c) => c.id === detail.categoryId) ??
@@ -837,7 +813,6 @@ export default function InventoryItemSidePanel({
                             onClose={() => setLocationPopoverStockId(null)}
                             locations={locations}
                             preferredSite={preferredLocationSite ?? site}
-                            stocks={detail.stocks}
                             sourceStock={moveStock}
                             unit={detail.unit}
                             disabled={locationMoving}
@@ -852,6 +827,7 @@ export default function InventoryItemSidePanel({
                         <div className="text-gray-400 py-10 text-center">불러오는 중...</div>
                     ) : showForm ? (
                         <InventoryItemForm
+                            editing={!isCreate}
                             values={form}
                             onChange={handleFormChange}
                             categories={categories}
@@ -908,9 +884,7 @@ export default function InventoryItemSidePanel({
                                             const isQty =
                                                 isInventoryQuantityFormField(field);
                                             const raw = isQty
-                                                ? detail.formData.fieldValues[field.id]
-                                                      ?.trim() ||
-                                                  String(detail.totalQuantity)
+                                                ? String(selectedQuantity)
                                                 : detail.formData.fieldValues[
                                                       field.id
                                                   ]?.trim() || "";
@@ -1068,22 +1042,19 @@ export default function InventoryItemSidePanel({
                                 <div>
                                     <dt className="text-gray-500 mb-2">보관 위치</dt>
                                     <dd className="flex flex-col gap-2">
-                                        {detail.stocks.length === 0 ? (
+                                        {detail.totalQuantity === 0 ? (
                                             <span className="font-medium text-gray-900">
-                                                {formatInventoryPrimaryLocationLabel(
-                                                    detail.site,
-                                                    null
-                                                )}
+                                                보유 재고 없음
                                             </span>
                                         ) : (
-                                            detail.stocks.map((stock) => (
+                                            detail.stocks.filter((stock) => stock.quantity > 0).map((stock) => (
                                                 <div
                                                     key={stock.id}
                                                     className="rounded-xl border border-gray-100 px-3 py-2 flex justify-between gap-2"
                                                 >
                                                     <span className="text-gray-800">
                                                         {formatInventoryPrimaryLocationLabel(
-                                                            detail.site,
+                                                            stock.locationSite ?? detail.site,
                                                             stock.locationId
                                                                 ? stock.locationName
                                                                 : null,
@@ -1164,11 +1135,7 @@ export default function InventoryItemSidePanel({
                 }}
                 onConfirm={handleDelete}
                 title="삭제 확인"
-                message={
-                    canDeleteOnlyFocusedStock
-                        ? "이 위치의 재고만 삭제합니다. 다른 위치에 있는 동일 자재는 남습니다. 계속할까요?"
-                        : "이 자재를 삭제하시겠습니까?"
-                }
+                message="이 자재를 삭제하시겠습니까? 재고가 남아 있으면 삭제할 수 없습니다."
                 confirmText="삭제"
                 cancelText="취소"
                 confirmVariant="danger"

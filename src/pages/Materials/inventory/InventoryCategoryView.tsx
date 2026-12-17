@@ -1,4 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type KeyboardEvent,
+    type MouseEvent,
+    type ReactNode,
+} from "react";
 import {
     findInventoryUncategorizedCategory,
     flattenInventoryCategories,
@@ -22,13 +31,16 @@ interface InventoryCategoryViewProps {
     locations?: InventoryLocation[];
     selectedCategoryId: string | null;
     onSelectCategory: (categoryId: string | null) => void;
-    onSelectItem: (itemId: string, stockId: string | null) => void;
+    onSelectItem: (itemId: string, stockId: string | null, event?: MouseEvent | KeyboardEvent) => void;
     /** list=라벨에만 사진 + 가로 목록, card=기존 카드 그리드 */
     viewMode?: "list" | "card";
     canManage?: boolean;
     onEditMasters?: () => void;
     onCategoriesChanged?: () => void;
     highlightItemId?: string | null;
+    /** 위치이동 장바구니 선택 모드 */
+    selectionMode?: boolean;
+    selectedStockIds?: Set<string>;
 }
 
 /**
@@ -55,7 +67,7 @@ function formatCategoryCardLocationBadge(
     const seen = new Set<string>();
     while (cur && byId.has(cur) && !seen.has(cur)) {
         seen.add(cur);
-        const node = byId.get(cur)!;
+        const node: InventoryLocation = byId.get(cur)!;
         root = node;
         cur = node.parentId;
     }
@@ -75,6 +87,8 @@ type CategoryCard = {
     key: string;
     itemId: string;
     stockId: string | null;
+    /** 카드에 포함된 실제 재고 ID (빈 행 제외) */
+    stockIds: string[];
     name: string;
     spec: string;
     unit: string;
@@ -135,6 +149,7 @@ function buildCategoryCards(
                     key: cardKey,
                     itemId: item.id,
                     stockId: stock.id.endsWith("__empty") ? null : stock.id,
+                    stockIds: [],
                     name: item.name,
                     spec: item.spec,
                     unit: item.unit,
@@ -145,6 +160,9 @@ function buildCategoryCards(
                     badgeMap: new Map(),
                 };
                 map.set(cardKey, card);
+            }
+            if (!stock.id.endsWith("__empty") && !card.stockIds.includes(stock.id)) {
+                card.stockIds.push(stock.id);
             }
 
             card.quantity += stock.quantity;
@@ -301,6 +319,25 @@ function CategoryPathHeading({ pathLabel }: { pathLabel: string }) {
     );
 }
 
+function SelectionCheck({ checked }: { checked: boolean }) {
+    return (
+        <span
+            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                checked
+                    ? "border-sky-500 bg-sky-500 text-white"
+                    : "border-gray-300 bg-white"
+            }`}
+            aria-hidden
+        >
+            {checked ? (
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+                    <polyline points="20 6 9 17 4 12" />
+                </svg>
+            ) : null}
+        </span>
+    );
+}
+
 export default function InventoryCategoryView({
     categories,
     items,
@@ -312,9 +349,15 @@ export default function InventoryCategoryView({
     canManage = false,
     onEditMasters,
     highlightItemId = null,
+    selectionMode = false,
+    selectedStockIds,
 }: InventoryCategoryViewProps) {
     const isListMode = viewMode === "list";
     const [collapsedIds, setCollapsedIds] = useState<Set<string>>(
+        () => new Set()
+    );
+    /** 사이드바: 펼친 노드만 표시. 기본은 전부 접힘(1차만 보임) */
+    const [sidebarExpandedIds, setSidebarExpandedIds] = useState<Set<string>>(
         () => new Set()
     );
     const flat = flattenInventoryCategories(categories);
@@ -328,6 +371,35 @@ export default function InventoryCategoryView({
             return next;
         });
     };
+
+    const toggleSidebarExpanded = (categoryId: string) => {
+        setSidebarExpandedIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(categoryId)) next.delete(categoryId);
+            else next.add(categoryId);
+            return next;
+        });
+    };
+
+    const childrenByParentId = useMemo(() => {
+        const map = new Map<string | null, typeof flat>();
+        for (const cat of flat) {
+            const key = cat.parentId ?? null;
+            const list = map.get(key) ?? [];
+            list.push(cat);
+            map.set(key, list);
+        }
+        return map;
+    }, [flat]);
+
+    const sidebarRootCategories = useMemo(() => {
+        const roots = childrenByParentId.get(null) ?? [];
+        return roots.filter(
+            (c) =>
+                !isInventoryUncategorizedCategory(c) ||
+                c.id === uncategorized?.id
+        );
+    }, [childrenByParentId, uncategorized?.id]);
 
     useEffect(() => {
         if (!highlightItemId) return;
@@ -408,13 +480,76 @@ export default function InventoryCategoryView({
         });
     }
 
-    const sidebarCategories = flat.filter(
-        (c) => !isInventoryUncategorizedCategory(c) || c.id === uncategorized?.id
-    );
+    const renderSidebarCategory = (
+        category: (typeof flat)[number],
+        depth: number
+    ): ReactNode => {
+        const childCats = (childrenByParentId.get(category.id) ?? []).filter(
+            (c) =>
+                !isInventoryUncategorizedCategory(c) ||
+                c.id === uncategorized?.id
+        );
+        const hasChildren = childCats.length > 0;
+        const expanded = sidebarExpandedIds.has(category.id);
+        const active = selectedCategoryId === category.id;
+        const count = isInventoryUncategorizedCategory(category)
+            ? uncategorizedCount
+            : countIncludingDescendants(category.id);
+        const pad = Math.max(0, depth * 12);
+
+        return (
+            <div key={category.id}>
+                <button
+                    type="button"
+                    aria-expanded={hasChildren ? expanded : undefined}
+                    onClick={() => {
+                        onSelectCategory(category.id);
+                        if (hasChildren) toggleSidebarExpanded(category.id);
+                    }}
+                    style={{ paddingLeft: 12 + pad }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl py-2.5 pr-3 text-left text-sm ${
+                        active
+                            ? "bg-gray-900 text-white"
+                            : "text-gray-700 hover:bg-gray-50"
+                    }`}
+                >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                        {hasChildren ? (
+                            <IconChevronRight
+                                className={`h-3.5 w-3.5 shrink-0 transition-transform ${
+                                    active ? "text-white/80" : "text-gray-400"
+                                } ${expanded ? "rotate-90" : ""}`}
+                            />
+                        ) : (
+                            <span className="w-3.5 shrink-0" aria-hidden />
+                        )}
+                        {category.imageUrl || category.imagePath ? (
+                            <InventorySignedImage
+                                src={category.imageUrl}
+                                storagePath={category.imagePath}
+                                className={`h-7 w-7 shrink-0 rounded-md object-cover ${
+                                    active ? "ring-1 ring-white/40" : ""
+                                }`}
+                            />
+                        ) : null}
+                        <span className="truncate">{category.name}</span>
+                    </span>
+                    <span className={active ? "text-white/70" : "text-gray-400"}>
+                        {count}
+                    </span>
+                </button>
+                {hasChildren && expanded
+                    ? childCats.map((child) =>
+                          renderSidebarCategory(child, depth + 1)
+                      )
+                    : null}
+            </div>
+        );
+    };
 
     return (
         <div className="flex flex-col gap-4 md:gap-6 lg:flex-row">
-            <aside className="hidden shrink-0 rounded-2xl border border-gray-200 bg-white p-3 md:block lg:w-64">
+            <aside className="hidden shrink-0 self-start rounded-2xl border border-gray-200 bg-white p-3 md:block lg:w-64">
                 <div className="flex items-center justify-between gap-2 px-2 py-1.5">
                     <p className="text-xs font-medium text-gray-400">카테고리</p>
                     {canManage && (
@@ -445,42 +580,9 @@ export default function InventoryCategoryView({
                         {items.length}
                     </span>
                 </button>
-                {sidebarCategories.map((category) => {
-                    const active = selectedCategoryId === category.id;
-                    const count = isInventoryUncategorizedCategory(category)
-                        ? uncategorizedCount
-                        : countIncludingDescendants(category.id);
-                    const pad = Math.max(0, (category.depth - 1) * 12);
-                    return (
-                        <button
-                            key={category.id}
-                            type="button"
-                            onClick={() => onSelectCategory(category.id)}
-                            style={{ paddingLeft: 12 + pad }}
-                            className={`flex w-full items-center justify-between rounded-xl py-2.5 pr-3 text-sm ${
-                                active
-                                    ? "bg-gray-900 text-white"
-                                    : "text-gray-700 hover:bg-gray-50"
-                            }`}
-                        >
-                            <span className="flex min-w-0 items-center gap-2">
-                                {category.imageUrl || category.imagePath ? (
-                                    <InventorySignedImage
-                                        src={category.imageUrl}
-                                        storagePath={category.imagePath}
-                                        className={`h-7 w-7 shrink-0 rounded-md object-cover ${
-                                            active ? "ring-1 ring-white/40" : ""
-                                        }`}
-                                    />
-                                ) : null}
-                                <span className="truncate">{category.name}</span>
-                            </span>
-                            <span className={active ? "text-white/70" : "text-gray-400"}>
-                                {count}
-                            </span>
-                        </button>
-                    );
-                })}
+                {sidebarRootCategories.map((category) =>
+                    renderSidebarCategory(category, 0)
+                )}
             </aside>
 
             <div className="flex min-w-0 flex-1 flex-col gap-6">
@@ -574,38 +676,57 @@ export default function InventoryCategoryView({
                                                 sectionName;
                                             const highlighted =
                                                 highlightItemId === card.itemId;
+                                            const selected =
+                                                selectionMode &&
+                                                card.stockIds.some((id) =>
+                                                    selectedStockIds?.has(id)
+                                                );
+                                            const disabledSelect =
+                                                selectionMode && card.quantity <= 0;
                                             return (
                                                 <div
                                                     key={card.key}
                                                     role="button"
-                                                    tabIndex={0}
+                                                    tabIndex={disabledSelect ? -1 : 0}
                                                     data-inventory-item-id={
                                                         card.itemId
                                                     }
-                                                    onClick={() =>
+                                                    data-inventory-stock-id={
+                                                        card.stockId ?? undefined
+                                                    }
+                                                    onClick={(e) => {
+                                                        if (disabledSelect) return;
                                                         onSelectItem(
                                                             card.itemId,
-                                                            card.stockId
-                                                        )
-                                                    }
+                                                            card.stockId,
+                                                            e
+                                                        );
+                                                    }}
                                                     onKeyDown={(e) => {
                                                         if (
                                                             e.key === "Enter" ||
                                                             e.key === " "
                                                         ) {
                                                             e.preventDefault();
+                                                            if (disabledSelect) return;
                                                             onSelectItem(
                                                                 card.itemId,
-                                                                card.stockId
+                                                                card.stockId,
+                                                                e
                                                             );
                                                         }
                                                     }}
-                                                    className={`flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border bg-white px-2 py-1.5 text-left transition-colors hover:border-gray-300 hover:bg-gray-50 sm:gap-2 sm:px-2.5 ${
-                                                        highlighted
-                                                            ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
-                                                            : "border-gray-200"
-                                                    }`}
+                                                    className={`flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left transition-colors sm:gap-2 sm:px-2.5 ${
+                                                        selected
+                                                            ? "border-sky-500 bg-sky-50"
+                                                            : highlighted
+                                                              ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
+                                                              : "border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50"
+                                                    } ${disabledSelect ? "cursor-not-allowed opacity-50" : ""}`}
                                                 >
+                                                    {selectionMode ? (
+                                                        <SelectionCheck checked={!!selected} />
+                                                    ) : null}
                                                     <div className="min-w-0 flex-1 overflow-hidden">
                                                         {showName ? (
                                                             <AutoFitText
@@ -677,39 +798,58 @@ export default function InventoryCategoryView({
                                                 sectionName;
                                             const highlighted =
                                                 highlightItemId === card.itemId;
+                                            const selected =
+                                                selectionMode &&
+                                                card.stockIds.some((id) =>
+                                                    selectedStockIds?.has(id)
+                                                );
+                                            const disabledSelect =
+                                                selectionMode && card.quantity <= 0;
                                             return (
                                                 <div
                                                     key={card.key}
                                                     role="button"
-                                                    tabIndex={0}
+                                                    tabIndex={disabledSelect ? -1 : 0}
                                                     data-inventory-item-id={
                                                         card.itemId
                                                     }
-                                                    onClick={() =>
+                                                    data-inventory-stock-id={
+                                                        card.stockId ?? undefined
+                                                    }
+                                                    onClick={(e) => {
+                                                        if (disabledSelect) return;
                                                         onSelectItem(
                                                             card.itemId,
-                                                            card.stockId
-                                                        )
-                                                    }
+                                                            card.stockId,
+                                                            e
+                                                        );
+                                                    }}
                                                     onKeyDown={(e) => {
                                                         if (
                                                             e.key === "Enter" ||
                                                             e.key === " "
                                                         ) {
                                                             e.preventDefault();
+                                                            if (disabledSelect) return;
                                                             onSelectItem(
                                                                 card.itemId,
-                                                                card.stockId
+                                                                card.stockId,
+                                                                e
                                                             );
                                                         }
                                                     }}
-                                                    className={`flex cursor-pointer flex-col rounded-xl border bg-white p-3 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-gray-300 hover:bg-gray-50 hover:shadow-md active:translate-y-0 active:shadow-sm ${
-                                                        highlighted
-                                                            ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
-                                                            : "border-gray-200"
-                                                    }`}
+                                                    className={`flex cursor-pointer flex-col rounded-xl border p-3 text-left transition-all duration-150 ${
+                                                        selected
+                                                            ? "border-sky-500 bg-sky-50"
+                                                            : highlighted
+                                                              ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
+                                                              : "border-gray-200 bg-white hover:-translate-y-0.5 hover:border-gray-300 hover:bg-gray-50 hover:shadow-md active:translate-y-0 active:shadow-sm"
+                                                    } ${disabledSelect ? "cursor-not-allowed opacity-50" : ""}`}
                                                 >
                                                     <div className="flex items-center gap-2 sm:gap-3">
+                                                        {selectionMode ? (
+                                                            <SelectionCheck checked={!!selected} />
+                                                        ) : null}
                                                         <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-100 sm:h-12 sm:w-12">
                                                             {card.thumbUrl ? (
                                                                 <InventorySignedImage

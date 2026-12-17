@@ -21,9 +21,13 @@ export default function Header({
     showMenuOnDesktop = false,
 }: HeaderProps) {
     return (
-        <div className="sticky top-0 z-10 shrink-0 bg-white border-b border-gray-200 flex flex-col">
-            <div className="px-3 md:px-4 lg:px-10 h-14 md:h-18 flex items-center justify-between gap-2 min-h-0">
-                <div className="flex items-center gap-2 md:gap-3 min-w-0 flex-1">
+        <div className="sticky top-0 z-10 flex shrink-0 flex-col bg-white">
+            <div
+                className={`flex h-14 min-h-0 items-center justify-between gap-2 border-b border-gray-200 px-3 md:h-18 md:px-4 lg:px-10 ${
+                    bottomContent ? "shadow-sm" : ""
+                }`}
+            >
+                <div className="flex min-w-0 flex-1 items-center gap-2 md:gap-3">
                     {onMenuClick && (
                         <button
                             onClick={onMenuClick}
@@ -34,15 +38,15 @@ export default function Header({
                         </button>
                     )}
                     {leftContent && <div className="shrink-0">{leftContent}</div>}
-                    <h1 className="text-base md:text-[24px] font-semibold text-gray-800 truncate">
+                    <h1 className="truncate text-base font-semibold text-gray-800 md:text-[24px]">
                         {title}
                     </h1>
                 </div>
                 {rightContent && (
-                    <div className="flex items-center gap-1.5 md:gap-2 shrink-0">{rightContent}</div>
+                    <div className="flex shrink-0 items-center gap-1.5 md:gap-2">{rightContent}</div>
                 )}
             </div>
-            {bottomContent && <div>{bottomContent}</div>}
+            {bottomContent ? <div>{bottomContent}</div> : null}
         </div>
     );
 }
