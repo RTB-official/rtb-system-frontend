@@ -70,9 +70,22 @@ export function matchesChosung(text: string, query: string): boolean {
 }
 
 /**
+ * 검색 비교용 정규화: 대소문자·공백·하이픈·특수문자 차이를 무시.
+ * 예: "hex_socket" / "hex-socket" / "Hex Socket" → "hexsocket"
+ */
+export function normalizeSearchText(value: string): string {
+    return value
+        .trim()
+        .toLowerCase()
+        .replace(/^#+/, "")
+        .replace(/[\s\-_./·,#+()[\]{}'"`~!@$%^&*+=|\\:;<>?]+/g, "");
+}
+
+/**
  * 일반 부분일치 + 초성 검색.
  * 초성 매칭은 초성만 입력했을 때만 적용 (예: "ㅎㅁ").
  * 일반 한글("라쳇")을 초성(ㄹㅊ)으로 풀어 "렌치"에 오탐하지 않음.
+ * 공백·하이픈·특수문자·대소문자는 무시하고 비교한다.
  */
 export function matchesKoreanSearch(text: string, query: string): boolean {
     const q = query.trim();
@@ -82,8 +95,17 @@ export function matchesKoreanSearch(text: string, query: string): boolean {
 
     if (hay.toLowerCase().includes(q.toLowerCase())) return true;
 
+    const hayNorm = normalizeSearchText(hay);
+    const qNorm = normalizeSearchText(q);
+    if (qNorm && hayNorm.includes(qNorm)) return true;
+
     if (isChosungOnlyQuery(q)) {
         return matchesChosung(hay, q);
+    }
+    // 초성 쿼리에 공백이 섞인 경우도 허용 (예: "ㅎ ㅁ")
+    const qCompact = q.replace(/\s+/g, "");
+    if (isChosungOnlyQuery(qCompact)) {
+        return matchesChosung(hay, qCompact);
     }
     return false;
 }

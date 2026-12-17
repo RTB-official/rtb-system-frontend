@@ -43,6 +43,7 @@ import {
     type InventoryLocation,
     type InventorySite,
 } from "../../../lib/inventoryApi";
+import { matchesKoreanSearch } from "../../../utils/koreanChosung";
 
 const LOCATION_SITE_TABS: Array<{ id: InventorySite; label: string }> = [
     { id: "factory", label: "공장" },
@@ -99,24 +100,16 @@ function collectSubtreeIds(node: CategoryTreeNode): string[] {
     return [node.id, ...node.children.flatMap(collectSubtreeIds)];
 }
 
-function normalizeCategorySearchText(value: string) {
-    return value
-        .trim()
-        .toLowerCase()
-        .replace(/^#+/, "")
-        .replace(/\s+/g, "");
-}
-
 function categoryMatchesSearchQuery(
     category: InventoryCategory,
     allCategories: InventoryCategory[],
     query: string
 ) {
-    const q = normalizeCategorySearchText(query);
-    if (!q) return true;
-    if (normalizeCategorySearchText(category.name).includes(q)) return true;
+    if (!query.trim()) return true;
+    if (matchesKoreanSearch(category.name, query)) return true;
     return resolveInventoryCategoryFormHashtags(category, allCategories).some((tag) =>
-        normalizeCategorySearchText(tag.label).includes(q)
+        matchesKoreanSearch(tag.label, query) ||
+        matchesKoreanSearch(tag.label.replace(/^#+/, ""), query)
     );
 }
 
@@ -1729,9 +1722,9 @@ const InventoryMasterManageSidePanel = forwardRef<
                                 <>
                                     {/* 1차: 세그먼트 탭 (미분류 제외) + 우측 바로가기 */}
                                     <div className="flex items-stretch gap-2">
-                                        <div className="grid min-w-0 flex-1 grid-cols-4 gap-1 rounded-xl bg-gray-100 p-1 md:gap-1.5 md:p-1.5">
-                                            {displayCategoryTrees
-                                                .filter((root) => {
+                                        {(() => {
+                                            const rootTabs = displayCategoryTrees.filter(
+                                                (root) => {
                                                     const cat = categories.find(
                                                         (c) => c.id === root.id
                                                     );
@@ -1739,8 +1732,16 @@ const InventoryMasterManageSidePanel = forwardRef<
                                                         !cat ||
                                                         !isInventoryUncategorizedCategory(cat)
                                                     );
-                                                })
-                                                .map((root) => {
+                                                }
+                                            );
+                                            return (
+                                        <div
+                                            className="grid min-w-0 flex-1 gap-1 rounded-xl bg-gray-100 p-1 md:gap-1.5 md:p-1.5"
+                                            style={{
+                                                gridTemplateColumns: `repeat(${Math.max(rootTabs.length, 1)}, minmax(0, 1fr))`,
+                                            }}
+                                        >
+                                            {rootTabs.map((root) => {
                                                     const isActive = activeRootId === root.id;
                                                     return (
                                                         <button
@@ -1761,6 +1762,8 @@ const InventoryMasterManageSidePanel = forwardRef<
                                                     );
                                                 })}
                                         </div>
+                                            );
+                                        })()}
                                         {(() => {
                                             const unc = findInventoryUncategorizedCategory(
                                                 categories

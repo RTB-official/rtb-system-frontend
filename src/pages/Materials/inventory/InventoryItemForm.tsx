@@ -47,6 +47,7 @@ import {
     isChosungOnlyQuery,
     matchesChosung,
     matchesKoreanSearch,
+    normalizeSearchText,
 } from "../../../utils/koreanChosung";
 
 const LOCATION_SITE_OPTIONS: Array<{ id: InventorySite; label: string }> = [
@@ -300,11 +301,8 @@ export function LocationCascadePicker({
 }
 
 function normalizeCategoryText(value: string) {
-    return value
-        .trim()
-        .toLowerCase()
-        .replace(/^#+/, "")
-        .replace(/\s+/g, "");
+    // 공백·하이픈·특수문자·대소문자 무시 (해시태그/자재명 검색 공통)
+    return normalizeSearchText(value);
 }
 
 function parseInventoryQuantity(value: string) {
@@ -425,8 +423,15 @@ function scoreCategoryMatch(
             if (tag === t) score = Math.max(score, 96);
             else if (tag.includes(t) || t.includes(tag)) score = Math.max(score, 82);
         }
-        if (isChosungOnlyQuery(token) && matchesKoreanSearch(cat.name, token)) {
-            score = Math.max(score, 78);
+        if (isChosungOnlyQuery(token)) {
+            if (matchesKoreanSearch(cat.name, token)) {
+                score = Math.max(score, 78);
+            }
+            for (const tag of hashtagLabels) {
+                if (matchesKoreanSearch(tag, token)) {
+                    score = Math.max(score, 76);
+                }
+            }
         }
     }
 
