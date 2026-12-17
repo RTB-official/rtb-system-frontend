@@ -1,0 +1,4544 @@
+﻿diff --git a/scripts/phase3-fix-capture.mjs b/scripts/phase3-fix-capture.mjs
+new file mode 100644
+index 0000000..a4f21b0
+--- /dev/null
++++ b/scripts/phase3-fix-capture.mjs
+@@ -0,0 +1,359 @@
++/**
++ * Phase3 fix: 실제 MaterialStatusPage(+fixture) Playwright 캡처
++ * viewport 1920×1080, deviceScaleFactor 1, PNG
++ *
++ * 사용: node scripts/phase3-fix-capture.mjs
++ * 사전: npm run dev (또는 CAPTURE_BASE_URL)
++ */
++import { createHash } from "node:crypto";
++import { mkdir, writeFile, readFile } from "node:fs/promises";
++import { join, dirname } from "node:path";
++import { fileURLToPath } from "node:url";
++
++const __dirname = dirname(fileURLToPath(import.meta.url));
++const ROOT = join(__dirname, "..");
++const OUT = join(ROOT, "inventory-phase3-fix-screenshots");
++const BASE = process.env.CAPTURE_BASE_URL || "http://localhost:5173";
++const URL = `${BASE}/dev/inventory-transfer-preview/factory`;
++
++const IDS = {
++    shelf: "location:fix-shelf-a01",
++    team: "team:fix-team-ahn",
++    torque: "fix-item-torque",
++    sp17: "fix-item-spanner17",
++    sp24: "fix-item-spanner24",
++    stockSp17: "fix-stock-sp17",
++    stockTorque: "fix-stock-torque",
++};
++
++const NAMES = [
++    "01-PC-기본화면.png",
++    "02-PC-위치이동활성화-빈장바구니.png",
++    "03-PC-출발지도착지선택.png",
++    "04-PC-공구다중선택.png",
++    "05-PC-장바구니수량변경.png",
++    "06-PC-이동확인모달.png",
++    "07-PC-이동완료알림.png",
++    "08-PC-재고부족오류.png",
++];
++
++function pngSize(buf) {
++    if (buf[0] !== 0x89 || buf.toString("ascii", 1, 4) !== "PNG") {
++        throw new Error("not png");
++    }
++    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
++}
++
++function sha256(buf) {
++    return createHash("sha256").update(buf).digest("hex");
++}
++
++async function ensurePlaywright() {
++    return import("playwright");
++}
++
++async function launchBrowser(chromium) {
++    const channels = [undefined, "msedge", "chrome"];
++    let lastErr;
++    for (const channel of channels) {
++        try {
++            return await chromium.launch({
++                headless: true,
++                ...(channel ? { channel } : {}),
++            });
++        } catch (err) {
++            lastErr = err;
++        }
++    }
++    throw lastErr ?? new Error("failed to launch browser");
++}
++
++async function waitReady(page) {
++    await page.waitForSelector('[data-testid="inventory-transfer-bar"]', { timeout: 60000 });
++    await page.waitForFunction(() => {
++        const t = document.body?.innerText || "";
++        return (
++            t.includes("공구") &&
++            !t.includes("미리보기") &&
++            !t.includes("필터 영역 생략") &&
++            !t.includes("mock DB 미연결")
++        );
++    });
++}
++
++async function shot(page, name, assertFn) {
++    await page.waitForTimeout(350);
++    if (assertFn) await assertFn(page);
++    const path = join(OUT, name);
++    await page.screenshot({ path, fullPage: false, type: "png" });
++    const buf = await readFile(path);
++    const { width, height } = pngSize(buf);
++    const hash = sha256(buf);
++    console.log(`${name} ${width}x${height} sha256=${hash.slice(0, 16)}…`);
++    if (width !== 1920 || height !== 1080) {
++        throw new Error(`${name} unexpected size ${width}x${height}`);
++    }
++    return { name, width, height, hash, path };
++}
++
++async function setEndpoints(page) {
++    const cart = page.locator('[data-testid="inventory-transfer-cart"]');
++    await cart.locator("select").nth(0).selectOption(IDS.shelf);
++    await cart.locator("select").nth(1).selectOption(IDS.team);
++    await page.waitForTimeout(200);
++}
++
++async function selectItem(page, itemId) {
++    const el = page.locator(`[data-inventory-item-id="${itemId}"]`).first();
++    await el.scrollIntoViewIfNeeded();
++    await el.click();
++    await page.waitForTimeout(250);
++}
++
++async function main() {
++    await mkdir(OUT, { recursive: true });
++    const { chromium } = await ensurePlaywright();
++    const browser = await launchBrowser(chromium);
++    const context = await browser.newContext({
++        viewport: { width: 1920, height: 1080 },
++        deviceScaleFactor: 1,
++    });
++    const page = await context.newPage();
++    const meta = [];
++
++    try {
++        await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
++        await waitReady(page);
++
++        // 01 기본 (OFF)
++        meta.push(
++            await shot(page, NAMES[0], async (p) => {
++                const on = await p.getByRole("switch", { name: "자재 위치이동" }).getAttribute("aria-checked");
++                if (on !== "false") throw new Error("expected transfer OFF");
++                if (await p.locator('[data-testid="inventory-transfer-cart"]').count()) {
++                    throw new Error("cart should be hidden");
++                }
++            })
++        );
++
++        // 02 ON 빈 장바구니
++        await page.getByRole("switch", { name: "자재 위치이동" }).click();
++        await page.waitForSelector('[data-testid="inventory-transfer-cart"]');
++        meta.push(
++            await shot(page, NAMES[1], async (p) => {
++                const text = await p.locator('[data-testid="inventory-transfer-cart"]').innerText();
++                if (!text.includes("이동할 공구")) throw new Error("empty cart copy missing");
++            })
++        );
++
++        // 03 출발/도착
++        await setEndpoints(page);
++        meta.push(
++            await shot(page, NAMES[2], async (p) => {
++                const text = await p.locator('[data-testid="inventory-transfer-cart"]').innerText();
++                if (!text.includes("A-01-01") || !text.includes("안재훈")) {
++                    throw new Error("endpoints not visible");
++                }
++            })
++        );
++
++        // 04 다중 선택 (각 1)
++        await selectItem(page, IDS.torque);
++        await selectItem(page, IDS.sp17);
++        await selectItem(page, IDS.sp24);
++        await page.waitForFunction(() => {
++            const cart = document.querySelector('[data-testid="inventory-transfer-cart"]');
++            return cart && (cart.textContent || "").includes("3품목");
++        });
++        meta.push(await shot(page, NAMES[3]));
++
++        // 05 스패너 17mm → 2
++        const sp17Input = page.locator(
++            `[data-cart-line-stock="${IDS.stockSp17}"] input`
++        ).first();
++        await sp17Input.click({ clickCount: 3 });
++        await sp17Input.fill("2");
++        await page.waitForFunction(
++            (stockId) => {
++                const row = document.querySelector(`[data-cart-line-stock="${stockId}"]`);
++                const cart = document.querySelector('[data-testid="inventory-transfer-cart"]');
++                return (
++                    !!row &&
++                    (row.querySelector("input")?.value === "2") &&
++                    !!cart &&
++                    (cart.textContent || "").includes("총 4 EA")
++                );
++            },
++            IDS.stockSp17
++        );
++        meta.push(await shot(page, NAMES[4]));
++
++        // 06 확인 모달
++        await page
++            .locator('[data-testid="inventory-transfer-cart"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await page.waitForSelector('[data-base-modal="true"]');
++        await page.waitForSelector('[data-testid="inventory-transfer-confirm-modal"]');
++        await page.waitForTimeout(200);
++        meta.push(
++            await shot(page, NAMES[5], async (p) => {
++                const box = await p.locator('[data-base-modal="true"]').boundingBox();
++                if (!box) throw new Error("modal not visible");
++                const panel = await p
++                    .locator('[data-testid="inventory-transfer-confirm-modal"]')
++                    .boundingBox();
++                if (!panel) throw new Error("modal body missing");
++                if (panel.y < 0 || panel.y + panel.height > 1080) {
++                    throw new Error("modal clipped");
++                }
++            })
++        );
++
++        // 07 성공 알림
++        await page
++            .locator('[data-base-modal="true"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await page.waitForFunction(
++            () => (document.body?.innerText || "").includes("위치이동이 완료"),
++            null,
++            { timeout: 15000 }
++        );
++        meta.push(await shot(page, NAMES[6]));
++
++        // 08 재고 부족 오류 — 페이지 재진입으로 토스트 초기화
++        await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
++        await waitReady(page);
++        await page.evaluate((stockId) => {
++            if (!window.__RTB_INVENTORY_RPC_MOCK__) window.__RTB_INVENTORY_RPC_MOCK__ = {};
++            window.__RTB_INVENTORY_RPC_MOCK__.failStockId = stockId;
++        }, IDS.stockTorque);
++
++        await page.getByRole("switch", { name: "자재 위치이동" }).click();
++        await page.waitForSelector('[data-testid="inventory-transfer-cart"]');
++        await setEndpoints(page);
++        await selectItem(page, IDS.torque);
++        await selectItem(page, IDS.sp17);
++        await selectItem(page, IDS.sp24);
++        await page.waitForTimeout(400);
++        const sp17Again = page.locator(`[data-cart-line-stock="${IDS.stockSp17}"] input`).first();
++        await sp17Again.click({ clickCount: 3 });
++        await sp17Again.fill("2");
++        await page
++            .locator('[data-testid="inventory-transfer-cart"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await page.waitForSelector('[data-base-modal="true"]');
++        await page
++            .locator('[data-base-modal="true"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await page.waitForFunction(
++            (stockId) => {
++                const row = document.querySelector(`[data-cart-line-stock="${stockId}"]`);
++                const modal = document.querySelector('[data-base-modal="true"]');
++                return (
++                    !modal &&
++                    !!row &&
++                    (row.textContent || "").includes("부족") &&
++                    row.className.includes("red")
++                );
++            },
++            IDS.stockTorque,
++            { timeout: 15000 }
++        );
++        meta.push(
++            await shot(page, NAMES[7], async (p) => {
++                const errRows = await p.locator("[data-cart-line-stock].border-red-300").count();
++                if (errRows !== 1) throw new Error(`expected 1 error row, got ${errRows}`);
++            })
++        );
++
++        // 해상도별 1장 (장바구니 ON)
++        const extra = [
++            { w: 1536, h: 864, name: "extra-1536x864-cart-on.png" },
++            { w: 1366, h: 768, name: "extra-1366x768-cart-on.png" },
++            { w: 1280, h: 720, name: "extra-1280x720-cart-on.png" },
++        ];
++        for (const e of extra) {
++            await page.setViewportSize({ width: e.w, height: e.h });
++            await page.waitForTimeout(300);
++            const cart = page.locator('[data-testid="inventory-transfer-cart"]');
++            if (!(await cart.count())) {
++                await page.getByRole("switch", { name: "자재 위치이동" }).click();
++                await page.waitForSelector('[data-testid="inventory-transfer-cart"]');
++            }
++            await cart.evaluate((el) => el.scrollIntoView({ block: "nearest" }));
++            const btn = cart.getByRole("button", { name: "이동 확정" });
++            await btn.scrollIntoViewIfNeeded();
++            const box = await btn.boundingBox();
++            if (!box) {
++                console.warn(`WARN: confirm button missing at ${e.w}x${e.h}`);
++            } else if (box.y < 0 || box.y + box.height > e.h + 4) {
++                console.warn(
++                    `WARN: confirm button y=${Math.round(box.y)} h=${Math.round(box.height)} at ${e.w}x${e.h}`
++                );
++            } else {
++                console.log(`OK confirm button in view at ${e.w}x${e.h}`);
++            }
++            const path = join(OUT, e.name);
++            await page.screenshot({ path, fullPage: false, type: "png" });
++            const buf = await readFile(path);
++            const size = pngSize(buf);
++            const hash = sha256(buf);
++            meta.push({ name: e.name, width: size.width, height: size.height, hash, path });
++            console.log(`${e.name} ${size.width}x${size.height}`);
++        }
++
++        // contact sheet
++        await page.setViewportSize({ width: 1920, height: 1080 });
++        const imgs = [];
++        for (const n of NAMES) {
++            const b64 = (await readFile(join(OUT, n))).toString("base64");
++            imgs.push({ n, b64 });
++        }
++        await page.setContent(`<!doctype html><html><body style="margin:0;background:#111;color:#fff;font-family:sans-serif">
++      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:12px;box-sizing:border-box;width:1920px;height:1080px">
++        ${imgs
++            .map(
++                (i) => `<div style="display:flex;flex-direction:column;gap:4px;min-height:0">
++            <div style="font-size:12px;opacity:.85">${i.n}</div>
++            <img src="data:image/png;base64,${i.b64}" style="width:100%;height:auto;object-fit:contain;background:#000;border:1px solid #333"/>
++          </div>`
++            )
++            .join("")}
++      </div></body></html>`);
++        await page.waitForTimeout(200);
++        const csPath = join(OUT, "contact-sheet.png");
++        await page.screenshot({ path: csPath, fullPage: false, type: "png" });
++        const csBuf = await readFile(csPath);
++        meta.push({
++            name: "contact-sheet.png",
++            ...pngSize(csBuf),
++            hash: sha256(csBuf),
++            path: csPath,
++        });
++
++        // duplicate check
++        const hashes = new Map();
++        const dups = [];
++        for (const m of meta.filter((x) => NAMES.includes(x.name))) {
++            if (hashes.has(m.hash)) dups.push([hashes.get(m.hash), m.name]);
++            else hashes.set(m.hash, m.name);
++        }
++        if (dups.length) {
++            throw new Error(`duplicate screenshots: ${JSON.stringify(dups)}`);
++        }
++
++        await writeFile(join(OUT, "capture-meta.json"), JSON.stringify({ meta, dups }, null, 2));
++        console.log("OK capture complete, unique hashes:", hashes.size);
++    } finally {
++        await browser.close();
++    }
++}
++
++main().catch((err) => {
++    console.error(err);
++    process.exit(1);
++});
+diff --git a/src/App.tsx b/src/App.tsx
+index f98426f..b447742 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -45,6 +45,9 @@ const CorporateCardPage = lazy(() => import("./pages/Expense/CorporateCardPage")
+ const MaterialsPage = lazy(() => import("./pages/Materials/MaterialsPage"));
+ const MaterialPurchasePage = lazy(() => import("./pages/Materials/MaterialPurchasePage"));
+ const MaterialStatusPage = lazy(() => import("./pages/Materials/MaterialStatusPage"));
++const InventoryTransferPreviewPage = lazy(
++  () => import("./pages/Materials/inventory/transfer/InventoryTransferPreviewPage")
++);
+ 
+ const MembersPage = lazy(() => import("./pages/Members/MembersPage"));
+ const VehiclesPage = lazy(() => import("./pages/Vehicles/VehiclesPage"));
+@@ -82,6 +85,12 @@ function App() {
+             <Routes>
+               {/* public */}
+               <Route path="/login" element={<LoginPage />} />
++              {import.meta.env.DEV ? (
++                <Route
++                  path="/dev/inventory-transfer-preview/*"
++                  element={<InventoryTransferPreviewPage />}
++                />
++              ) : null}
+ 
+               {/* protected */}
+               <Route element={<RequireAuth />}>
+diff --git a/src/pages/Materials/MaterialStatusPage.tsx b/src/pages/Materials/MaterialStatusPage.tsx
+index 6d1d81d..a9d4477 100644
+--- a/src/pages/Materials/MaterialStatusPage.tsx
++++ b/src/pages/Materials/MaterialStatusPage.tsx
+@@ -1,4 +1,12 @@
+-import { useCallback, useEffect, useMemo, useState } from "react";
++import {
++    useCallback,
++    useEffect,
++    useMemo,
++    useRef,
++    useState,
++    type KeyboardEvent,
++    type MouseEvent,
++} from "react";
+ import { Navigate, useParams } from "react-router-dom";
+ import { useSidebarOpen } from "../../hooks/useSidebarOpen";
+ import Sidebar from "../../components/Sidebar";
+@@ -12,15 +20,12 @@ import { useToast } from "../../components/ui/ToastProvider";
+ import { useAuth } from "../../store/auth";
+ import { PATHS } from "../../utils/paths";
+ import {
+-    computeInventoryStats,
+     expandInventoryItemsByStock,
+     fetchInventoryCategories,
+     fetchInventoryItems,
+     fetchInventoryLocations,
+     filterInventoryItems,
+     flattenInventoryCategories,
+-    flattenInventoryLocations,
+-    inventorySiteLabel,
+     isInventoryUncategorizedCategory,
+     type InventoryCategory,
+     type InventoryItemListRow,
+@@ -28,77 +33,30 @@ import {
+     type InventoryLocation,
+     type InventorySite,
+ } from "../../lib/inventoryApi";
+-
+-const LOCATION_SITE_FILTER_OPTIONS: InventorySite[] = ["factory", "workteam"];
+-import InventoryStatsCards from "./inventory/InventoryStatsCards";
+ import InventoryListView from "./inventory/InventoryListView";
+ import InventoryCategoryView from "./inventory/InventoryCategoryView";
+ import InventoryLocationView from "./inventory/InventoryLocationView";
+ import InventoryItemSidePanel from "./inventory/InventoryItemSidePanel";
+ import InventoryMasterManageSidePanel from "./inventory/InventoryMasterManageSidePanel";
+-
+-const STATUS_FILTER_OPTIONS: Array<{
+-    value: InventoryItemStatus;
+-    label: string;
+-}> = [
+-    { value: "normal", label: "정상" },
+-    { value: "low", label: "부족" },
+-    { value: "unlocated", label: "위치 미지정" },
+-];
+-
+-function collectLocationIdsWithDescendants(
+-    locations: InventoryLocation[],
+-    locationId: string
+-): string[] {
+-    const children = locations.filter((l) => l.parentId === locationId);
+-    return [
+-        locationId,
+-        ...children.flatMap((child) =>
+-            collectLocationIdsWithDescendants(locations, child.id)
+-        ),
+-    ];
+-}
+-
+-function FilterChipButton({
+-    active,
+-    onClick,
+-    children,
+-}: {
+-    active: boolean;
+-    onClick: () => void;
+-    children: React.ReactNode;
+-}) {
+-    return (
+-        <button
+-            type="button"
+-            onClick={onClick}
+-            className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors sm:text-sm ${
+-                active
+-                    ? "border-gray-800 bg-gray-800 text-white"
+-                    : "border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50"
+-            }`}
+-        >
+-            {children}
+-        </button>
+-    );
+-}
+-
+-function FilterSection({
+-    label,
+-    children,
+-}: {
+-    label: string;
+-    children: React.ReactNode;
+-}) {
+-    return (
+-        <div className="flex flex-col gap-1.5 sm:flex-row sm:gap-3">
+-            <div className="w-16 shrink-0 pt-1 text-xs font-semibold text-gray-500 sm:w-20">
+-                {label}
+-            </div>
+-            <div className="min-w-0 flex-1">{children}</div>
+-        </div>
+-    );
+-}
++import InventoryStatusFilterBar from "./inventory/InventoryStatusFilterBar";
++import InventoryTransferBar from "./inventory/transfer/InventoryTransferBar";
++import InventoryTransferCart from "./inventory/transfer/InventoryTransferCart";
++import InventoryTransferConfirmModal from "./inventory/transfer/InventoryTransferConfirmModal";
++import InventoryTransferStockPicker from "./inventory/transfer/InventoryTransferStockPicker";
++import ConfirmDialog from "../../components/ui/ConfirmDialog";
++import {
++    endpointLabel,
++    stockMatchesFromEndpoint,
++    type TransferEndpoint,
++} from "./inventory/transfer/transferEndpoints";
++import { useInventoryTransferCart } from "./inventory/transfer/useInventoryTransferCart";
++import { readWindowFixture } from "./inventory/transfer/inventoryTransferFixture";
++import type { InventoryItemDetail, InventoryStock } from "../../lib/inventoryApi";
++import {
++    confirmInventoryTransfer,
++    fetchInventoryItemDetail,
++    returnInventoryTransfer,
++} from "../../lib/inventoryApi";
+ 
+ const PAGE_SIZE = 12;
+ const SEARCH_DEBOUNCE_MS = 300;
+@@ -121,12 +79,6 @@ const searchIcon = (
+     </svg>
+ );
+ 
+-const filterIcon = (
+-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+-        <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+-    </svg>
+-);
+-
+ export default function MaterialStatusPage() {
+     const { site } = useParams<{ site: string }>();
+     const statusSite: InventorySite | null =
+@@ -142,7 +94,7 @@ export default function MaterialStatusPage() {
+     useEffect(() => {
+         setSidebarOpen(false);
+     }, [setSidebarOpen]);
+-    const { showError } = useToast();
++    const { showError, showSuccess } = useToast();
+ 
+     const [mainTab, setMainTab] = useState<MainTab>("category");
+     const [viewMode, setViewMode] = useState<ViewMode>("list");
+@@ -156,7 +108,6 @@ export default function MaterialStatusPage() {
+         InventorySite | ""
+     >("");
+     const [locationFilter, setLocationFilter] = useState("");
+-    const [filterOpen, setFilterOpen] = useState(false);
+     const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+     const [selectedLocationId, setSelectedLocationId] = useState<string | null>(null);
+     const [page, setPage] = useState(1);
+@@ -180,6 +131,67 @@ export default function MaterialStatusPage() {
+     const [listVersion, setListVersion] = useState(0);
+     /** 등록 직후 목록에서 스크롤·하이라이트할 자재 */
+     const [focusItemId, setFocusItemId] = useState<string | null>(null);
++    const [filterPinned, setFilterPinned] = useState(false);
++    const filterSentinelRef = useRef<HTMLDivElement | null>(null);
++    const scrollContainerRef = useRef<HTMLDivElement | null>(null);
++    const savedFiltersRef = useRef<{
++        locationSiteFilter: InventorySite | "";
++        locationFilter: string;
++    } | null>(null);
++    const [stockPicker, setStockPicker] = useState<{
++        itemId: string;
++        itemName: string;
++        itemSite: InventorySite;
++        stocks: InventoryStock[];
++        anchor: DOMRect | null;
++    } | null>(null);
++    const [pendingFromChange, setPendingFromChange] = useState<{
++        endpoint: TransferEndpoint | null;
++    } | null>(null);
++
++    const itemsById = useMemo(() => {
++        const map = new Map<string, InventoryItemListRow>();
++        for (const item of allItems) map.set(item.id, item);
++        return map;
++    }, [allItems]);
++
++    const transferAdapters = useMemo(() => {
++        const rpc = typeof window !== "undefined" ? window.__RTB_INVENTORY_RPC_MOCK__ : undefined;
++        return {
++            fetchDetail: async (itemId: string, _opts: { categories: [] }) => {
++                const fixture = readWindowFixture();
++                if (fixture) {
++                    const item = fixture.items.find((i) => i.id === itemId);
++                    if (!item) throw new Error("품목을 찾을 수 없습니다.");
++                    return { ...item, revision: 1, photos: [] } as InventoryItemDetail;
++                }
++                return fetchInventoryItemDetail(itemId, { categories: [] });
++            },
++            confirmTransfer: async (input: Parameters<typeof confirmInventoryTransfer>[0]) => {
++                if (rpc?.failStockId && input.lines.some((l) => l.fromStockId === rpc.failStockId)) {
++                    const err = new Error("재고가 부족합니다.") as Error & {
++                        failStockIds: string[];
++                    };
++                    err.failStockIds = [rpc.failStockId];
++                    throw err;
++                }
++                if (rpc?.confirm) return rpc.confirm(input);
++                return confirmInventoryTransfer(input);
++            },
++            returnTransfer: async (input: Parameters<typeof returnInventoryTransfer>[0]) => {
++                if (rpc?.returnTransfer) return rpc.returnTransfer(input);
++                return returnInventoryTransfer(input);
++            },
++        };
++    }, []);
++
++    const transfer = useInventoryTransferCart({
++        locations: allLocations,
++        itemsById,
++        showError: (message) => showError(message),
++        showSuccess: (message) => showSuccess(message),
++        adapters: transferAdapters,
++    });
+ 
+     const flatCategories = useMemo(
+         () => flattenInventoryCategories(categories),
+@@ -192,70 +204,64 @@ export default function MaterialStatusPage() {
+             ),
+         [flatCategories]
+     );
+-    const selectedCategoryNode = useMemo(
+-        () => flatCategories.find((c) => c.id === categoryFilter) ?? null,
+-        [flatCategories, categoryFilter]
+-    );
+-    const categoryL1SelectedId = useMemo(() => {
+-        if (!selectedCategoryNode) return null;
+-        if (selectedCategoryNode.depth === 1) return selectedCategoryNode.id;
+-        if (selectedCategoryNode.depth === 2) return selectedCategoryNode.parentId;
+-        return null;
+-    }, [selectedCategoryNode]);
+-    const categoryL2Options = useMemo(
+-        () =>
+-            categoryL1SelectedId
+-                ? flatCategories.filter(
+-                      (c) =>
+-                          c.depth === 2 && c.parentId === categoryL1SelectedId
+-                  )
+-                : [],
+-        [flatCategories, categoryL1SelectedId]
+-    );
+-
+-    const locationL2Options = useMemo(() => {
+-        if (!locationSiteFilter) return [];
+-        return flattenInventoryLocations(allLocations, locationSiteFilter).filter(
+-            (l) => l.depth === 1
+-        );
+-    }, [allLocations, locationSiteFilter]);
+ 
+     const items = useMemo(() => {
+-        let filtered = filterInventoryItems(allItems, categories, {
+-            search: debouncedSearch,
+-            categoryId: categoryFilter || null,
+-            locationId: null,
+-            status: "all",
+-        });
+-        if (locationFilter) {
+-            const locIds = new Set(
+-                collectLocationIdsWithDescendants(allLocations, locationFilter)
+-            );
+-            filtered = filtered.filter((item) =>
+-                item.stocks.some(
+-                    (s) => s.locationId != null && locIds.has(s.locationId)
+-                )
+-            );
+-        } else if (locationSiteFilter) {
+-            const siteLocIds = new Set(
+-                allLocations
+-                    .filter((l) => l.site === locationSiteFilter)
+-                    .map((l) => l.id)
+-            );
+-            filtered = filtered.filter((item) =>
+-                item.stocks.some((s) => {
+-                    const site = s.locationSite ?? item.site;
+-                    if (s.locationId != null && siteLocIds.has(s.locationId)) {
+-                        return true;
+-                    }
+-                    return !s.locationId && site === locationSiteFilter;
++        const transferUnlocated =
++            transfer.enabled && transfer.from?.kind === "unlocated";
++        let filtered = filterInventoryItems(
++            allItems,
++            categories,
++            {
++                search: debouncedSearch,
++                categoryId: categoryFilter || null,
++                locationId: transferUnlocated ? null : locationFilter || null,
++                site:
++                    locationFilter || transferUnlocated
++                        ? undefined
++                        : locationSiteFilter || undefined,
++                status: "all",
++            },
++            allLocations
++        );
++        if (statusFilters.length > 0) {
++            filtered = filtered.filter((item) => statusFilters.includes(item.status));
++        }
++        // 위치 미지정 상태 필터: 지정 재고가 섞이지 않도록 재고 행을 투영
++        const statusUnlocatedOnly =
++            statusFilters.length > 0 &&
++            statusFilters.every((s) => s === "unlocated");
++        if (statusUnlocatedOnly && !(transfer.enabled && transfer.from)) {
++            filtered = filtered
++                .map((item) => {
++                    const stocks = item.stocks.filter(
++                        (s) => s.quantity > 0 && !s.locationId
++                    );
++                    const totalQuantity = stocks.reduce((sum, s) => sum + s.quantity, 0);
++                    return {
++                        ...item,
++                        stocks,
++                        totalQuantity,
++                        hasUnlocated: stocks.length > 0,
++                    };
+                 })
+-            );
++                .filter((item) => item.stocks.length > 0);
+         }
+-        if (statusFilters.length > 0) {
+-            filtered = filtered.filter((item) =>
+-                statusFilters.includes(item.status)
+-            );
++        if (transfer.enabled && transfer.from) {
++            const from = transfer.from;
++            filtered = filtered
++                .map((item) => {
++                    const stocks = item.stocks.filter((s) =>
++                        stockMatchesFromEndpoint(s, item.site, from, allLocations)
++                    );
++                    const totalQuantity = stocks.reduce((sum, s) => sum + s.quantity, 0);
++                    return {
++                        ...item,
++                        stocks,
++                        totalQuantity,
++                        hasUnlocated: stocks.some((s) => !s.locationId && s.quantity > 0),
++                    };
++                })
++                .filter((item) => item.stocks.some((s) => s.quantity > 0));
+         }
+         return filtered;
+     }, [
+@@ -267,6 +273,8 @@ export default function MaterialStatusPage() {
+         locationSiteFilter,
+         allLocations,
+         statusFilters,
++        transfer.enabled,
++        transfer.from,
+     ]);
+ 
+     /** 목록 탭: 위치가 여러 곳이면 행을 나눔 */
+@@ -290,27 +298,14 @@ export default function MaterialStatusPage() {
+         statusFilters,
+     ]);
+ 
+-    const stats = useMemo(
+-        () => computeInventoryStats(allItems, categories),
+-        [allItems, categories]
+-    );
+-
+-    const activeFilterCount = useMemo(() => {
+-        let count = 0;
+-        if (categoryFilter) count += 1;
+-        if (statusFilters.length > 0) count += 1;
+-        if (locationSiteFilter || locationFilter) count += 1;
+-        return count;
+-    }, [categoryFilter, statusFilters, locationSiteFilter, locationFilter]);
+-
+     const itemCountByCategoryId = useMemo(() => {
+         const map = new Map<string, number>();
+-        for (const item of allItems) {
++        for (const item of items) {
+             if (!item.categoryId) continue;
+             map.set(item.categoryId, (map.get(item.categoryId) ?? 0) + 1);
+         }
+         return map;
+-    }, [allItems]);
++    }, [items]);
+ 
+     const itemCountByLocationId = useMemo(() => {
+         const map = new Map<string, number>();
+@@ -333,6 +328,12 @@ export default function MaterialStatusPage() {
+ 
+     const loadMasters = useCallback(async () => {
+         if (!statusSite) return;
++        const fixture = readWindowFixture();
++        if (fixture) {
++            setCategories(fixture.categories);
++            setAllLocations(fixture.locations);
++            return;
++        }
+         const [nextCategories, nextLocations] = await Promise.all([
+             fetchInventoryCategories({ force: true }),
+             fetchInventoryLocations(),
+@@ -345,7 +346,17 @@ export default function MaterialStatusPage() {
+         if (!statusSite) return;
+         setLoading(true);
+         try {
+-            // loadMasters와 같은 카테고리 요청을 공유 (중복 조회 안 함)
++            const fixture = readWindowFixture();
++            if (fixture) {
++                setAllItems(
++                    statusSite === "factory"
++                        ? fixture.items
++                        : fixture.items.filter((i) =>
++                              i.stocks.some((s) => s.locationSite === "workteam")
++                          )
++                );
++                return;
++            }
+             const nextCategories = await fetchInventoryCategories();
+             const nextItems = await fetchInventoryItems(
+                 { site: statusSite },
+@@ -368,7 +379,6 @@ export default function MaterialStatusPage() {
+         setStatusFilters([]);
+         setLocationSiteFilter("");
+         setLocationFilter("");
+-        setFilterOpen(false);
+         setSelectedCategoryId(null);
+         setSelectedLocationId(null);
+         setSelectedItemId(null);
+@@ -378,12 +388,70 @@ export default function MaterialStatusPage() {
+         setPage(1);
+         setAllItems([]);
+         setAllLocations([]);
++        setFilterPinned(false);
+     }, [statusSite]);
+ 
+     useEffect(() => {
+         setPage(1);
+     }, [categoryFilter, locationFilter, locationSiteFilter, statusFilters]);
+ 
++    useEffect(() => {
++        const sentinel = filterSentinelRef.current;
++        const root = scrollContainerRef.current;
++        if (!sentinel || !root) return;
++
++        const observer = new IntersectionObserver(
++            ([entry]) => {
++                setFilterPinned(!entry.isIntersecting);
++            },
++            { root, threshold: 0, rootMargin: "0px" }
++        );
++        observer.observe(sentinel);
++        return () => observer.disconnect();
++    }, [statusSite]);
++
++    const handleCategoryFilterChange = (id: string) => {
++        setCategoryFilter(id);
++        setPage(1);
++    };
++    const handleLocationSiteChange = (site: InventorySite | "") => {
++        setLocationSiteFilter(site);
++        setLocationFilter("");
++        setPage(1);
++    };
++    const handleStatusToggle = (status: InventoryItemStatus) => {
++        setStatusFilters((prev) =>
++            prev.includes(status)
++                ? prev.filter((v) => v !== status)
++                : [...prev, status]
++        );
++        setPage(1);
++    };
++    const handleFilterReset = () => {
++        setSearch("");
++        setDebouncedSearch("");
++        setCategoryFilter("");
++        setStatusFilters([]);
++        setLocationSiteFilter("");
++        setLocationFilter("");
++        setSelectedCategoryId(null);
++        setSelectedLocationId(null);
++        setPage(1);
++    };
++
++    const filterBarProps = {
++        categoryOptions: categoryL1Options,
++        categoryFilterId: categoryFilter,
++        onCategoryChange: handleCategoryFilterChange,
++        locationSiteFilter,
++        onLocationSiteChange: handleLocationSiteChange,
++        statusFilters,
++        onStatusToggle: handleStatusToggle,
++        onReset: handleFilterReset,
++        search,
++        onSearchChange: setSearch,
++    };
++
+     useEffect(() => {
+         loadMasters().catch((error) => {
+             console.error(error);
+@@ -418,6 +486,123 @@ export default function MaterialStatusPage() {
+ 
+     const refresh = () => setListVersion((v) => v + 1);
+ 
++    const applyFromFilter = useCallback((endpoint: TransferEndpoint | null) => {
++        if (!endpoint) {
++            setLocationSiteFilter("");
++            setLocationFilter("");
++            return;
++        }
++        if (endpoint.kind === "factory_all") {
++            setLocationSiteFilter("factory");
++            setLocationFilter("");
++            return;
++        }
++        if (endpoint.kind === "unlocated") {
++            setLocationSiteFilter("factory");
++            setLocationFilter("");
++            return;
++        }
++        if (endpoint.kind === "team_scope") {
++            setLocationSiteFilter("workteam");
++            setLocationFilter(endpoint.teamId);
++            return;
++        }
++        const loc = allLocations.find((l) => l.id === endpoint.locationId);
++        setLocationSiteFilter(loc?.site ?? "");
++        setLocationFilter(endpoint.locationId);
++    }, [allLocations]);
++
++    const handleTransferToggle = useCallback(
++        (next: boolean) => {
++            if (next) {
++                if (!transfer.enabled) {
++                    savedFiltersRef.current = {
++                        locationSiteFilter,
++                        locationFilter,
++                    };
++                    setSelectedItemId(null);
++                    setSelectedStockId(null);
++                    setCreateMode(false);
++                    transfer.requestEnable();
++                    applyFromFilter(transfer.from);
++                }
++                return;
++            }
++            transfer.requestDisable();
++        },
++        [
++            applyFromFilter,
++            locationFilter,
++            locationSiteFilter,
++            transfer,
++        ]
++    );
++
++    useEffect(() => {
++        if (!transfer.enabled && savedFiltersRef.current) {
++            setLocationSiteFilter(savedFiltersRef.current.locationSiteFilter);
++            setLocationFilter(savedFiltersRef.current.locationFilter);
++            savedFiltersRef.current = null;
++        }
++    }, [transfer.enabled]);
++
++    useEffect(() => {
++        if (!transfer.enabled) return;
++        applyFromFilter(transfer.from);
++    }, [transfer.enabled, transfer.from, applyFromFilter]);
++
++    const commitFromChange = useCallback(
++        (endpoint: TransferEndpoint | null) => {
++            transfer.setFrom(endpoint);
++            transfer.clearLines();
++            setPendingFromChange(null);
++        },
++        [transfer]
++    );
++
++    const handleFromChange = useCallback(
++        (endpoint: TransferEndpoint | null) => {
++            if (transfer.lines.length > 0) {
++                setPendingFromChange({ endpoint });
++                return;
++            }
++            transfer.setFrom(endpoint);
++        },
++        [transfer]
++    );
++
++    const handleSelectForTransfer = useCallback(
++        (
++            itemId: string,
++            stockId: string | null,
++            event?: MouseEvent | KeyboardEvent
++        ) => {
++            if (!transfer.enabled) {
++                setCreateMode(false);
++                setSelectedItemId(itemId);
++                setSelectedStockId(stockId);
++                return;
++            }
++            const result = transfer.toggleOrPickStocks(itemId, stockId);
++            if (result.action === "need_pick") {
++                const item = itemsById.get(itemId);
++                const target = event?.currentTarget;
++                const anchor =
++                    target instanceof HTMLElement
++                        ? target.getBoundingClientRect()
++                        : null;
++                setStockPicker({
++                    itemId,
++                    itemName: item?.name ?? "품목",
++                    itemSite: item?.site ?? statusSite ?? "factory",
++                    stocks: result.stocks,
++                    anchor,
++                });
++            }
++        },
++        [itemsById, statusSite, transfer]
++    );
++
+     const handleItemPanelClose = useCallback(() => {
+         setCreateMode(false);
+         setSelectedItemId(null);
+@@ -526,391 +711,191 @@ export default function MaterialStatusPage() {
+                             </button>
+                         </div>
+                     }
++                    bottomContent={
++                        filterPinned ? (
++                            <InventoryStatusFilterBar compact {...filterBarProps} />
++                        ) : null
++                    }
+                 />
+ 
+-                <div className="flex-1 overflow-y-auto">
++                <div ref={scrollContainerRef} className="flex-1 overflow-y-auto overflow-x-hidden">
+                     <PageContainer className="py-4 md:py-6 pb-24">
+-                        <InventoryStatsCards stats={stats} loading={loading && items.length === 0} />
+-
+-                        <div className="mt-5 md:mt-6 flex flex-col gap-4">
+-                            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+-                                <Tabs
+-                                    items={[
+-                                        { value: "category", label: "카테고리별" },
+-                                        { value: "location", label: "보관 위치별" },
+-                                        { value: "list", label: "자재 리스트" },
+-                                    ]}
+-                                    value={mainTab}
+-                                    onChange={(value) => {
+-                                        setMainTab(value as MainTab);
+-                                        setPage(1);
+-                                    }}
+-                                />
+-                                {(mainTab === "list" || mainTab === "category") && (
+-                                    <div className="hidden items-center gap-1 rounded-xl border border-gray-200 p-1 md:flex">
+-                                        <button
+-                                            type="button"
+-                                            onClick={() => setViewMode("list")}
+-                                            className={`px-3 py-1.5 text-sm rounded-lg ${
+-                                                viewMode === "list"
+-                                                    ? "bg-gray-900 text-white"
+-                                                    : "text-gray-600 hover:bg-gray-50"
+-                                            }`}
+-                                        >
+-                                            목록
+-                                        </button>
+-                                        <button
+-                                            type="button"
+-                                            onClick={() => setViewMode("card")}
+-                                            className={`px-3 py-1.5 text-sm rounded-lg ${
+-                                                viewMode === "card"
+-                                                    ? "bg-gray-900 text-white"
+-                                                    : "text-gray-600 hover:bg-gray-50"
+-                                            }`}
+-                                        >
+-                                            카드
+-                                        </button>
+-                                    </div>
+-                                )}
++                        <div className="flex flex-col gap-4 min-w-0">
++                            <div ref={filterSentinelRef}>
++                                <InventoryStatusFilterBar {...filterBarProps} />
+                             </div>
+ 
+-                            <div className="flex flex-col gap-2">
+-                                <div className="flex gap-2">
+-                                    {(mainTab === "list" || mainTab === "category") && (
+-                                        <div className="flex shrink-0 items-center gap-0.5 rounded-xl border border-gray-200 p-0.5 md:hidden">
+-                                            <button
+-                                                type="button"
+-                                                onClick={() => setViewMode("list")}
+-                                                className={`px-2.5 py-2 text-xs font-medium rounded-lg ${
+-                                                    viewMode === "list"
+-                                                        ? "bg-gray-900 text-white"
+-                                                        : "text-gray-600"
+-                                                }`}
+-                                            >
+-                                                목록
+-                                            </button>
+-                                            <button
+-                                                type="button"
+-                                                onClick={() => setViewMode("card")}
+-                                                className={`px-2.5 py-2 text-xs font-medium rounded-lg ${
+-                                                    viewMode === "card"
+-                                                        ? "bg-gray-900 text-white"
+-                                                        : "text-gray-600"
+-                                                }`}
+-                                            >
+-                                                카드
+-                                            </button>
+-                                        </div>
+-                                    )}
++                            <InventoryTransferBar
++                                enabled={transfer.enabled}
++                                onToggle={handleTransferToggle}
++                            />
++
++                            <div
++                                className={`flex min-w-0 gap-4 ${
++                                    transfer.enabled
++                                        ? "flex-col lg:flex-row lg:items-start"
++                                        : "flex-col"
++                                }`}
++                            >
++                                <div className="min-w-0 flex-1 flex flex-col gap-4">
++                                    <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
++                                        <Tabs
++                                            items={[
++                                                { value: "category", label: "카테고리별" },
++                                                { value: "location", label: "보관 위치별" },
++                                                { value: "list", label: "자재 리스트" },
++                                            ]}
++                                            value={mainTab}
++                                            onChange={(value) => {
++                                                setMainTab(value as MainTab);
++                                                setPage(1);
++                                            }}
++                                        />
++                                        {(mainTab === "list" || mainTab === "category") && (
++                                            <div className="flex items-center gap-1 self-start rounded-xl border border-gray-200 p-1 md:self-auto">
++                                                <button
++                                                    type="button"
++                                                    onClick={() => setViewMode("list")}
++                                                    className={`rounded-lg px-3 py-1.5 text-sm ${
++                                                        viewMode === "list"
++                                                            ? "bg-slate-800 text-white"
++                                                            : "text-gray-600 hover:bg-gray-50"
++                                                    }`}
++                                                >
++                                                    목록
++                                                </button>
++                                                <button
++                                                    type="button"
++                                                    onClick={() => setViewMode("card")}
++                                                    className={`rounded-lg px-3 py-1.5 text-sm ${
++                                                        viewMode === "card"
++                                                            ? "bg-slate-800 text-white"
++                                                            : "text-gray-600 hover:bg-gray-50"
++                                                    }`}
++                                                >
++                                                    카드
++                                                </button>
++                                            </div>
++                                        )}
++                                    </div>
++
+                                     <Input
+                                         value={search}
+                                         onChange={setSearch}
+                                         placeholder="자재명(초성), 규격, 코드로 검색"
+                                         icon={searchIcon}
+                                         iconPosition="left"
+-                                        className="min-w-0 flex-1"
++                                        className="w-full"
+                                     />
+-                                    <Button
+-                                        type="button"
+-                                        variant={filterOpen || activeFilterCount > 0 ? "primary" : "outline"}
+-                                        size="lg"
+-                                        icon={filterIcon}
+-                                        aria-expanded={filterOpen}
+-                                        aria-label="필터"
+-                                        onClick={() => setFilterOpen((open) => !open)}
+-                                        className="relative shrink-0 px-3 sm:px-4"
+-                                    >
+-                                        <span className="hidden sm:inline">필터</span>
+-                                        {activeFilterCount > 0 ? (
+-                                            <span className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1 text-[11px] font-semibold text-white">
+-                                                {activeFilterCount}
+-                                            </span>
+-                                        ) : null}
+-                                    </Button>
+-                                </div>
+ 
+-                                {filterOpen ? (
+-                                    <div className="space-y-3 rounded-lg border border-gray-200 bg-white px-3 py-3">
+-                                        <div className="flex items-center justify-between gap-2">
+-                                            <span className="text-xs font-semibold text-gray-500">
+-                                                필터 조건
+-                                            </span>
+-                                            <button
+-                                                type="button"
+-                                                className="shrink-0 text-xs font-medium text-gray-500 hover:text-gray-800"
+-                                                onClick={() => {
+-                                                    setSearch("");
+-                                                    setDebouncedSearch("");
+-                                                    setCategoryFilter("");
+-                                                    setStatusFilters([]);
+-                                                    setLocationSiteFilter("");
+-                                                    setLocationFilter("");
+-                                                    setSelectedCategoryId(null);
+-                                                    setSelectedLocationId(null);
+-                                                    setPage(1);
+-                                                }}
+-                                            >
+-                                                초기화
+-                                            </button>
++                                    {loading && items.length === 0 ? (
++                                        <div className="rounded-2xl border border-gray-200 px-4 py-16 text-center text-gray-400">
++                                            불러오는 중...
+                                         </div>
++                                    ) : mainTab === "list" ? (
++                                        <InventoryListView
++                                            rows={listRows}
++                                            viewMode={viewMode}
++                                            page={page}
++                                            pageSize={PAGE_SIZE}
++                                            onPageChange={setPage}
++                                            highlightItemId={focusItemId}
++                                            selectionMode={transfer.enabled}
++                                            selectedStockIds={transfer.selectedStockIds}
++                                            onSelect={handleSelectForTransfer}
++                                        />
++                                    ) : mainTab === "category" ? (
++                                        <InventoryCategoryView
++                                            categories={categories}
++                                            items={items}
++                                            locations={allLocations}
++                                            selectedCategoryId={selectedCategoryId}
++                                            onSelectCategory={setSelectedCategoryId}
++                                            onSelectItem={handleSelectForTransfer}
++                                            highlightItemId={focusItemId}
++                                            viewMode={viewMode}
++                                            selectionMode={transfer.enabled}
++                                            selectedStockIds={transfer.selectedStockIds}
++                                            canManage={!transfer.enabled}
++                                            onEditMasters={() => setMasterManageKind("category")}
++                                            onCategoriesChanged={() => {
++                                                void loadMasters();
++                                                void loadItems();
++                                            }}
++                                        />
++                                    ) : (
++                                        <InventoryLocationView
++                                            locations={locations}
++                                            items={items}
++                                            selectedLocationId={selectedLocationId}
++                                            onSelectLocation={setSelectedLocationId}
++                                            onSelectItem={handleSelectForTransfer}
++                                            highlightItemId={focusItemId}
++                                            selectionMode={transfer.enabled}
++                                            selectedStockIds={transfer.selectedStockIds}
++                                            canManage={!transfer.enabled}
++                                            onEditMasters={() => setMasterManageKind("location")}
++                                        />
++                                    )}
++                                </div>
+ 
+-                                        <FilterSection label="카테고리">
+-                                            <div className="space-y-1.5">
+-                                                <div className="flex flex-wrap gap-1.5">
+-                                                    <FilterChipButton
+-                                                        active={!categoryFilter}
+-                                                        onClick={() => {
+-                                                            setCategoryFilter("");
+-                                                            setPage(1);
+-                                                        }}
+-                                                    >
+-                                                        전체
+-                                                    </FilterChipButton>
+-                                                    {categoryL1Options.map((c) => (
+-                                                        <FilterChipButton
+-                                                            key={c.id}
+-                                                            active={
+-                                                                categoryL1SelectedId === c.id
+-                                                            }
+-                                                            onClick={() => {
+-                                                                setCategoryFilter(
+-                                                                    categoryL1SelectedId ===
+-                                                                        c.id &&
+-                                                                        selectedCategoryNode?.depth ===
+-                                                                            1
+-                                                                        ? ""
+-                                                                        : c.id
+-                                                                );
+-                                                                setPage(1);
+-                                                            }}
+-                                                        >
+-                                                            {c.name}
+-                                                        </FilterChipButton>
+-                                                    ))}
+-                                                </div>
+-                                                {categoryL2Options.length > 0 ? (
+-                                                    <div className="flex flex-wrap gap-1.5">
+-                                                        {categoryL2Options.map((c) => (
+-                                                            <FilterChipButton
+-                                                                key={c.id}
+-                                                                active={categoryFilter === c.id}
+-                                                                onClick={() => {
+-                                                                    setCategoryFilter(
+-                                                                        categoryFilter === c.id
+-                                                                            ? (categoryL1SelectedId ??
+-                                                                              "")
+-                                                                            : c.id
+-                                                                    );
+-                                                                    setPage(1);
+-                                                                }}
+-                                                            >
+-                                                                {c.name}
+-                                                            </FilterChipButton>
+-                                                        ))}
+-                                                    </div>
+-                                                ) : null}
+-                                            </div>
+-                                        </FilterSection>
+-
+-                                        <FilterSection label="상태">
+-                                            <div className="flex flex-wrap gap-x-3 gap-y-1.5">
+-                                                {STATUS_FILTER_OPTIONS.map((opt) => {
+-                                                    const checked = statusFilters.includes(
+-                                                        opt.value
+-                                                    );
+-                                                    return (
+-                                                        <label
+-                                                            key={opt.value}
+-                                                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs sm:text-sm ${
+-                                                                checked
+-                                                                    ? "border-gray-800 bg-gray-50 text-gray-900"
+-                                                                    : "border-gray-200 bg-white text-gray-700 hover:border-gray-300"
+-                                                            }`}
+-                                                        >
+-                                                            <input
+-                                                                type="checkbox"
+-                                                                checked={checked}
+-                                                                onChange={() => {
+-                                                                    setStatusFilters((prev) =>
+-                                                                        checked
+-                                                                            ? prev.filter(
+-                                                                                  (v) =>
+-                                                                                      v !==
+-                                                                                      opt.value
+-                                                                              )
+-                                                                            : [
+-                                                                                  ...prev,
+-                                                                                  opt.value,
+-                                                                              ]
+-                                                                    );
+-                                                                    setPage(1);
+-                                                                }}
+-                                                                className="h-3.5 w-3.5 rounded border-gray-300 text-gray-800 focus:ring-gray-800"
+-                                                            />
+-                                                            {opt.label}
+-                                                        </label>
+-                                                    );
+-                                                })}
+-                                            </div>
+-                                        </FilterSection>
+-
+-                                        <FilterSection label="보관 위치">
+-                                            <div className="space-y-1.5">
+-                                                <div className="flex flex-wrap gap-1.5">
+-                                                    <FilterChipButton
+-                                                        active={!locationSiteFilter}
+-                                                        onClick={() => {
+-                                                            setLocationSiteFilter("");
+-                                                            setLocationFilter("");
+-                                                            setPage(1);
+-                                                        }}
+-                                                    >
+-                                                        전체
+-                                                    </FilterChipButton>
+-                                                    {LOCATION_SITE_FILTER_OPTIONS.map(
+-                                                        (site) => (
+-                                                            <FilterChipButton
+-                                                                key={site}
+-                                                                active={
+-                                                                    locationSiteFilter ===
+-                                                                    site
+-                                                                }
+-                                                                onClick={() => {
+-                                                                    if (
+-                                                                        locationSiteFilter ===
+-                                                                        site
+-                                                                    ) {
+-                                                                        setLocationSiteFilter(
+-                                                                            ""
+-                                                                        );
+-                                                                        setLocationFilter(
+-                                                                            ""
+-                                                                        );
+-                                                                    } else {
+-                                                                        setLocationSiteFilter(
+-                                                                            site
+-                                                                        );
+-                                                                        setLocationFilter(
+-                                                                            ""
+-                                                                        );
+-                                                                    }
+-                                                                    setPage(1);
+-                                                                }}
+-                                                            >
+-                                                                {inventorySiteLabel(site)}
+-                                                            </FilterChipButton>
+-                                                        )
+-                                                    )}
+-                                                </div>
+-                                                {locationL2Options.length > 0 ? (
+-                                                    <div className="flex flex-wrap gap-1.5">
+-                                                        {locationL2Options.map((l) => (
+-                                                            <FilterChipButton
+-                                                                key={l.id}
+-                                                                active={
+-                                                                    locationFilter === l.id
+-                                                                }
+-                                                                onClick={() => {
+-                                                                    setLocationFilter(
+-                                                                        locationFilter === l.id
+-                                                                            ? ""
+-                                                                            : l.id
+-                                                                    );
+-                                                                    setPage(1);
+-                                                                }}
+-                                                            >
+-                                                                {l.name}
+-                                                            </FilterChipButton>
+-                                                        ))}
+-                                                    </div>
+-                                                ) : null}
+-                                            </div>
+-                                        </FilterSection>
++                                {transfer.enabled ? (
++                                    <div className="w-full shrink-0 lg:w-[380px] xl:w-[400px]">
++                                        <InventoryTransferCart
++                                            locations={allLocations}
++                                            from={transfer.from}
++                                            to={transfer.to}
++                                            toSlotCode={transfer.toSlotCode}
++                                            lines={transfer.lines}
++                                            memo={transfer.memo}
++                                            summary={transfer.summary}
++                                            routeError={transfer.routeError}
++                                            canSubmit={transfer.canSubmit}
++                                            submitting={transfer.submitting}
++                                            onFromChange={handleFromChange}
++                                            onToChange={transfer.setTo}
++                                            onToSlotChange={transfer.setToSlotCode}
++                                            onSwapRequest={transfer.requestSwap}
++                                            onMemoChange={transfer.setMemo}
++                                            onClearLines={transfer.clearLines}
++                                            onRemoveLine={transfer.removeLine}
++                                            onChangeQuantity={transfer.setLineQuantity}
++                                            onChangeQuantityText={transfer.setLineQuantityText}
++                                            onMax={transfer.setMaxQuantity}
++                                            onConfirmClick={() => transfer.setConfirmOpen(true)}
++                                            onCancelClick={transfer.requestDisable}
++                                        />
+                                     </div>
+                                 ) : null}
+                             </div>
+-
+-                            {loading && items.length === 0 ? (
+-                                <div className="rounded-2xl border border-gray-200 px-4 py-16 text-center text-gray-400">
+-                                    불러오는 중...
+-                                </div>
+-                            ) : mainTab === "list" ? (
+-                                <InventoryListView
+-                                    rows={listRows}
+-                                    viewMode={viewMode}
+-                                    page={page}
+-                                    pageSize={PAGE_SIZE}
+-                                    onPageChange={setPage}
+-                                    highlightItemId={focusItemId}
+-                                    onSelect={(itemId, stockId) => {
+-                                        setCreateMode(false);
+-                                        setSelectedItemId(itemId);
+-                                        setSelectedStockId(stockId);
+-                                    }}
+-                                />
+-                            ) : mainTab === "category" ? (
+-                                <InventoryCategoryView
+-                                    categories={categories}
+-                                    items={items}
+-                                    locations={allLocations}
+-                                    selectedCategoryId={selectedCategoryId}
+-                                    onSelectCategory={setSelectedCategoryId}
+-                                    onSelectItem={(itemId, stockId) => {
+-                                        setCreateMode(false);
+-                                        setSelectedItemId(itemId);
+-                                        setSelectedStockId(stockId);
+-                                    }}
+-                                    highlightItemId={focusItemId}
+-                                    viewMode={viewMode}
+-                                    canManage
+-                                    onEditMasters={() => setMasterManageKind("category")}
+-                                    onCategoriesChanged={() => {
+-                                        void loadMasters();
+-                                        void loadItems();
+-                                    }}
+-                                />
+-                            ) : (
+-                                <InventoryLocationView
+-                                    locations={locations}
+-                                    items={items}
+-                                    selectedLocationId={selectedLocationId}
+-                                    onSelectLocation={setSelectedLocationId}
+-                                    onSelectItem={(itemId, stockId) => {
+-                                        setCreateMode(false);
+-                                        setSelectedItemId(itemId);
+-                                        setSelectedStockId(stockId);
+-                                    }}
+-                                    highlightItemId={focusItemId}
+-                                    canManage
+-                                    onEditMasters={() => setMasterManageKind("location")}
+-                                />
+-                            )}
+                         </div>
+                     </PageContainer>
+                 </div>
+ 
+-                <div className="fixed bottom-4 right-4 z-20 md:bottom-6 md:right-6">
+-                    <Button
+-                        variant="primary"
+-                        size="lg"
+-                        icon={<IconPlus />}
+-                        onClick={() => {
+-                            setSelectedItemId(null);
+-                            setSelectedStockId(null);
+-                            setCreateMode(true);
+-                        }}
+-                        className="shadow-lg rounded-full h-14 px-5"
+-                    >
+-                        등록
+-                    </Button>
+-                </div>
++                {!transfer.enabled ? (
++                    <div className="fixed bottom-4 right-4 z-20 md:bottom-6 md:right-6">
++                        <Button
++                            variant="primary"
++                            size="lg"
++                            icon={<IconPlus />}
++                            onClick={() => {
++                                setSelectedItemId(null);
++                                setSelectedStockId(null);
++                                setCreateMode(true);
++                            }}
++                            className="shadow-lg rounded-full h-14 px-5"
++                        >
++                            등록
++                        </Button>
++                    </div>
++                ) : null}
+             </div>
+ 
+             <InventoryItemSidePanel
+                 site={statusSite}
+-                itemId={selectedItemId}
+-                focusStockId={selectedStockId}
+-                createMode={createMode}
++                itemId={transfer.enabled ? null : selectedItemId}
++                focusStockId={transfer.enabled ? null : selectedStockId}
++                createMode={transfer.enabled ? false : createMode}
+                 createPresetCategoryId={
+                     mainTab === "category" ? selectedCategoryId : null
+                 }
+@@ -944,6 +929,82 @@ export default function MaterialStatusPage() {
+                 onClose={() => setMasterManageKind(null)}
+                 onChanged={refresh}
+             />
++
++            <InventoryTransferConfirmModal
++                open={transfer.confirmOpen}
++                fromLabel={endpointLabel(transfer.from, allLocations)}
++                toLabel={endpointLabel(transfer.to, allLocations)}
++                toSlotCode={transfer.toSlotCode}
++                memo={transfer.memo}
++                lines={transfer.lines}
++                summary={transfer.summary}
++                loading={transfer.submitting}
++                onClose={() => transfer.setConfirmOpen(false)}
++                onConfirm={async () => {
++                    const result = await transfer.submit();
++                    if (result) {
++                        try {
++                            await loadItems();
++                            await loadMasters();
++                            refresh();
++                        } catch {
++                            showError(
++                                "이동은 완료되었습니다. 목록 새로고침에 실패했습니다. 중복 이동하지 말고 새로고침해 주세요."
++                            );
++                        }
++                    }
++                }}
++            />
++
++            <ConfirmDialog
++                isOpen={transfer.exitConfirmOpen}
++                onClose={() => transfer.setExitConfirmOpen(false)}
++                onConfirm={transfer.confirmDisable}
++                title="위치이동 종료"
++                message={"선택한 품목이 있습니다.\n위치이동을 종료하시겠습니까?"}
++                confirmText="종료"
++                cancelText="계속"
++            />
++
++            <ConfirmDialog
++                isOpen={transfer.swapConfirmOpen}
++                onClose={() => transfer.setSwapConfirmOpen(false)}
++                onConfirm={transfer.confirmSwap}
++                title="출발지·도착지 전환"
++                message={
++                    "출발지와 도착지를 변경하면 선택한 품목이 초기화됩니다.\n계속하시겠습니까?"
++                }
++                confirmText="계속"
++                cancelText="취소"
++            />
++
++            <ConfirmDialog
++                isOpen={!!pendingFromChange}
++                onClose={() => setPendingFromChange(null)}
++                onConfirm={() => commitFromChange(pendingFromChange?.endpoint ?? null)}
++                title="출발지 변경"
++                message={
++                    "출발지와 도착지를 변경하면 선택한 품목이 초기화됩니다.\n계속하시겠습니까?"
++                }
++                confirmText="변경"
++                cancelText="취소"
++            />
++
++            <InventoryTransferStockPicker
++                open={!!stockPicker}
++                itemName={stockPicker?.itemName ?? ""}
++                itemSite={stockPicker?.itemSite ?? "factory"}
++                stocks={stockPicker?.stocks ?? []}
++                locations={allLocations}
++                selectedStockIds={transfer.selectedStockIds}
++                anchorRect={stockPicker?.anchor ?? null}
++                onClose={() => setStockPicker(null)}
++                onPick={(stockId) => {
++                    if (!stockPicker) return;
++                    void transfer.addStock(stockPicker.itemId, stockId);
++                    setStockPicker(null);
++                }}
++            />
+         </div>
+     );
+ }
+diff --git a/src/pages/Materials/inventory/InventoryCategoryView.tsx b/src/pages/Materials/inventory/InventoryCategoryView.tsx
+index 9357611..5ccaed8 100644
+--- a/src/pages/Materials/inventory/InventoryCategoryView.tsx
++++ b/src/pages/Materials/inventory/InventoryCategoryView.tsx
+@@ -1,4 +1,13 @@
+-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
++import {
++    useEffect,
++    useLayoutEffect,
++    useMemo,
++    useRef,
++    useState,
++    type KeyboardEvent,
++    type MouseEvent,
++    type ReactNode,
++} from "react";
+ import {
+     findInventoryUncategorizedCategory,
+     flattenInventoryCategories,
+@@ -22,13 +31,16 @@ interface InventoryCategoryViewProps {
+     locations?: InventoryLocation[];
+     selectedCategoryId: string | null;
+     onSelectCategory: (categoryId: string | null) => void;
+-    onSelectItem: (itemId: string, stockId: string | null) => void;
++    onSelectItem: (itemId: string, stockId: string | null, event?: MouseEvent | KeyboardEvent) => void;
+     /** list=라벨에만 사진 + 가로 목록, card=기존 카드 그리드 */
+     viewMode?: "list" | "card";
+     canManage?: boolean;
+     onEditMasters?: () => void;
+     onCategoriesChanged?: () => void;
+     highlightItemId?: string | null;
++    /** 위치이동 장바구니 선택 모드 */
++    selectionMode?: boolean;
++    selectedStockIds?: Set<string>;
+ }
+ 
+ /**
+@@ -75,6 +87,8 @@ type CategoryCard = {
+     key: string;
+     itemId: string;
+     stockId: string | null;
++    /** 카드에 포함된 실제 재고 ID (빈 행 제외) */
++    stockIds: string[];
+     name: string;
+     spec: string;
+     unit: string;
+@@ -135,6 +149,7 @@ function buildCategoryCards(
+                     key: cardKey,
+                     itemId: item.id,
+                     stockId: stock.id.endsWith("__empty") ? null : stock.id,
++                    stockIds: [],
+                     name: item.name,
+                     spec: item.spec,
+                     unit: item.unit,
+@@ -146,6 +161,9 @@ function buildCategoryCards(
+                 };
+                 map.set(cardKey, card);
+             }
++            if (!stock.id.endsWith("__empty") && !card.stockIds.includes(stock.id)) {
++                card.stockIds.push(stock.id);
++            }
+ 
+             card.quantity += stock.quantity;
+             const stockId = stock.id.endsWith("__empty") ? null : stock.id;
+@@ -301,6 +319,25 @@ function CategoryPathHeading({ pathLabel }: { pathLabel: string }) {
+     );
+ }
+ 
++function SelectionCheck({ checked }: { checked: boolean }) {
++    return (
++        <span
++            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
++                checked
++                    ? "border-sky-500 bg-sky-500 text-white"
++                    : "border-gray-300 bg-white"
++            }`}
++            aria-hidden
++        >
++            {checked ? (
++                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
++                    <polyline points="20 6 9 17 4 12" />
++                </svg>
++            ) : null}
++        </span>
++    );
++}
++
+ export default function InventoryCategoryView({
+     categories,
+     items,
+@@ -312,11 +349,17 @@ export default function InventoryCategoryView({
+     canManage = false,
+     onEditMasters,
+     highlightItemId = null,
++    selectionMode = false,
++    selectedStockIds,
+ }: InventoryCategoryViewProps) {
+     const isListMode = viewMode === "list";
+     const [collapsedIds, setCollapsedIds] = useState<Set<string>>(
+         () => new Set()
+     );
++    /** 사이드바: 펼친 노드만 표시. 기본은 전부 접힘(1차만 보임) */
++    const [sidebarExpandedIds, setSidebarExpandedIds] = useState<Set<string>>(
++        () => new Set()
++    );
+     const flat = flattenInventoryCategories(categories);
+     const uncategorized = findInventoryUncategorizedCategory(categories);
+ 
+@@ -329,6 +372,35 @@ export default function InventoryCategoryView({
+         });
+     };
+ 
++    const toggleSidebarExpanded = (categoryId: string) => {
++        setSidebarExpandedIds((prev) => {
++            const next = new Set(prev);
++            if (next.has(categoryId)) next.delete(categoryId);
++            else next.add(categoryId);
++            return next;
++        });
++    };
++
++    const childrenByParentId = useMemo(() => {
++        const map = new Map<string | null, typeof flat>();
++        for (const cat of flat) {
++            const key = cat.parentId ?? null;
++            const list = map.get(key) ?? [];
++            list.push(cat);
++            map.set(key, list);
++        }
++        return map;
++    }, [flat]);
++
++    const sidebarRootCategories = useMemo(() => {
++        const roots = childrenByParentId.get(null) ?? [];
++        return roots.filter(
++            (c) =>
++                !isInventoryUncategorizedCategory(c) ||
++                c.id === uncategorized?.id
++        );
++    }, [childrenByParentId, uncategorized?.id]);
++
+     useEffect(() => {
+         if (!highlightItemId) return;
+         const item = items.find((i) => i.id === highlightItemId);
+@@ -408,13 +480,76 @@ export default function InventoryCategoryView({
+         });
+     }
+ 
+-    const sidebarCategories = flat.filter(
+-        (c) => !isInventoryUncategorizedCategory(c) || c.id === uncategorized?.id
+-    );
++    const renderSidebarCategory = (
++        category: (typeof flat)[number],
++        depth: number
++    ): ReactNode => {
++        const childCats = (childrenByParentId.get(category.id) ?? []).filter(
++            (c) =>
++                !isInventoryUncategorizedCategory(c) ||
++                c.id === uncategorized?.id
++        );
++        const hasChildren = childCats.length > 0;
++        const expanded = sidebarExpandedIds.has(category.id);
++        const active = selectedCategoryId === category.id;
++        const count = isInventoryUncategorizedCategory(category)
++            ? uncategorizedCount
++            : countIncludingDescendants(category.id);
++        const pad = Math.max(0, depth * 12);
++
++        return (
++            <div key={category.id}>
++                <button
++                    type="button"
++                    aria-expanded={hasChildren ? expanded : undefined}
++                    onClick={() => {
++                        onSelectCategory(category.id);
++                        if (hasChildren) toggleSidebarExpanded(category.id);
++                    }}
++                    style={{ paddingLeft: 12 + pad }}
++                    className={`flex w-full items-center justify-between gap-2 rounded-xl py-2.5 pr-3 text-left text-sm ${
++                        active
++                            ? "bg-gray-900 text-white"
++                            : "text-gray-700 hover:bg-gray-50"
++                    }`}
++                >
++                    <span className="flex min-w-0 items-center gap-1.5">
++                        {hasChildren ? (
++                            <IconChevronRight
++                                className={`h-3.5 w-3.5 shrink-0 transition-transform ${
++                                    active ? "text-white/80" : "text-gray-400"
++                                } ${expanded ? "rotate-90" : ""}`}
++                            />
++                        ) : (
++                            <span className="w-3.5 shrink-0" aria-hidden />
++                        )}
++                        {category.imageUrl || category.imagePath ? (
++                            <InventorySignedImage
++                                src={category.imageUrl}
++                                storagePath={category.imagePath}
++                                className={`h-7 w-7 shrink-0 rounded-md object-cover ${
++                                    active ? "ring-1 ring-white/40" : ""
++                                }`}
++                            />
++                        ) : null}
++                        <span className="truncate">{category.name}</span>
++                    </span>
++                    <span className={active ? "text-white/70" : "text-gray-400"}>
++                        {count}
++                    </span>
++                </button>
++                {hasChildren && expanded
++                    ? childCats.map((child) =>
++                          renderSidebarCategory(child, depth + 1)
++                      )
++                    : null}
++            </div>
++        );
++    };
+ 
+     return (
+         <div className="flex flex-col gap-4 md:gap-6 lg:flex-row">
+-            <aside className="hidden shrink-0 rounded-2xl border border-gray-200 bg-white p-3 md:block lg:w-64">
++            <aside className="hidden shrink-0 self-start rounded-2xl border border-gray-200 bg-white p-3 md:block lg:w-64">
+                 <div className="flex items-center justify-between gap-2 px-2 py-1.5">
+                     <p className="text-xs font-medium text-gray-400">카테고리</p>
+                     {canManage && (
+@@ -445,42 +580,9 @@ export default function InventoryCategoryView({
+                         {items.length}
+                     </span>
+                 </button>
+-                {sidebarCategories.map((category) => {
+-                    const active = selectedCategoryId === category.id;
+-                    const count = isInventoryUncategorizedCategory(category)
+-                        ? uncategorizedCount
+-                        : countIncludingDescendants(category.id);
+-                    const pad = Math.max(0, (category.depth - 1) * 12);
+-                    return (
+-                        <button
+-                            key={category.id}
+-                            type="button"
+-                            onClick={() => onSelectCategory(category.id)}
+-                            style={{ paddingLeft: 12 + pad }}
+-                            className={`flex w-full items-center justify-between rounded-xl py-2.5 pr-3 text-sm ${
+-                                active
+-                                    ? "bg-gray-900 text-white"
+-                                    : "text-gray-700 hover:bg-gray-50"
+-                            }`}
+-                        >
+-                            <span className="flex min-w-0 items-center gap-2">
+-                                {category.imageUrl || category.imagePath ? (
+-                                    <InventorySignedImage
+-                                        src={category.imageUrl}
+-                                        storagePath={category.imagePath}
+-                                        className={`h-7 w-7 shrink-0 rounded-md object-cover ${
+-                                            active ? "ring-1 ring-white/40" : ""
+-                                        }`}
+-                                    />
+-                                ) : null}
+-                                <span className="truncate">{category.name}</span>
+-                            </span>
+-                            <span className={active ? "text-white/70" : "text-gray-400"}>
+-                                {count}
+-                            </span>
+-                        </button>
+-                    );
+-                })}
++                {sidebarRootCategories.map((category) =>
++                    renderSidebarCategory(category, 0)
++                )}
+             </aside>
+ 
+             <div className="flex min-w-0 flex-1 flex-col gap-6">
+@@ -574,38 +676,57 @@ export default function InventoryCategoryView({
+                                                 sectionName;
+                                             const highlighted =
+                                                 highlightItemId === card.itemId;
++                                            const selected =
++                                                selectionMode &&
++                                                card.stockIds.some((id) =>
++                                                    selectedStockIds?.has(id)
++                                                );
++                                            const disabledSelect =
++                                                selectionMode && card.quantity <= 0;
+                                             return (
+                                                 <div
+                                                     key={card.key}
+                                                     role="button"
+-                                                    tabIndex={0}
++                                                    tabIndex={disabledSelect ? -1 : 0}
+                                                     data-inventory-item-id={
+                                                         card.itemId
+                                                     }
+-                                                    onClick={() =>
++                                                    data-inventory-stock-id={
++                                                        card.stockId ?? undefined
++                                                    }
++                                                    onClick={(e) => {
++                                                        if (disabledSelect) return;
+                                                         onSelectItem(
+                                                             card.itemId,
+-                                                            card.stockId
+-                                                        )
+-                                                    }
++                                                            card.stockId,
++                                                            e
++                                                        );
++                                                    }}
+                                                     onKeyDown={(e) => {
+                                                         if (
+                                                             e.key === "Enter" ||
+                                                             e.key === " "
+                                                         ) {
+                                                             e.preventDefault();
++                                                            if (disabledSelect) return;
+                                                             onSelectItem(
+                                                                 card.itemId,
+-                                                                card.stockId
++                                                                card.stockId,
++                                                                e
+                                                             );
+                                                         }
+                                                     }}
+-                                                    className={`flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border bg-white px-2 py-1.5 text-left transition-colors hover:border-gray-300 hover:bg-gray-50 sm:gap-2 sm:px-2.5 ${
+-                                                        highlighted
+-                                                            ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
+-                                                            : "border-gray-200"
+-                                                    }`}
++                                                    className={`flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left transition-colors sm:gap-2 sm:px-2.5 ${
++                                                        selected
++                                                            ? "border-sky-500 bg-sky-50"
++                                                            : highlighted
++                                                              ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
++                                                              : "border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50"
++                                                    } ${disabledSelect ? "cursor-not-allowed opacity-50" : ""}`}
+                                                 >
++                                                    {selectionMode ? (
++                                                        <SelectionCheck checked={!!selected} />
++                                                    ) : null}
+                                                     <div className="min-w-0 flex-1 overflow-hidden">
+                                                         {showName ? (
+                                                             <AutoFitText
+@@ -677,39 +798,58 @@ export default function InventoryCategoryView({
+                                                 sectionName;
+                                             const highlighted =
+                                                 highlightItemId === card.itemId;
++                                            const selected =
++                                                selectionMode &&
++                                                card.stockIds.some((id) =>
++                                                    selectedStockIds?.has(id)
++                                                );
++                                            const disabledSelect =
++                                                selectionMode && card.quantity <= 0;
+                                             return (
+                                                 <div
+                                                     key={card.key}
+                                                     role="button"
+-                                                    tabIndex={0}
++                                                    tabIndex={disabledSelect ? -1 : 0}
+                                                     data-inventory-item-id={
+                                                         card.itemId
+                                                     }
+-                                                    onClick={() =>
++                                                    data-inventory-stock-id={
++                                                        card.stockId ?? undefined
++                                                    }
++                                                    onClick={(e) => {
++                                                        if (disabledSelect) return;
+                                                         onSelectItem(
+                                                             card.itemId,
+-                                                            card.stockId
+-                                                        )
+-                                                    }
++                                                            card.stockId,
++                                                            e
++                                                        );
++                                                    }}
+                                                     onKeyDown={(e) => {
+                                                         if (
+                                                             e.key === "Enter" ||
+                                                             e.key === " "
+                                                         ) {
+                                                             e.preventDefault();
++                                                            if (disabledSelect) return;
+                                                             onSelectItem(
+                                                                 card.itemId,
+-                                                                card.stockId
++                                                                card.stockId,
++                                                                e
+                                                             );
+                                                         }
+                                                     }}
+-                                                    className={`flex cursor-pointer flex-col rounded-xl border bg-white p-3 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-gray-300 hover:bg-gray-50 hover:shadow-md active:translate-y-0 active:shadow-sm ${
+-                                                        highlighted
+-                                                            ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
+-                                                            : "border-gray-200"
+-                                                    }`}
++                                                    className={`flex cursor-pointer flex-col rounded-xl border p-3 text-left transition-all duration-150 ${
++                                                        selected
++                                                            ? "border-sky-500 bg-sky-50"
++                                                            : highlighted
++                                                              ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
++                                                              : "border-gray-200 bg-white hover:-translate-y-0.5 hover:border-gray-300 hover:bg-gray-50 hover:shadow-md active:translate-y-0 active:shadow-sm"
++                                                    } ${disabledSelect ? "cursor-not-allowed opacity-50" : ""}`}
+                                                 >
+                                                     <div className="flex items-center gap-2 sm:gap-3">
++                                                        {selectionMode ? (
++                                                            <SelectionCheck checked={!!selected} />
++                                                        ) : null}
+                                                         <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-100 sm:h-12 sm:w-12">
+                                                             {card.thumbUrl ? (
+                                                                 <InventorySignedImage
+diff --git a/src/pages/Materials/inventory/transfer/InventoryTransferBar.tsx b/src/pages/Materials/inventory/transfer/InventoryTransferBar.tsx
+new file mode 100644
+index 0000000..4ddd591
+--- /dev/null
++++ b/src/pages/Materials/inventory/transfer/InventoryTransferBar.tsx
+@@ -0,0 +1,52 @@
++import { ArrowLeftRight } from "lucide-react";
++
++interface InventoryTransferBarProps {
++    enabled: boolean;
++    onToggle: (next: boolean) => void;
++}
++
++export default function InventoryTransferBar({ enabled, onToggle }: InventoryTransferBarProps) {
++    return (
++        <div
++            data-testid="inventory-transfer-bar"
++            className={`flex flex-wrap items-center gap-3 rounded-xl px-3 py-2.5 sm:px-4 ${
++                enabled ? "bg-sky-50 border border-sky-100" : "bg-sky-50/70 border border-sky-100/80"
++            }`}
++        >
++            <div className="flex items-center gap-2 text-sky-800">
++                <ArrowLeftRight className="h-4 w-4 shrink-0" aria-hidden />
++                <span className="text-sm font-semibold whitespace-nowrap">자재 위치이동</span>
++            </div>
++            <button
++                type="button"
++                role="switch"
++                aria-checked={enabled}
++                aria-label="자재 위치이동"
++                onClick={() => onToggle(!enabled)}
++                className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${
++                    enabled ? "bg-sky-500" : "bg-slate-300"
++                }`}
++            >
++                <span
++                    className={`absolute top-0.5 left-0.5 h-6 w-6 rounded-full bg-white shadow transition-transform ${
++                        enabled ? "translate-x-5" : "translate-x-0"
++                    }`}
++                />
++                <span className="sr-only">{enabled ? "ON" : "OFF"}</span>
++            </button>
++            <span
++                className={`text-xs font-bold tracking-wide ${
++                    enabled ? "text-sky-600" : "text-slate-500"
++                }`}
++            >
++                {enabled ? "ON" : "OFF"}
++            </span>
++            <div className="hidden h-5 w-px bg-sky-200 sm:block" aria-hidden />
++            <p className="min-w-0 flex-1 text-sm text-sky-900/80">
++                {enabled
++                    ? "목록에서 이동할 품목을 선택하세요"
++                    : "위치이동을 켜면 목록에서 품목을 담을 수 있습니다"}
++            </p>
++        </div>
++    );
++}
+diff --git a/src/pages/Materials/inventory/transfer/InventoryTransferCart.tsx b/src/pages/Materials/inventory/transfer/InventoryTransferCart.tsx
+new file mode 100644
+index 0000000..2f3e337
+--- /dev/null
++++ b/src/pages/Materials/inventory/transfer/InventoryTransferCart.tsx
+@@ -0,0 +1,194 @@
++import { ArrowDownUp, ShoppingBasket } from "lucide-react";
++import Button from "../../../../components/common/Button";
++import Input from "../../../../components/common/Input";
++import Select from "../../../../components/common/Select";
++import type { InventoryLocation } from "../../../../lib/inventoryApi";
++import {
++    buildTransferEndpointOptions,
++    decodeTransferEndpoint,
++    encodeTransferEndpoint,
++    endpointLabel,
++    type TransferEndpoint,
++} from "./transferEndpoints";
++import InventoryTransferCartItem from "./InventoryTransferCartItem";
++import type { CartLine, TransferSummary } from "./useInventoryTransferCart";
++
++interface InventoryTransferCartProps {
++    locations: InventoryLocation[];
++    from: TransferEndpoint | null;
++    to: TransferEndpoint | null;
++    toSlotCode: string;
++    lines: CartLine[];
++    memo: string;
++    summary: TransferSummary;
++    routeError: string | null;
++    canSubmit: boolean;
++    submitting: boolean;
++    onFromChange: (endpoint: TransferEndpoint | null) => void;
++    onToChange: (endpoint: TransferEndpoint | null) => void;
++    onToSlotChange: (slot: string) => void;
++    onSwapRequest: () => void;
++    onMemoChange: (memo: string) => void;
++    onClearLines: () => void;
++    onRemoveLine: (key: string) => void;
++    onChangeQuantity: (key: string, quantity: number) => void;
++    onChangeQuantityText: (key: string, text: string) => void;
++    onMax: (key: string) => void;
++    onConfirmClick: () => void;
++    onCancelClick: () => void;
++}
++
++export default function InventoryTransferCart({
++    locations,
++    from,
++    to,
++    toSlotCode,
++    lines,
++    memo,
++    summary,
++    routeError,
++    canSubmit,
++    submitting,
++    onFromChange,
++    onToChange,
++    onToSlotChange,
++    onSwapRequest,
++    onMemoChange,
++    onClearLines,
++    onRemoveLine,
++    onChangeQuantity,
++    onChangeQuantityText,
++    onMax,
++    onConfirmClick,
++    onCancelClick,
++}: InventoryTransferCartProps) {
++    const options = buildTransferEndpointOptions(locations);
++    const fromOptions = options.map((o) => ({ value: o.value, label: o.label }));
++    const toOptions = options
++        .filter((o) => o.asDestination)
++        .map((o) => ({ value: o.value, label: o.label }));
++
++    return (
++        <aside
++            className="flex w-full max-h-[min(70vh,36rem)] flex-col rounded-2xl border border-gray-200 bg-white lg:sticky lg:top-4 lg:max-h-[calc(100vh-6rem)]"
++            data-inventory-transfer-cart
++            data-testid="inventory-transfer-cart"
++        >
++            <div className="space-y-2 border-b border-gray-100 px-3 py-3">
++                <div>
++                    <p className="text-[11px] font-semibold tracking-wide text-gray-400">FROM</p>
++                    <Select
++                        value={from ? encodeTransferEndpoint(from) : ""}
++                        onChange={(value) => onFromChange(decodeTransferEndpoint(value))}
++                        options={[{ value: "", label: "출발지 선택" }, ...fromOptions]}
++                        size="sm"
++                        fullWidth
++                        className="mt-1 w-full"
++                    />
++                </div>
++                <div className="flex justify-center">
++                    <button
++                        type="button"
++                        aria-label="출발지와 도착지 바꾸기"
++                        onClick={onSwapRequest}
++                        className="rounded-full border border-gray-200 bg-gray-50 p-2 text-gray-600 hover:bg-gray-100"
++                    >
++                        <ArrowDownUp className="h-4 w-4" />
++                    </button>
++                </div>
++                <div>
++                    <p className="text-[11px] font-semibold tracking-wide text-gray-400">TO</p>
++                    <Select
++                        value={to ? encodeTransferEndpoint(to) : ""}
++                        onChange={(value) => onToChange(decodeTransferEndpoint(value))}
++                        options={[{ value: "", label: "도착지 선택" }, ...toOptions]}
++                        size="sm"
++                        fullWidth
++                        className="mt-1 w-full"
++                    />
++                    <Input
++                        value={toSlotCode}
++                        onChange={onToSlotChange}
++                        placeholder="슬롯 (선택, 동일 위치 이동 시)"
++                        className="mt-2 !h-9 text-sm"
++                    />
++                </div>
++            </div>
++
++            <div className="flex items-center justify-between gap-2 px-3 py-2.5">
++                <div className="flex items-center gap-1.5 text-sm font-semibold text-gray-900">
++                    <ShoppingBasket className="h-4 w-4 text-sky-600" />
++                    이동 장바구니
++                </div>
++                <button
++                    type="button"
++                    onClick={onClearLines}
++                    disabled={lines.length === 0 || submitting}
++                    className="text-xs font-medium text-gray-500 hover:text-gray-800 disabled:opacity-40"
++                >
++                    전체 비우기
++                </button>
++            </div>
++
++            <div className="min-h-[12rem] flex-1 space-y-2 overflow-y-auto px-3 pb-2">
++                {lines.length === 0 ? (
++                    <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-200 px-3 py-10 text-center">
++                        <ShoppingBasket className="h-8 w-8 text-gray-300" />
++                        <p className="text-sm text-gray-500">이동할 공구·자재를 선택해 주세요.</p>
++                    </div>
++                ) : (
++                    lines.map((line) => (
++                        <InventoryTransferCartItem
++                            key={line.key}
++                            line={line}
++                            disabled={submitting}
++                            onChangeQuantity={(q) => onChangeQuantity(line.key, q)}
++                            onChangeQuantityText={(t) => onChangeQuantityText(line.key, t)}
++                            onMax={() => onMax(line.key)}
++                            onRemove={() => onRemoveLine(line.key)}
++                        />
++                    ))
++                )}
++            </div>
++
++            <div className="shrink-0 space-y-2 border-t border-gray-100 px-3 py-3">
++                <Input
++                    value={memo}
++                    onChange={onMemoChange}
++                    placeholder="이동 메모 (선택)"
++                    className="!h-9 text-sm"
++                    disabled={submitting}
++                />
++                <p className="text-right text-sm font-semibold text-gray-900">{summary.label}</p>
++                {routeError && lines.length > 0 ? (
++                    <p className="text-xs text-amber-700">{routeError}</p>
++                ) : null}
++                <div className="grid grid-cols-1 gap-2">
++                    <Button
++                        variant="primary"
++                        size="lg"
++                        fullWidth
++                        disabled={!canSubmit}
++                        loading={submitting}
++                        className="!bg-slate-900 hover:!bg-slate-800"
++                        onClick={onConfirmClick}
++                    >
++                        이동 확정
++                    </Button>
++                    <Button
++                        variant="outline"
++                        size="lg"
++                        fullWidth
++                        disabled={submitting}
++                        onClick={onCancelClick}
++                    >
++                        취소
++                    </Button>
++                </div>
++                <p className="text-[10px] text-gray-400">
++                    {endpointLabel(from, locations)} → {endpointLabel(to, locations)}
++                </p>
++            </div>
++        </aside>
++    );
++}
+diff --git a/src/pages/Materials/inventory/transfer/InventoryTransferCartItem.tsx b/src/pages/Materials/inventory/transfer/InventoryTransferCartItem.tsx
+new file mode 100644
+index 0000000..1bdd8e9
+--- /dev/null
++++ b/src/pages/Materials/inventory/transfer/InventoryTransferCartItem.tsx
+@@ -0,0 +1,114 @@
++import { Minus, Plus, X } from "lucide-react";
++import Button from "../../../../components/common/Button";
++import Input from "../../../../components/common/Input";
++import InventorySignedImage from "../InventorySignedImage";
++import type { CartLine } from "./useInventoryTransferCart";
++
++interface InventoryTransferCartItemProps {
++    line: CartLine;
++    disabled?: boolean;
++    onChangeQuantity: (quantity: number) => void;
++    onChangeQuantityText: (text: string) => void;
++    onMax: () => void;
++    onRemove: () => void;
++}
++
++export default function InventoryTransferCartItem({
++    line,
++    disabled,
++    onChangeQuantity,
++    onChangeQuantityText,
++    onMax,
++    onRemove,
++}: InventoryTransferCartItemProps) {
++    const atMin = line.quantity <= (line.unit.toUpperCase() === "EA" ? 1 : Number.EPSILON);
++    const atMax = line.quantity >= line.availableQty;
++    const step = line.unit.toUpperCase() === "EA" ? 1 : 0.1;
++
++    return (
++        <div
++            data-cart-line-stock={line.fromStockId}
++            data-cart-line-item={line.itemId}
++            className={`rounded-xl border bg-white p-2.5 ${
++                line.error ? "border-red-300 bg-red-50/40" : "border-gray-200"
++            }`}
++        >
++            <div className="flex gap-2.5">
++                <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-100">
++                    {line.thumbUrl ? (
++                        <InventorySignedImage
++                            src={line.thumbUrl}
++                            alt={line.name}
++                            className="h-full w-full object-contain"
++                        />
++                    ) : (
++                        <span className="text-[10px] text-gray-400">없음</span>
++                    )}
++                </div>
++                <div className="min-w-0 flex-1">
++                    <div className="flex items-start justify-between gap-1">
++                        <div className="min-w-0">
++                            <p className="truncate text-sm font-semibold text-gray-900">{line.name}</p>
++                            <p className="truncate text-xs font-medium text-orange-500">
++                                {line.spec || "—"}
++                            </p>
++                        </div>
++                        <button
++                            type="button"
++                            aria-label="장바구니에서 제거"
++                            disabled={disabled}
++                            onClick={onRemove}
++                            className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
++                        >
++                            <X className="h-4 w-4" />
++                        </button>
++                    </div>
++                    <p className="mt-0.5 text-[11px] text-gray-500">
++                        보유 {line.availableQty} {line.unit} · {line.fromLabel}
++                    </p>
++                    <div className="mt-2 flex items-center gap-1.5">
++                        <button
++                            type="button"
++                            disabled={disabled || atMin}
++                            aria-label="수량 감소"
++                            onClick={() => onChangeQuantity(Math.max(step, line.quantity - step))}
++                            className="flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 text-gray-700 disabled:opacity-40"
++                        >
++                            <Minus className="h-3.5 w-3.5" />
++                        </button>
++                        <Input
++                            value={line.qtyText ?? String(line.quantity)}
++                            onChange={onChangeQuantityText}
++                            disabled={disabled}
++                            className="!h-8 w-16 text-center text-sm"
++                        />
++                        <button
++                            type="button"
++                            disabled={disabled || atMax}
++                            aria-label="수량 증가"
++                            onClick={() =>
++                                onChangeQuantity(Math.min(line.availableQty, line.quantity + step))
++                            }
++                            className="flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 text-gray-700 disabled:opacity-40"
++                        >
++                            <Plus className="h-3.5 w-3.5" />
++                        </button>
++                        <Button
++                            type="button"
++                            variant="ghost"
++                            size="xs"
++                            disabled={disabled || atMax}
++                            onClick={onMax}
++                            className="!px-2 text-xs text-sky-700"
++                        >
++                            전량
++                        </Button>
++                    </div>
++                    {line.error ? (
++                        <p className="mt-1 text-[11px] text-red-600">{line.error}</p>
++                    ) : null}
++                </div>
++            </div>
++        </div>
++    );
++}
+diff --git a/src/pages/Materials/inventory/transfer/InventoryTransferConfirmModal.tsx b/src/pages/Materials/inventory/transfer/InventoryTransferConfirmModal.tsx
+new file mode 100644
+index 0000000..1317a0e
+--- /dev/null
++++ b/src/pages/Materials/inventory/transfer/InventoryTransferConfirmModal.tsx
+@@ -0,0 +1,91 @@
++import BaseModal from "../../../../components/ui/BaseModal";
++import Button from "../../../../components/common/Button";
++import type { CartLine, TransferSummary } from "./useInventoryTransferCart";
++
++interface InventoryTransferConfirmModalProps {
++    open: boolean;
++    fromLabel: string;
++    toLabel: string;
++    toSlotCode?: string;
++    memo: string;
++    lines: CartLine[];
++    summary: TransferSummary;
++    loading?: boolean;
++    onClose: () => void;
++    onConfirm: () => void;
++}
++
++export default function InventoryTransferConfirmModal({
++    open,
++    fromLabel,
++    toLabel,
++    toSlotCode = "",
++    memo,
++    lines,
++    summary,
++    loading,
++    onClose,
++    onConfirm,
++}: InventoryTransferConfirmModalProps) {
++    return (
++        <BaseModal
++            isOpen={open}
++            onClose={onClose}
++            title="이동 확인"
++            showCloseButton={!loading}
++            footer={
++                <div className="flex w-full gap-2">
++                    <Button variant="outline" size="lg" fullWidth disabled={loading} onClick={onClose}>
++                        취소
++                    </Button>
++                    <Button
++                        variant="primary"
++                        size="lg"
++                        fullWidth
++                        loading={loading}
++                        className="!bg-slate-900 hover:!bg-slate-800"
++                        onClick={onConfirm}
++                    >
++                        이동 확정
++                    </Button>
++                </div>
++            }
++        >
++            <div className="space-y-3 text-sm text-gray-700" data-testid="inventory-transfer-confirm-modal">
++                <p className="font-medium text-gray-900">선택한 공구·자재를 이동하시겠습니까?</p>
++                <div className="rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 space-y-1">
++                    <p>
++                        <span className="text-gray-500">출발지</span> · {fromLabel}
++                    </p>
++                    <p>
++                        <span className="text-gray-500">도착지</span> · {toLabel}
++                        {toSlotCode.trim() ? ` · 슬롯 ${toSlotCode.trim()}` : ""}
++                    </p>
++                    {memo.trim() ? (
++                        <p>
++                            <span className="text-gray-500">메모</span> · {memo.trim()}
++                        </p>
++                    ) : null}
++                </div>
++                <ul className="max-h-56 space-y-2 overflow-y-auto">
++                    {lines.map((line) => (
++                        <li
++                            key={line.key}
++                            className="flex items-start justify-between gap-2 rounded-lg border border-gray-100 px-2.5 py-2"
++                        >
++                            <div className="min-w-0">
++                                <p className="truncate font-medium text-gray-900">{line.name}</p>
++                                <p className="truncate text-xs text-orange-500">{line.spec || "—"}</p>
++                                <p className="text-[11px] text-gray-500">{line.fromLabel}</p>
++                            </div>
++                            <p className="shrink-0 tabular-nums font-semibold">
++                                {line.quantity} {line.unit}
++                            </p>
++                        </li>
++                    ))}
++                </ul>
++                <p className="text-right text-sm font-semibold text-gray-900">{summary.label}</p>
++            </div>
++        </BaseModal>
++    );
++}
+diff --git a/src/pages/Materials/inventory/transfer/InventoryTransferPreviewPage.tsx b/src/pages/Materials/inventory/transfer/InventoryTransferPreviewPage.tsx
+new file mode 100644
+index 0000000..ff1fd8c
+--- /dev/null
++++ b/src/pages/Materials/inventory/transfer/InventoryTransferPreviewPage.tsx
+@@ -0,0 +1,59 @@
++/**
++ * DEV 전용: 실제 MaterialStatusPage + fixture/mock RPC 주입 라우트.
++ * 축약 UI·테스트 전환 버튼·안내 배너 없음.
++ */
++import { useLayoutEffect, useState } from "react";
++import { Navigate, Route, Routes } from "react-router-dom";
++import MaterialStatusPage from "../../MaterialStatusPage";
++import {
++    buildInventoryTransferFixture,
++    FIXTURE_IDS,
++} from "./inventoryTransferFixture";
++
++export default function InventoryTransferPreviewPage() {
++    const [ready, setReady] = useState(false);
++
++    useLayoutEffect(() => {
++        if (!import.meta.env.DEV) return;
++        window.__RTB_INVENTORY_FIXTURE__ = buildInventoryTransferFixture();
++        window.__RTB_INVENTORY_RPC_MOCK__ = {
++            confirm: async () => ({
++                transferId: "fix-transfer-ok",
++                transferNo: "TR-20261217-001",
++                confirmedAt: new Date().toISOString(),
++                lineCount: 3,
++                affectedItemIds: [
++                    FIXTURE_IDS.torque,
++                    FIXTURE_IDS.spanner17,
++                    FIXTURE_IDS.spanner24,
++                ],
++                replayed: false,
++            }),
++            returnTransfer: async () => ({
++                transferId: "fix-return-ok",
++                transferNo: "TR-20261217-002",
++                confirmedAt: new Date().toISOString(),
++                lineCount: 1,
++                affectedItemIds: [FIXTURE_IDS.torque],
++                replayed: false,
++            }),
++        };
++        setReady(true);
++        return () => {
++            delete window.__RTB_INVENTORY_FIXTURE__;
++            delete window.__RTB_INVENTORY_RPC_MOCK__;
++        };
++    }, []);
++
++    if (!import.meta.env.DEV) {
++        return <Navigate to="/materials/status/factory" replace />;
++    }
++    if (!ready) return null;
++
++    return (
++        <Routes>
++            <Route index element={<Navigate to="factory" replace />} />
++            <Route path=":site" element={<MaterialStatusPage />} />
++        </Routes>
++    );
++}
+diff --git a/src/pages/Materials/inventory/transfer/InventoryTransferStockPicker.tsx b/src/pages/Materials/inventory/transfer/InventoryTransferStockPicker.tsx
+new file mode 100644
+index 0000000..76aff05
+--- /dev/null
++++ b/src/pages/Materials/inventory/transfer/InventoryTransferStockPicker.tsx
+@@ -0,0 +1,89 @@
++import { useEffect, useRef } from "react";
++import type { InventoryLocation, InventoryStock, InventorySite } from "../../../../lib/inventoryApi";
++import { formatStockLocationLabel } from "./transferEndpoints";
++
++interface InventoryTransferStockPickerProps {
++    open: boolean;
++    itemName: string;
++    itemSite: InventorySite;
++    stocks: InventoryStock[];
++    locations: InventoryLocation[];
++    selectedStockIds: Set<string>;
++    anchorRect: DOMRect | null;
++    onPick: (stockId: string) => void;
++    onClose: () => void;
++}
++
++export default function InventoryTransferStockPicker({
++    open,
++    itemName,
++    itemSite,
++    stocks,
++    locations,
++    selectedStockIds,
++    anchorRect,
++    onPick,
++    onClose,
++}: InventoryTransferStockPickerProps) {
++    const ref = useRef<HTMLDivElement>(null);
++
++    useEffect(() => {
++        if (!open) return;
++        const onDown = (e: MouseEvent) => {
++            if (ref.current?.contains(e.target as Node)) return;
++            onClose();
++        };
++        document.addEventListener("mousedown", onDown);
++        return () => document.removeEventListener("mousedown", onDown);
++    }, [open, onClose]);
++
++    if (!open) return null;
++
++    const top = Math.min(
++        (anchorRect?.bottom ?? 80) + 8,
++        typeof window !== "undefined" ? window.innerHeight - 280 : 80
++    );
++    const left = Math.min(
++        anchorRect?.left ?? 24,
++        typeof window !== "undefined" ? window.innerWidth - 320 : 24
++    );
++
++    return (
++        <div
++            ref={ref}
++            className="fixed z-[60] w-[300px] max-w-[calc(100vw-2rem)] rounded-xl border border-gray-200 bg-white p-2 shadow-lg"
++            style={{ top, left }}
++            role="dialog"
++            aria-label="출발 재고 선택"
++        >
++            <p className="px-2 py-1.5 text-xs font-semibold text-gray-700">
++                {itemName} · 출발 위치 선택
++            </p>
++            <ul className="max-h-56 space-y-1 overflow-y-auto">
++                {stocks.map((stock) => {
++                    const selected = selectedStockIds.has(stock.id);
++                    return (
++                        <li key={stock.id}>
++                            <button
++                                type="button"
++                                onClick={() => onPick(stock.id)}
++                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm ${
++                                    selected
++                                        ? "bg-sky-50 text-sky-900 ring-1 ring-sky-300"
++                                        : "hover:bg-gray-50"
++                                }`}
++                            >
++                                <span className="min-w-0 truncate">
++                                    {formatStockLocationLabel(stock, itemSite, locations)}
++                                </span>
++                                <span className="shrink-0 tabular-nums font-semibold">
++                                    {stock.quantity}
++                                </span>
++                            </button>
++                        </li>
++                    );
++                })}
++            </ul>
++        </div>
++    );
++}
+diff --git a/src/pages/Materials/inventory/transfer/inventoryTransferFixture.ts b/src/pages/Materials/inventory/transfer/inventoryTransferFixture.ts
+new file mode 100644
+index 0000000..2760bbb
+--- /dev/null
++++ b/src/pages/Materials/inventory/transfer/inventoryTransferFixture.ts
+@@ -0,0 +1,200 @@
++/**
++ * DEV 캡처·테스트용 fixture. 운영 번들에서는 호출되지 않도록 DEV 라우트에서만 주입.
++ */
++import type {
++    InventoryCategory,
++    InventoryItemListRow,
++    InventoryLocation,
++    InventoryStock,
++} from "../../../../lib/inventoryApi";
++
++export const FIXTURE_IDS = {
++    factory: "fix-factory-root",
++    shelfA: "fix-shelf-a01",
++    teamA: "fix-team-ahn",
++    box1: "fix-box-1",
++    torque: "fix-item-torque",
++    spanner17: "fix-item-spanner17",
++    spanner24: "fix-item-spanner24",
++    unlocatedItem: "fix-item-unlocated",
++    stockTorque: "fix-stock-torque",
++    stockSp17: "fix-stock-sp17",
++    stockSp24: "fix-stock-sp24",
++    stockUnlocated: "fix-stock-unlocated",
++} as const;
++
++export type InventoryTransferFixture = {
++    categories: InventoryCategory[];
++    locations: InventoryLocation[];
++    items: InventoryItemListRow[];
++};
++
++function stock(
++    id: string,
++    locationId: string | null,
++    qty: number,
++    revision = 1,
++    locationSite: "factory" | "workteam" = "factory"
++): InventoryStock {
++    return {
++        id,
++        revision,
++        locationId,
++        locationName: null,
++        locationSite,
++        slotCode: "",
++        quantity: qty,
++    };
++}
++
++export function buildInventoryTransferFixture(): InventoryTransferFixture {
++    const categories: InventoryCategory[] = [
++        {
++            id: "fix-cat-tool",
++            parentId: null,
++            name: "공구",
++            sortOrder: 0,
++            isActive: true,
++            formFields: [],
++            formButtonGroups: [],
++            formHashtags: [],
++            disabledInheritedFieldIds: [],
++            disabledInheritedButtonGroupIds: [],
++            disabledInheritedHashtagIds: [],
++            imagePath: null,
++            imageUrl: null,
++            systemKey: null,
++        },
++    ];
++
++    const locations: InventoryLocation[] = [
++        {
++            id: FIXTURE_IDS.factory,
++            parentId: null,
++            name: "공장",
++            kind: "zone",
++            sortOrder: 0,
++            site: "factory",
++        },
++        {
++            id: FIXTURE_IDS.shelfA,
++            parentId: FIXTURE_IDS.factory,
++            name: "A-01-01",
++            kind: "shelf",
++            sortOrder: 0,
++            site: "factory",
++        },
++        {
++            id: FIXTURE_IDS.teamA,
++            parentId: null,
++            name: "안재훈 팀",
++            kind: "zone",
++            sortOrder: 0,
++            site: "workteam",
++        },
++        {
++            id: FIXTURE_IDS.box1,
++            parentId: FIXTURE_IDS.teamA,
++            name: "공구함1",
++            kind: "shelf",
++            sortOrder: 0,
++            site: "workteam",
++        },
++    ];
++
++    const mkItem = (
++        id: string,
++        name: string,
++        spec: string,
++        stockRow: InventoryStock
++    ): InventoryItemListRow => ({
++        id,
++        name,
++        spec,
++        site: "factory",
++        categoryId: "fix-cat-tool",
++        categoryName: "공구",
++        unit: "EA",
++        minQuantity: 0,
++        note: "",
++        createdBy: null,
++        updatedAt: new Date().toISOString(),
++        updatedAtLabel: "방금",
++        totalQuantity: stockRow.quantity,
++        hasUnlocated: false,
++        primaryLocationLabel: "공장 / A-01-01",
++        status: "normal",
++        thumbUrl: null,
++        stocks: [stockRow],
++        formData: {
++            fieldValues: {},
++            activeButtonIds: [],
++            modelName: "",
++            manufacturer: "",
++        },
++    });
++
++    const items: InventoryItemListRow[] = [
++        mkItem(
++            FIXTURE_IDS.torque,
++            "토크렌치",
++            "50 N·m · 3/8″",
++            stock(FIXTURE_IDS.stockTorque, FIXTURE_IDS.shelfA, 3)
++        ),
++        mkItem(
++            FIXTURE_IDS.spanner17,
++            "스패너",
++            "17 mm",
++            stock(FIXTURE_IDS.stockSp17, FIXTURE_IDS.shelfA, 9)
++        ),
++        mkItem(
++            FIXTURE_IDS.spanner24,
++            "스패너",
++            "24 mm",
++            stock(FIXTURE_IDS.stockSp24, FIXTURE_IDS.shelfA, 13)
++        ),
++        {
++            ...mkItem(
++                FIXTURE_IDS.unlocatedItem,
++                "미지정드릴",
++                "미배정",
++                stock(FIXTURE_IDS.stockUnlocated, null, 2)
++            ),
++            hasUnlocated: true,
++            primaryLocationLabel: "공장 / 위치 미지정",
++            status: "unlocated",
++        },
++    ];
++
++    return { categories, locations, items };
++}
++
++declare global {
++    interface Window {
++        __RTB_INVENTORY_FIXTURE__?: InventoryTransferFixture;
++        __RTB_INVENTORY_RPC_MOCK__?: {
++            confirm?: (payload: unknown) => Promise<{
++                transferId: string;
++                transferNo: string;
++                confirmedAt: string;
++                lineCount: number;
++                affectedItemIds: string[];
++                replayed: boolean;
++            }>;
++            returnTransfer?: (payload: unknown) => Promise<{
++                transferId: string;
++                transferNo: string;
++                confirmedAt: string;
++                lineCount: number;
++                affectedItemIds: string[];
++                replayed: boolean;
++            }>;
++            failStockId?: string;
++        };
++    }
++}
++
++export function readWindowFixture(): InventoryTransferFixture | null {
++    if (typeof window === "undefined") return null;
++    return window.__RTB_INVENTORY_FIXTURE__ ?? null;
++}
+diff --git a/src/pages/Materials/inventory/transfer/transferEndpoints.ts b/src/pages/Materials/inventory/transfer/transferEndpoints.ts
+new file mode 100644
+index 0000000..34c5746
+--- /dev/null
++++ b/src/pages/Materials/inventory/transfer/transferEndpoints.ts
+@@ -0,0 +1,229 @@
++import {
++    inventoryLocationTeamRoot,
++    inventorySiteLabel,
++    type InventoryLocation,
++    type InventorySite,
++    type InventoryStock,
++} from "../../../../lib/inventoryApi";
++
++/** 출발 조회 범위 또는 도착 실제 위치 */
++export type TransferEndpoint =
++    | { kind: "factory_all" }
++    | { kind: "unlocated" }
++    | { kind: "location"; locationId: string }
++    | { kind: "team_scope"; teamId: string };
++
++export type TransferEndpointOption = {
++    value: string;
++    label: string;
++    endpoint: TransferEndpoint;
++    /** 도착지로 선택 가능 (공장 전체·팀 범위 제외) */
++    asDestination: boolean;
++};
++
++function locationPathLabel(locations: InventoryLocation[], locationId: string): string {
++    const byId = new Map(locations.map((l) => [l.id, l]));
++    const parts: string[] = [];
++    let cur: string | null = locationId;
++    const seen = new Set<string>();
++    while (cur && byId.has(cur) && !seen.has(cur)) {
++        seen.add(cur);
++        const node = byId.get(cur)!;
++        parts.unshift(node.name);
++        cur = node.parentId;
++    }
++    return parts.join(" / ");
++}
++
++function descendantIds(locations: InventoryLocation[], rootId: string): Set<string> {
++    const children = new Map<string | null, InventoryLocation[]>();
++    for (const loc of locations) {
++        const key = loc.parentId;
++        const list = children.get(key) ?? [];
++        list.push(loc);
++        children.set(key, list);
++    }
++    const out = new Set<string>([rootId]);
++    const stack = [rootId];
++    while (stack.length) {
++        const id = stack.pop()!;
++        for (const child of children.get(id) ?? []) {
++            if (!out.has(child.id)) {
++                out.add(child.id);
++                stack.push(child.id);
++            }
++        }
++    }
++    return out;
++}
++
++export function encodeTransferEndpoint(endpoint: TransferEndpoint): string {
++    switch (endpoint.kind) {
++        case "factory_all":
++            return "factory_all";
++        case "unlocated":
++            return "unlocated";
++        case "location":
++            return `location:${endpoint.locationId}`;
++        case "team_scope":
++            return `team:${endpoint.teamId}`;
++    }
++}
++
++export function decodeTransferEndpoint(value: string): TransferEndpoint | null {
++    if (value === "factory_all") return { kind: "factory_all" };
++    if (value === "unlocated") return { kind: "unlocated" };
++    if (value.startsWith("location:")) {
++        return { kind: "location", locationId: value.slice("location:".length) };
++    }
++    if (value.startsWith("team:")) {
++        return { kind: "team_scope", teamId: value.slice("team:".length) };
++    }
++    return null;
++}
++
++export function buildTransferEndpointOptions(
++    locations: InventoryLocation[]
++): TransferEndpointOption[] {
++    const options: TransferEndpointOption[] = [
++        {
++            value: "factory_all",
++            label: `${inventorySiteLabel("factory")} 전체`,
++            endpoint: { kind: "factory_all" },
++            asDestination: false,
++        },
++        {
++            value: "unlocated",
++            label: `${inventorySiteLabel("factory")} / 위치 미지정`,
++            endpoint: { kind: "unlocated" },
++            asDestination: true,
++        },
++    ];
++
++    const factoryLocs = locations
++        .filter((l) => l.site === "factory")
++        .slice()
++        .sort((a, b) => locationPathLabel(locations, a.id).localeCompare(locationPathLabel(locations, b.id), "ko"));
++    const factoryLabel = inventorySiteLabel("factory");
++    for (const loc of factoryLocs) {
++        const path = locationPathLabel(locations, loc.id);
++        options.push({
++            value: encodeTransferEndpoint({ kind: "location", locationId: loc.id }),
++            label: path === factoryLabel || path.startsWith(`${factoryLabel} /`)
++                ? path
++                : `${factoryLabel} / ${path}`,
++            endpoint: { kind: "location", locationId: loc.id },
++            asDestination: true,
++        });
++    }
++
++    const teamRoots = locations.filter((l) => l.site === "workteam" && !l.parentId);
++    for (const root of teamRoots) {
++        options.push({
++            value: encodeTransferEndpoint({ kind: "team_scope", teamId: root.id }),
++            label: root.name,
++            endpoint: { kind: "team_scope", teamId: root.id },
++            asDestination: true,
++        });
++        const under = locations
++            .filter((l) => l.site === "workteam" && l.id !== root.id)
++            .filter((l) => descendantIds(locations, root.id).has(l.id))
++            .sort((a, b) =>
++                locationPathLabel(locations, a.id).localeCompare(locationPathLabel(locations, b.id), "ko")
++            );
++        for (const loc of under) {
++            options.push({
++                value: encodeTransferEndpoint({ kind: "location", locationId: loc.id }),
++                label: locationPathLabel(locations, loc.id),
++                endpoint: { kind: "location", locationId: loc.id },
++                asDestination: true,
++            });
++        }
++    }
++
++    return options;
++}
++
++export function endpointLabel(
++    endpoint: TransferEndpoint | null,
++    locations: InventoryLocation[]
++): string {
++    if (!endpoint) return "선택하세요";
++    const options = buildTransferEndpointOptions(locations);
++    const found = options.find((o) => encodeTransferEndpoint(o.endpoint) === encodeTransferEndpoint(endpoint));
++    return found?.label ?? "선택하세요";
++}
++
++export function endpointSite(
++    endpoint: TransferEndpoint,
++    locations: InventoryLocation[]
++): InventorySite {
++    switch (endpoint.kind) {
++        case "factory_all":
++        case "unlocated":
++            return "factory";
++        case "location": {
++            const loc = locations.find((l) => l.id === endpoint.locationId);
++            return loc?.site ?? "factory";
++        }
++        case "team_scope":
++            return "workteam";
++    }
++}
++
++/** 출발 조회 범위에 재고 행이 포함되는지 */
++export function stockMatchesFromEndpoint(
++    stock: InventoryStock,
++    itemSite: InventorySite,
++    from: TransferEndpoint,
++    locations: InventoryLocation[]
++): boolean {
++    const site = stock.locationSite ?? (stock.locationId
++        ? locations.find((l) => l.id === stock.locationId)?.site
++        : itemSite) ?? itemSite;
++
++    switch (from.kind) {
++        case "factory_all":
++            return site === "factory";
++        case "unlocated":
++            return site === "factory" && stock.locationId == null;
++        case "location":
++            return stock.locationId === from.locationId;
++        case "team_scope": {
++            if (site !== "workteam" || !stock.locationId) return false;
++            const root = inventoryLocationTeamRoot(locations, stock.locationId);
++            return root === from.teamId;
++        }
++    }
++}
++
++export function resolveDestination(
++    to: TransferEndpoint
++): { locationId: string | null; scope: "location" | "unlocated" } | null {
++    switch (to.kind) {
++        case "unlocated":
++            return { locationId: null, scope: "unlocated" };
++        case "location":
++        case "team_scope":
++            return {
++                locationId: to.kind === "location" ? to.locationId : to.teamId,
++                scope: "location",
++            };
++        case "factory_all":
++            return null;
++    }
++}
++
++export function formatStockLocationLabel(
++    stock: InventoryStock,
++    itemSite: InventorySite,
++    locations: InventoryLocation[]
++): string {
++    const site = stock.locationSite ?? itemSite;
++    if (!stock.locationId) {
++        return `${inventorySiteLabel(site)} / 위치 미지정`;
++    }
++    const path = locationPathLabel(locations, stock.locationId);
++    const slot = stock.slotCode.trim();
++    return slot ? `${path} · 슬롯 ${slot}` : path;
++}
+diff --git a/src/pages/Materials/inventory/transfer/useInventoryTransferCart.ts b/src/pages/Materials/inventory/transfer/useInventoryTransferCart.ts
+new file mode 100644
+index 0000000..a99c952
+--- /dev/null
++++ b/src/pages/Materials/inventory/transfer/useInventoryTransferCart.ts
+@@ -0,0 +1,903 @@
++import { useCallback, useMemo, useRef, useState } from "react";
++import {
++    confirmInventoryTransfer,
++    fetchInventoryItemDetail,
++    inferInventoryTransferType,
++    inventoryLocationTeamRoot,
++    inventoryStockRef,
++    returnInventoryTransfer,
++    type InventoryItemDetail,
++    type InventoryItemListRow,
++    type InventoryLocation,
++    type InventorySite,
++    type InventoryStock,
++    type InventoryTransferResult,
++    type InventoryTransferScope,
++} from "../../../../lib/inventoryApi";
++import {
++    endpointSite,
++    formatStockLocationLabel,
++    resolveDestination,
++    stockMatchesFromEndpoint,
++    type TransferEndpoint,
++} from "./transferEndpoints";
++
++export type CartLine = {
++    key: string;
++    itemId: string;
++    fromStockId: string;
++    expectedRevision: number;
++    name: string;
++    spec: string;
++    unit: string;
++    thumbUrl: string | null;
++    availableQty: number;
++    quantity: number;
++    /** 입력 중 표시용. 확정 수량은 quantity */
++    qtyText?: string;
++    fromLocationId: string | null;
++    fromSlotCode: string;
++    fromSite: InventorySite;
++    fromLabel: string;
++    error?: string;
++    /** 재조회 후 새 revision 후보. 사용자 확인 전 적용하지 않음 */
++    pendingRevision?: number;
++};
++
++export type TransferSummary = {
++    itemCount: number;
++    locationCount: number;
++    lineCount: number;
++    byUnit: Array<{ unit: string; quantity: number }>;
++    label: string;
++};
++
++export type TransferCartAdapters = {
++    fetchDetail?: (
++        itemId: string,
++        opts: { categories: [] }
++    ) => Promise<InventoryItemDetail>;
++    confirmTransfer?: typeof confirmInventoryTransfer;
++    returnTransfer?: typeof returnInventoryTransfer;
++};
++
++function cartKey(itemId: string, fromStockId: string) {
++    return `${itemId}|${fromStockId}`;
++}
++
++function defaultQty(available: number, unit: string): number {
++    if (!(available > 0)) return 0;
++    if (unit.toUpperCase() === "EA") return Math.min(1, Math.floor(available));
++    return Math.min(1, available);
++}
++
++/** 표시용 소수 정리 (0.30000000000000004 방지) */
++export function trimNum(n: number): string {
++    if (!Number.isFinite(n)) return "0";
++    if (Number.isInteger(n)) return String(n);
++    const rounded = Math.round((n + Number.EPSILON) * 1e9) / 1e9;
++    let s = String(rounded);
++    if (/e/i.test(s)) s = rounded.toFixed(9);
++    return s.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
++}
++
++function addDecimal(a: number, b: number): number {
++    return Math.round((a + b) * 1e9) / 1e9;
++}
++
++export function parseQty(text: string, unit: string): number | null {
++    const raw = String(text).replace(/,/g, "").trim();
++    if (raw === "" || raw === "." || raw === "0.") return null;
++    const n = Number(raw);
++    if (!Number.isFinite(n) || n <= 0 || n >= Number.POSITIVE_INFINITY) return null;
++    if (unit.toUpperCase() === "EA" && n !== Math.trunc(n)) return null;
++    return n;
++}
++
++/** 입력 중 허용: "", "0.", ".5", "1.2" 등 (EA는 숫자·빈값만) */
++export function isQtyDraftAllowed(text: string, unit: string): boolean {
++    const raw = String(text).replace(/,/g, "").trim();
++    if (raw === "") return true;
++    if (unit.toUpperCase() === "EA") return /^\d+$/.test(raw);
++    return /^\d*\.?\d*$/.test(raw) && raw !== ".";
++}
++
++export function summarizeCart(lines: CartLine[]): TransferSummary {
++    const itemIds = new Set(lines.map((l) => l.itemId));
++    const locKeys = new Set(
++        lines.map((l) => `${l.fromLocationId ?? "null"}|${l.fromSlotCode}`)
++    );
++    const byUnitMap = new Map<string, number>();
++    for (const line of lines) {
++        byUnitMap.set(line.unit, addDecimal(byUnitMap.get(line.unit) ?? 0, line.quantity));
++    }
++    const byUnit = [...byUnitMap.entries()].map(([unit, quantity]) => ({ unit, quantity }));
++    const itemCount = itemIds.size;
++    const locationCount = locKeys.size;
++    let label = "0품목";
++    if (itemCount > 0) {
++        const unitPart = byUnit.map((u) => `${trimNum(u.quantity)} ${u.unit}`).join(" / ");
++        label =
++            locationCount > itemCount
++                ? `${itemCount}품목 · ${locationCount}개 위치 · 총 ${unitPart}`
++                : `${itemCount}품목 · 총 ${unitPart}`;
++    }
++    return { itemCount, locationCount, lineCount: lines.length, byUnit, label };
++}
++
++export function buildRequestFingerprint(input: {
++    from: TransferEndpoint | null;
++    to: TransferEndpoint | null;
++    toSlotCode: string;
++    memo: string;
++    lines: Array<{
++        fromStockId: string;
++        itemId: string;
++        expectedRevision: number;
++        quantity: number;
++        fromLocationId: string | null;
++        fromSlotCode: string;
++    }>;
++}): string {
++    const lines = [...input.lines]
++        .map((l) => ({
++            fromStockId: l.fromStockId,
++            itemId: l.itemId,
++            expectedRevision: l.expectedRevision,
++            quantity: trimNum(l.quantity),
++            fromLocationId: l.fromLocationId,
++            fromSlotCode: l.fromSlotCode.trim(),
++        }))
++        .sort((a, b) =>
++            `${a.fromStockId}|${a.quantity}`.localeCompare(`${b.fromStockId}|${b.quantity}`)
++        );
++    return JSON.stringify({
++        from: input.from,
++        to: input.to,
++        toSlotCode: input.toSlotCode.trim(),
++        memo: input.memo,
++        lines,
++    });
++}
++
++export function useInventoryTransferCart(options: {
++    locations: InventoryLocation[];
++    itemsById: Map<string, InventoryItemListRow>;
++    showError: (message: string) => void;
++    showSuccess: (message: string) => void;
++    adapters?: TransferCartAdapters;
++}) {
++    const { locations, itemsById, showError, showSuccess, adapters } = options;
++    const fetchDetail = adapters?.fetchDetail ?? fetchInventoryItemDetail;
++    const confirmFn = adapters?.confirmTransfer ?? confirmInventoryTransfer;
++    const returnFn = adapters?.returnTransfer ?? returnInventoryTransfer;
++
++    const [enabled, setEnabled] = useState(false);
++    const [from, setFromState] = useState<TransferEndpoint | null>(null);
++    const [to, setToState] = useState<TransferEndpoint | null>(null);
++    const [toSlotCode, setToSlotCodeState] = useState("");
++    const [lines, setLines] = useState<CartLine[]>([]);
++    const [memo, setMemoState] = useState("");
++    const [submitting, setSubmitting] = useState(false);
++    const [confirmOpen, setConfirmOpen] = useState(false);
++    const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
++    const [swapConfirmOpen, setSwapConfirmOpen] = useState(false);
++
++    const pendingRequestId = useRef<string | null>(null);
++    const pendingFingerprint = useRef<string | null>(null);
++    const ambiguousPending = useRef(false);
++    const lastSuccessRequestId = useRef<string | null>(null);
++    const generationRef = useRef(0);
++    const addingStockIds = useRef(new Set<string>());
++    const submitLock = useRef(false);
++
++    const bumpGeneration = useCallback(() => {
++        generationRef.current += 1;
++        addingStockIds.current.clear();
++    }, []);
++
++    const invalidateRequestId = useCallback(() => {
++        if (!ambiguousPending.current) {
++            pendingRequestId.current = null;
++            pendingFingerprint.current = null;
++        }
++    }, []);
++
++    const setFrom = useCallback(
++        (endpoint: TransferEndpoint | null) => {
++            setFromState(endpoint);
++            invalidateRequestId();
++        },
++        [invalidateRequestId]
++    );
++    const setTo = useCallback(
++        (endpoint: TransferEndpoint | null) => {
++            setToState(endpoint);
++            invalidateRequestId();
++        },
++        [invalidateRequestId]
++    );
++    const setToSlotCode = useCallback(
++        (slot: string) => {
++            setToSlotCodeState(slot);
++            invalidateRequestId();
++        },
++        [invalidateRequestId]
++    );
++    const setMemo = useCallback(
++        (value: string) => {
++            setMemoState(value);
++            invalidateRequestId();
++        },
++        [invalidateRequestId]
++    );
++
++    const summary = useMemo(() => summarizeCart(lines), [lines]);
++    const selectedStockIds = useMemo(
++        () => new Set(lines.map((l) => l.fromStockId)),
++        [lines]
++    );
++
++    const clearLines = useCallback(() => {
++        bumpGeneration();
++        setLines([]);
++        setMemoState("");
++        if (!ambiguousPending.current) {
++            pendingRequestId.current = null;
++            pendingFingerprint.current = null;
++        }
++    }, [bumpGeneration]);
++
++    const removeLine = useCallback(
++        (key: string) => {
++            setLines((prev) => prev.filter((l) => l.key !== key));
++            invalidateRequestId();
++        },
++        [invalidateRequestId]
++    );
++
++    const setLineQuantity = useCallback(
++        (key: string, quantity: number) => {
++            setLines((prev) =>
++                prev.map((l) => {
++                    if (l.key !== key) return l;
++                    if (!(quantity > 0) || quantity > l.availableQty) {
++                        return { ...l, error: "이동 수량을 확인해 주세요.", qtyText: undefined };
++                    }
++                    if (l.unit.toUpperCase() === "EA" && quantity !== Math.trunc(quantity)) {
++                        return {
++                            ...l,
++                            error: "EA 단위는 정수만 입력할 수 있습니다.",
++                            qtyText: undefined,
++                        };
++                    }
++                    return {
++                        ...l,
++                        quantity,
++                        qtyText: undefined,
++                        error: undefined,
++                    };
++                })
++            );
++            invalidateRequestId();
++        },
++        [invalidateRequestId]
++    );
++
++    const setLineQuantityText = useCallback(
++        (key: string, text: string) => {
++            setLines((prev) =>
++                prev.map((l) => {
++                    if (l.key !== key) return l;
++                    if (!isQtyDraftAllowed(text, l.unit)) return l;
++                    const parsed = parseQty(text, l.unit);
++                    if (parsed == null) {
++                        return {
++                            ...l,
++                            qtyText: text,
++                            error:
++                                text.trim() === "" || text.trim() === "0."
++                                    ? undefined
++                                    : "이동 수량을 확인해 주세요.",
++                        };
++                    }
++                    if (parsed > l.availableQty) {
++                        return {
++                            ...l,
++                            qtyText: text,
++                            error: "보유 수량을 초과할 수 없습니다.",
++                        };
++                    }
++                    return {
++                        ...l,
++                        quantity: parsed,
++                        qtyText: text,
++                        error: undefined,
++                    };
++                })
++            );
++            invalidateRequestId();
++        },
++        [invalidateRequestId]
++    );
++
++    const setMaxQuantity = useCallback(
++        (key: string) => {
++            setLines((prev) =>
++                prev.map((l) =>
++                    l.key === key
++                        ? {
++                              ...l,
++                              quantity: l.availableQty,
++                              qtyText: undefined,
++                              error: undefined,
++                          }
++                        : l
++                )
++            );
++            invalidateRequestId();
++        },
++        [invalidateRequestId]
++    );
++
++    const buildLine = useCallback(
++        (
++            item: InventoryItemListRow | InventoryItemDetail,
++            stock: InventoryStock,
++            revision: number
++        ): CartLine | null => {
++            if (!(stock.quantity > 0)) return null;
++            const qty = defaultQty(stock.quantity, item.unit);
++            if (!(qty > 0)) return null;
++            const fromSite =
++                stock.locationSite ??
++                (stock.locationId
++                    ? locations.find((l) => l.id === stock.locationId)?.site
++                    : item.site) ??
++                item.site;
++            return {
++                key: cartKey(item.id, stock.id),
++                itemId: item.id,
++                fromStockId: stock.id,
++                expectedRevision: revision,
++                name: item.name,
++                spec: item.spec,
++                unit: item.unit,
++                thumbUrl: item.thumbUrl,
++                availableQty: stock.quantity,
++                quantity: qty,
++                fromLocationId: stock.locationId,
++                fromSlotCode: stock.slotCode,
++                fromSite,
++                fromLabel: formatStockLocationLabel(stock, item.site, locations),
++            };
++        },
++        [locations]
++    );
++
++    const addStock = useCallback(
++        async (itemId: string, stockId: string) => {
++            if (addingStockIds.current.has(stockId)) return;
++            const gen = generationRef.current;
++            const listItem = itemsById.get(itemId);
++            if (!listItem) {
++                showError("품목을 찾을 수 없습니다.");
++                return;
++            }
++            addingStockIds.current.add(stockId);
++            try {
++                const detail = await fetchDetail(itemId, { categories: [] });
++                if (gen !== generationRef.current || !enabled) return;
++                const stock = detail.stocks.find((s) => s.id === stockId);
++                if (!stock || !(stock.quantity > 0)) {
++                    showError("선택할 수 있는 재고가 없습니다.");
++                    return;
++                }
++                if (from && !stockMatchesFromEndpoint(stock, detail.site, from, locations)) {
++                    showError("출발지 범위에 없는 재고입니다. 출발지를 확인하세요.");
++                    return;
++                }
++                const revision = inventoryStockRef(stock).revision;
++                const line = buildLine(detail, stock, revision);
++                if (!line) {
++                    showError("이동 수량을 확인할 수 없습니다.");
++                    return;
++                }
++                if (gen !== generationRef.current || !enabled) return;
++                setLines((prev) => {
++                    if (prev.some((l) => l.fromStockId === stockId)) return prev;
++                    return [...prev, line];
++                });
++                invalidateRequestId();
++            } catch (error) {
++                if (gen === generationRef.current) {
++                    showError(
++                        error instanceof Error ? error.message : "재고를 불러오지 못했습니다."
++                    );
++                }
++            } finally {
++                addingStockIds.current.delete(stockId);
++            }
++        },
++        [
++            buildLine,
++            enabled,
++            fetchDetail,
++            from,
++            invalidateRequestId,
++            itemsById,
++            locations,
++            showError,
++        ]
++    );
++
++    const toggleOrPickStocks = useCallback(
++        (
++            itemId: string,
++            preferredStockId: string | null
++        ): { action: "toggled" | "need_pick" | "none"; stocks: InventoryStock[] } => {
++            const item = itemsById.get(itemId);
++            if (!item) return { action: "none", stocks: [] };
++            const positive = item.stocks.filter((s) => s.quantity > 0);
++            const inScope = from
++                ? positive.filter((s) => stockMatchesFromEndpoint(s, item.site, from, locations))
++                : positive;
++            if (inScope.length === 0) return { action: "none", stocks: [] };
++
++            const toggleOff = (stockId: string) => {
++                setLines((prev) => prev.filter((l) => l.fromStockId !== stockId));
++                invalidateRequestId();
++            };
++
++            if (preferredStockId) {
++                const preferred = inScope.find((s) => s.id === preferredStockId);
++                if (preferred) {
++                    if (selectedStockIds.has(preferred.id)) {
++                        toggleOff(preferred.id);
++                        return { action: "toggled", stocks: [] };
++                    }
++                    if (addingStockIds.current.has(preferred.id)) {
++                        return { action: "toggled", stocks: [] };
++                    }
++                    void addStock(itemId, preferred.id);
++                    return { action: "toggled", stocks: [] };
++                }
++            }
++
++            if (inScope.length === 1) {
++                const only = inScope[0]!;
++                if (selectedStockIds.has(only.id)) {
++                    toggleOff(only.id);
++                    return { action: "toggled", stocks: [] };
++                }
++                if (addingStockIds.current.has(only.id)) {
++                    return { action: "toggled", stocks: [] };
++                }
++                void addStock(itemId, only.id);
++                return { action: "toggled", stocks: [] };
++            }
++
++            const allSelected = inScope.every((s) => selectedStockIds.has(s.id));
++            if (allSelected) {
++                const ids = new Set(inScope.map((s) => s.id));
++                setLines((prev) => prev.filter((l) => !ids.has(l.fromStockId)));
++                invalidateRequestId();
++                return { action: "toggled", stocks: [] };
++            }
++
++            return { action: "need_pick", stocks: inScope };
++        },
++        [addStock, from, invalidateRequestId, itemsById, locations, selectedStockIds]
++    );
++
++    const linesMatchFrom = useCallback(
++        (endpoint: TransferEndpoint | null, current: CartLine[]) => {
++            if (!endpoint) return current.length === 0;
++            return current.every((line) => {
++                const stock: InventoryStock = {
++                    id: line.fromStockId,
++                    locationId: line.fromLocationId,
++                    locationName: null,
++                    locationSite: line.fromSite,
++                    slotCode: line.fromSlotCode,
++                    quantity: line.availableQty,
++                    revision: line.expectedRevision,
++                };
++                const item = itemsById.get(line.itemId);
++                return stockMatchesFromEndpoint(
++                    stock,
++                    item?.site ?? line.fromSite,
++                    endpoint,
++                    locations
++                );
++            });
++        },
++        [itemsById, locations]
++    );
++
++    const routeError = useMemo(() => {
++        if (!from || !to) return "출발지와 도착지를 선택해 주세요.";
++        const dest = resolveDestination(to);
++        if (!dest) return "도착지는 실제 위치를 선택해 주세요.";
++        if (lines.length === 0) return "이동할 품목을 선택해 주세요.";
++        if (lines.some((l) => l.error || (l.qtyText != null && parseQty(l.qtyText, l.unit) == null))) {
++            return "이동 수량을 확인해 주세요.";
++        }
++        if (!linesMatchFrom(from, lines)) {
++            return "장바구니 품목이 현재 출발지 범위와 맞지 않습니다.";
++        }
++        const toSite = endpointSite(to, locations);
++        for (const line of lines) {
++            try {
++                inferInventoryTransferType(
++                    line.fromSite,
++                    toSite,
++                    inventoryLocationTeamRoot(locations, line.fromLocationId),
++                    inventoryLocationTeamRoot(locations, dest.locationId)
++                );
++            } catch {
++                return "지원하지 않는 이동 경로입니다.";
++            }
++            if (
++                line.fromLocationId === dest.locationId &&
++                line.fromSlotCode.trim() === toSlotCode.trim()
++            ) {
++                return "같은 위치와 슬롯으로는 이동할 수 없습니다.";
++            }
++        }
++        const sites = new Set(lines.map((l) => l.fromSite));
++        if (sites.size > 1) return "출발 사이트가 다른 재고는 한 번에 이동할 수 없습니다.";
++        return null;
++    }, [from, to, toSlotCode, lines, locations, linesMatchFrom]);
++
++    const canSubmit = !routeError && !submitting && lines.length > 0;
++
++    const requestSwap = useCallback(() => {
++        if (!from || !to) return;
++        if (from.kind === "factory_all") {
++            showError("공장 전체는 도착지로 바꿀 수 없습니다.");
++            return;
++        }
++        if (to.kind === "factory_all") return;
++        if (lines.length > 0) {
++            setSwapConfirmOpen(true);
++            return;
++        }
++        setFromState(to);
++        setToState(from);
++        invalidateRequestId();
++    }, [from, to, lines.length, showError, invalidateRequestId]);
++
++    const confirmSwap = useCallback(() => {
++        if (!from || !to) {
++            setSwapConfirmOpen(false);
++            return;
++        }
++        bumpGeneration();
++        setLines([]);
++        setMemoState("");
++        setFromState(to);
++        setToState(from);
++        setSwapConfirmOpen(false);
++        invalidateRequestId();
++    }, [bumpGeneration, from, to, invalidateRequestId]);
++
++    const requestEnable = useCallback(() => {
++        setEnabled(true);
++    }, []);
++
++    const requestDisable = useCallback(() => {
++        if (lines.length > 0) {
++            setExitConfirmOpen(true);
++            return;
++        }
++        bumpGeneration();
++        setEnabled(false);
++        clearLines();
++    }, [bumpGeneration, clearLines, lines.length]);
++
++    const confirmDisable = useCallback(() => {
++        bumpGeneration();
++        setExitConfirmOpen(false);
++        setEnabled(false);
++        clearLines();
++        setConfirmOpen(false);
++        setSwapConfirmOpen(false);
++    }, [bumpGeneration, clearLines]);
++
++    const refreshLineErrors = useCallback(async () => {
++        const gen = generationRef.current;
++        const next = await Promise.all(
++            lines.map(async (line) => {
++                try {
++                    const detail = await fetchDetail(line.itemId, { categories: [] });
++                    if (gen !== generationRef.current) return line;
++                    const stock = detail.stocks.find((s) => s.id === line.fromStockId);
++                    if (!stock) {
++                        return {
++                            ...line,
++                            error: "출발 재고를 찾을 수 없습니다.",
++                            availableQty: 0,
++                        };
++                    }
++                    const revision = inventoryStockRef(stock).revision;
++                    const locChanged =
++                        stock.locationId !== line.fromLocationId ||
++                        stock.slotCode !== line.fromSlotCode;
++                    const qtyChanged = stock.quantity < line.quantity;
++                    const revChanged = revision !== line.expectedRevision;
++                    if (!locChanged && !qtyChanged && !revChanged) {
++                        return {
++                            ...line,
++                            availableQty: stock.quantity,
++                            fromLabel: formatStockLocationLabel(stock, detail.site, locations),
++                            error: undefined,
++                            pendingRevision: undefined,
++                        };
++                    }
++                    const reasons: string[] = [];
++                    if (!stock.quantity || stock.quantity <= 0) reasons.push("재고가 없습니다");
++                    else if (qtyChanged) reasons.push("보유 수량이 부족합니다");
++                    if (locChanged) reasons.push("출발 위치가 변경되었습니다");
++                    if (revChanged) reasons.push("재고가 변경되었습니다");
++                    return {
++                        ...line,
++                        availableQty: stock.quantity,
++                        fromLocationId: stock.locationId,
++                        fromSlotCode: stock.slotCode,
++                        fromLabel: formatStockLocationLabel(stock, detail.site, locations),
++                        error: reasons.join(". ") || "재고 상태를 확인해 주세요.",
++                        pendingRevision: revChanged ? revision : undefined,
++                    };
++                } catch {
++                    return { ...line, error: "재고를 다시 조회하지 못했습니다." };
++                }
++            })
++        );
++        if (gen !== generationRef.current) return;
++        const anyTagged = next.some((l) => l.error);
++        if (!anyTagged) {
++            setLines((prev) =>
++                prev.map((l) => ({ ...l, error: "이동을 처리할 수 없습니다. 다시 확인해 주세요." }))
++            );
++            return;
++        }
++        setLines(next);
++    }, [fetchDetail, lines, locations]);
++
++    const acceptPendingRevision = useCallback((key: string) => {
++        setLines((prev) =>
++            prev.map((l) => {
++                if (l.key !== key || l.pendingRevision == null) return l;
++                return {
++                    ...l,
++                    expectedRevision: l.pendingRevision,
++                    pendingRevision: undefined,
++                    error: undefined,
++                    quantity: Math.min(l.quantity, l.availableQty),
++                };
++            })
++        );
++        invalidateRequestId();
++    }, [invalidateRequestId]);
++
++    const submit = useCallback(async (): Promise<InventoryTransferResult | null> => {
++        if (submitLock.current || submitting) return null;
++        if (!canSubmit || !from || !to) return null;
++        const dest = resolveDestination(to);
++        if (!dest) return null;
++        if (!linesMatchFrom(from, lines)) {
++            showError("장바구니 품목이 현재 출발지 범위와 맞지 않습니다.");
++            return null;
++        }
++
++        submitLock.current = true;
++        setSubmitting(true);
++
++        const fingerprint = buildRequestFingerprint({
++            from,
++            to,
++            toSlotCode,
++            memo,
++            lines,
++        });
++
++        let requestId: string;
++        if (
++            ambiguousPending.current &&
++            pendingRequestId.current &&
++            pendingFingerprint.current === fingerprint
++        ) {
++            requestId = pendingRequestId.current;
++        } else if (
++            pendingRequestId.current &&
++            pendingFingerprint.current === fingerprint &&
++            !ambiguousPending.current
++        ) {
++            requestId = pendingRequestId.current;
++        } else {
++            requestId = crypto.randomUUID();
++            pendingRequestId.current = requestId;
++            pendingFingerprint.current = fingerprint;
++            ambiguousPending.current = false;
++        }
++
++        if (lastSuccessRequestId.current === requestId) {
++            showError("이미 완료된 요청입니다. 목록을 확인해 주세요.");
++            setSubmitting(false);
++            submitLock.current = false;
++            return null;
++        }
++
++        try {
++            const toSite = endpointSite(to, locations);
++            const fromSite = lines[0]!.fromSite;
++            const transferType = inferInventoryTransferType(
++                fromSite,
++                toSite,
++                inventoryLocationTeamRoot(locations, lines[0]!.fromLocationId),
++                inventoryLocationTeamRoot(locations, dest.locationId)
++            );
++
++            const uniqueFromLocs = new Set(lines.map((l) => l.fromLocationId ?? "__null__"));
++            let fromScope: InventoryTransferScope;
++            let fromLocationId: string | null = null;
++            if (uniqueFromLocs.size === 1) {
++                const only = lines[0]!.fromLocationId;
++                if (only == null) fromScope = "unlocated";
++                else {
++                    fromScope = "location";
++                    fromLocationId = only;
++                }
++            } else {
++                fromScope = "site";
++            }
++
++            const payloadLines = lines.map((l) => ({
++                fromStockId: l.fromStockId,
++                itemId: l.itemId,
++                expectedRevision: l.expectedRevision,
++                fromLocationId: l.fromLocationId,
++                fromSlotCode: l.fromSlotCode,
++                toLocationId: dest.locationId,
++                toSlotCode: toSlotCode.trim(),
++                quantity: l.quantity,
++            }));
++
++            const result =
++                transferType === "inbound"
++                    ? await returnFn({
++                          requestId,
++                          toLocationId: dest.locationId,
++                          memo,
++                          lines: payloadLines.map((l) => ({
++                              fromStockId: l.fromStockId,
++                              itemId: l.itemId,
++                              expectedRevision: l.expectedRevision,
++                              fromLocationId: l.fromLocationId,
++                              fromSlotCode: l.fromSlotCode,
++                              quantity: l.quantity,
++                              toSlotCode: l.toSlotCode,
++                          })),
++                      })
++                    : await confirmFn({
++                          requestId,
++                          transferType,
++                          fromScope,
++                          fromLocationId,
++                          toScope: dest.scope,
++                          toLocationId: dest.locationId,
++                          memo,
++                          lines: payloadLines,
++                      });
++
++            lastSuccessRequestId.current = requestId;
++            pendingRequestId.current = null;
++            pendingFingerprint.current = null;
++            ambiguousPending.current = false;
++            showSuccess(
++                `${summary.itemCount}품목의 위치이동이 완료되었습니다.\n전표번호 ${result.transferNo}`
++            );
++            setConfirmOpen(false);
++            bumpGeneration();
++            clearLines();
++            setEnabled(false);
++            return result;
++        } catch (error) {
++            const message = error instanceof Error ? error.message : "이동을 처리할 수 없습니다.";
++            const softNetwork =
++                /fetch|network|Failed to fetch|timeout|ECONN|네트워크|결과를 확인/i.test(message) &&
++                !/부족|변경|후속|권한|수량|중복|revision/i.test(message);
++            if (softNetwork) {
++                ambiguousPending.current = true;
++                showError(
++                    "결과를 확인할 수 없습니다. 목록을 새로고침한 뒤 같은 내용으로만 다시 시도하세요. 새 요청으로 중복 이동하지 마세요."
++                );
++            } else {
++                ambiguousPending.current = false;
++                showError(message);
++                setConfirmOpen(false);
++                const failStockIds = Array.isArray(
++                    (error as { failStockIds?: unknown })?.failStockIds
++                )
++                    ? ((error as { failStockIds: string[] }).failStockIds)
++                    : [];
++                if (failStockIds.length > 0) {
++                    setLines((prev) =>
++                        prev.map((l) =>
++                            failStockIds.includes(l.fromStockId)
++                                ? { ...l, error: message }
++                                : { ...l, error: undefined }
++                        )
++                    );
++                } else {
++                    await refreshLineErrors();
++                }
++            }
++            return null;
++        } finally {
++            setSubmitting(false);
++            submitLock.current = false;
++        }
++    }, [
++        bumpGeneration,
++        canSubmit,
++        clearLines,
++        confirmFn,
++        from,
++        lines,
++        linesMatchFrom,
++        locations,
++        memo,
++        refreshLineErrors,
++        returnFn,
++        showError,
++        showSuccess,
++        submitting,
++        summary.itemCount,
++        to,
++        toSlotCode,
++    ]);
++
++    return {
++        enabled,
++        from,
++        to,
++        toSlotCode,
++        lines,
++        memo,
++        summary,
++        submitting,
++        confirmOpen,
++        exitConfirmOpen,
++        swapConfirmOpen,
++        routeError,
++        canSubmit,
++        selectedStockIds,
++        setFrom,
++        setTo,
++        setToSlotCode,
++        setMemo,
++        setConfirmOpen,
++        setExitConfirmOpen,
++        setSwapConfirmOpen,
++        requestEnable,
++        requestDisable,
++        confirmDisable,
++        clearLines,
++        removeLine,
++        setLineQuantity,
++        setLineQuantityText,
++        setMaxQuantity,
++        addStock,
++        toggleOrPickStocks,
++        requestSwap,
++        confirmSwap,
++        submit,
++        acceptPendingRevision,
++        refreshLineErrors,
++        linesMatchFrom,
++    };
++}
++
++export type InventoryTransferCartApi = ReturnType<typeof useInventoryTransferCart>;
+diff --git a/tests/inventory-phase3-cart.test.cjs b/tests/inventory-phase3-cart.test.cjs
+new file mode 100644
+index 0000000..10ed468
+--- /dev/null
++++ b/tests/inventory-phase3-cart.test.cjs
+@@ -0,0 +1,145 @@
++// node --test tests/inventory-phase3-cart.test.cjs
++const { test } = require("node:test");
++const assert = require("node:assert/strict");
++const { build } = require("esbuild");
++const { readFileSync } = require("node:fs");
++const { pathToFileURL } = require("node:url");
++const { join } = require("node:path");
++
++async function loadModule() {
++    const entry = join(process.cwd(), "src/pages/Materials/inventory/transfer/transferEndpoints.ts");
++    const result = await build({
++        entryPoints: [entry],
++        bundle: true,
++        platform: "node",
++        format: "cjs",
++        write: false,
++        plugins: [
++            {
++                name: "stub-api",
++                setup(b) {
++                    b.onResolve({ filter: /inventoryApi$/ }, () => ({
++                        path: "inventoryApi-stub",
++                        namespace: "stub",
++                    }));
++                    b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
++                        contents: `
++              module.exports = {
++                inventorySiteLabel: (s) => (s === "factory" ? "공장" : "작업팀"),
++                inventoryLocationTeamRoot: (locations, id) => {
++                  if (!id) return null;
++                  const byId = new Map(locations.map((l) => [l.id, l]));
++                  let cur = byId.get(id);
++                  if (!cur || cur.site !== "workteam") return null;
++                  while (cur.parentId) {
++                    const p = byId.get(cur.parentId);
++                    if (!p || p.site !== "workteam") break;
++                    cur = p;
++                  }
++                  return cur.id;
++                },
++              };
++            `,
++                        loader: "js",
++                    }));
++                },
++            },
++        ],
++    });
++    const mod = { exports: {} };
++    // eslint-disable-next-line no-new-func
++    new Function("module", "exports", "require", result.outputFiles[0].text)(mod, mod.exports, require);
++    return mod.exports;
++}
++
++test("endpoint options include factory all, unlocated, and tree paths", async () => {
++    const api = await loadModule();
++    const factory = "f1";
++    const shelf = "s1";
++    const team = "t1";
++    const box = "b1";
++    const locations = [
++        { id: factory, parentId: null, name: "공장", site: "factory", kind: "zone", sortOrder: 0 },
++        { id: shelf, parentId: factory, name: "A-01-01", site: "factory", kind: "shelf", sortOrder: 0 },
++        { id: team, parentId: null, name: "안재훈 팀", site: "workteam", kind: "zone", sortOrder: 0 },
++        { id: box, parentId: team, name: "공구함1", site: "workteam", kind: "shelf", sortOrder: 0 },
++    ];
++    const options = api.buildTransferEndpointOptions(locations);
++    assert.ok(options.some((o) => o.value === "factory_all" && !o.asDestination));
++    assert.ok(options.some((o) => o.value === "unlocated" && o.asDestination));
++    assert.ok(options.some((o) => o.label.includes("A-01-01")));
++    assert.ok(options.some((o) => o.label === "안재훈 팀"));
++    assert.ok(options.some((o) => o.label.includes("공구함1")));
++});
++
++test("stockMatchesFromEndpoint respects factory all and team scope", async () => {
++    const api = await loadModule();
++    const team = "t1";
++    const box = "b1";
++    const locations = [
++        { id: team, parentId: null, name: "안재훈 팀", site: "workteam", kind: "zone", sortOrder: 0 },
++        { id: box, parentId: team, name: "공구함1", site: "workteam", kind: "shelf", sortOrder: 0 },
++        { id: "s1", parentId: null, name: "A", site: "factory", kind: "shelf", sortOrder: 0 },
++    ];
++    const factoryStock = {
++        id: "1",
++        locationId: "s1",
++        locationSite: "factory",
++        slotCode: "",
++        quantity: 3,
++    };
++    const teamStock = {
++        id: "2",
++        locationId: box,
++        locationSite: "workteam",
++        slotCode: "",
++        quantity: 2,
++    };
++    assert.equal(
++        api.stockMatchesFromEndpoint(factoryStock, "factory", { kind: "factory_all" }, locations),
++        true
++    );
++    assert.equal(
++        api.stockMatchesFromEndpoint(teamStock, "factory", { kind: "factory_all" }, locations),
++        false
++    );
++    assert.equal(
++        api.stockMatchesFromEndpoint(teamStock, "factory", { kind: "team_scope", teamId: team }, locations),
++        true
++    );
++});
++
++test("resolveDestination rejects factory_all", async () => {
++    const api = await loadModule();
++    assert.equal(api.resolveDestination({ kind: "factory_all" }), null);
++    assert.deepEqual(api.resolveDestination({ kind: "unlocated" }), {
++        locationId: null,
++        scope: "unlocated",
++    });
++});
++
++test("cart line key uses item and stock not item alone", () => {
++    const guide = readFileSync("inventory-phase3-api-guide.md", "utf8");
++    assert.match(guide, /fromStockId/);
++    assert.match(guide, /itemId/);
++    const hook = readFileSync(
++        "src/pages/Materials/inventory/transfer/useInventoryTransferCart.ts",
++        "utf8"
++    );
++    assert.match(hook, /\$\{itemId\}\|\$\{fromStockId\}/);
++});
++
++test("phase3 transfer source files exist", () => {
++    for (const f of [
++        "src/pages/Materials/inventory/transfer/useInventoryTransferCart.ts",
++        "src/pages/Materials/inventory/transfer/InventoryTransferBar.tsx",
++        "src/pages/Materials/inventory/transfer/InventoryTransferCart.tsx",
++        "src/pages/Materials/inventory/transfer/InventoryTransferCartItem.tsx",
++        "src/pages/Materials/inventory/transfer/InventoryTransferConfirmModal.tsx",
++        "src/pages/Materials/MaterialStatusPage.tsx",
++    ]) {
++        assert.ok(readFileSync(f, "utf8").length > 100, f);
++    }
++});
++
++void pathToFileURL;
+diff --git a/tests/inventory-phase3-fix-cart.test.cjs b/tests/inventory-phase3-fix-cart.test.cjs
+new file mode 100644
+index 0000000..1e6772d
+--- /dev/null
++++ b/tests/inventory-phase3-fix-cart.test.cjs
+@@ -0,0 +1,338 @@
++/**
++ * Phase3 fix: 장바구니 상태·이벤트 검증 (mock, 실 DB 쓰기 없음)
++ * node --test tests/inventory-phase3-fix-cart.test.cjs
++ *
++ * 결과 구분: pass / fail / skip(미실행)
++ */
++const { test, describe } = require("node:test");
++const assert = require("node:assert/strict");
++const { build } = require("esbuild");
++const { join } = require("node:path");
++const { pathToFileURL } = require("node:url");
++
++async function loadCartUtils() {
++    const entry = join(
++        process.cwd(),
++        "src/pages/Materials/inventory/transfer/useInventoryTransferCart.ts"
++    );
++    const result = await build({
++        entryPoints: [entry],
++        bundle: true,
++        platform: "node",
++        format: "cjs",
++        write: false,
++        plugins: [
++            {
++                name: "stub-react-and-api",
++                setup(b) {
++                    b.onResolve({ filter: /^react$/ }, () => ({
++                        path: "react-stub",
++                        namespace: "stub",
++                    }));
++                    b.onResolve({ filter: /inventoryApi$/ }, () => ({
++                        path: "inventoryApi-stub",
++                        namespace: "stub",
++                    }));
++                    b.onResolve({ filter: /^\.\/transferEndpoints$/ }, () => ({
++                        path: join(
++                            process.cwd(),
++                            "src/pages/Materials/inventory/transfer/transferEndpoints.ts"
++                        ),
++                    }));
++                    b.onLoad({ filter: /.*/, namespace: "stub" }, (args) => {
++                        if (args.path === "react-stub") {
++                            return {
++                                contents: `
++                  function useState(init){ return [typeof init==='function'?init():init, ()=>{}]; }
++                  function useRef(v){ return { current: v }; }
++                  function useCallback(fn){ return fn; }
++                  function useMemo(fn){ return fn(); }
++                  module.exports = { useState, useRef, useCallback, useMemo };
++                `,
++                                loader: "js",
++                            };
++                        }
++                        return {
++                            contents: `
++                module.exports = {
++                  inventorySiteLabel: (s) => (s === "factory" ? "공장" : "작업팀"),
++                  inventoryLocationTeamRoot: (locations, id) => {
++                    if (!id) return null;
++                    const byId = new Map(locations.map((l) => [l.id, l]));
++                    let cur = byId.get(id);
++                    if (!cur || cur.site !== "workteam") return null;
++                    while (cur.parentId) {
++                      const p = byId.get(cur.parentId);
++                      if (!p || p.site !== "workteam") break;
++                      cur = p;
++                    }
++                    return cur.id;
++                  },
++                  inventoryStockRef: (s) => ({ revision: s.revision ?? 1 }),
++                  inferInventoryTransferType: () => "outbound",
++                  confirmInventoryTransfer: async () => { throw new Error("real rpc blocked"); },
++                  returnInventoryTransfer: async () => { throw new Error("real rpc blocked"); },
++                  fetchInventoryItemDetail: async () => { throw new Error("real detail blocked"); },
++                };
++              `,
++                            loader: "js",
++                        };
++                    });
++                },
++            },
++        ],
++    });
++    const mod = { exports: {} };
++    // eslint-disable-next-line no-new-func
++    new Function("module", "exports", "require", result.outputFiles[0].text)(
++        mod,
++        mod.exports,
++        require
++    );
++    return mod.exports;
++}
++
++async function loadEndpoints() {
++    const entry = join(
++        process.cwd(),
++        "src/pages/Materials/inventory/transfer/transferEndpoints.ts"
++    );
++    const result = await build({
++        entryPoints: [entry],
++        bundle: true,
++        platform: "node",
++        format: "cjs",
++        write: false,
++        plugins: [
++            {
++                name: "stub-api",
++                setup(b) {
++                    b.onResolve({ filter: /inventoryApi$/ }, () => ({
++                        path: "inventoryApi-stub",
++                        namespace: "stub",
++                    }));
++                    b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
++                        contents: `
++              module.exports = {
++                inventorySiteLabel: (s) => (s === "factory" ? "공장" : "작업팀"),
++                inventoryLocationTeamRoot: (locations, id) => {
++                  if (!id) return null;
++                  const byId = new Map(locations.map((l) => [l.id, l]));
++                  let cur = byId.get(id);
++                  if (!cur || cur.site !== "workteam") return null;
++                  while (cur.parentId) {
++                    const p = byId.get(cur.parentId);
++                    if (!p || p.site !== "workteam") break;
++                    cur = p;
++                  }
++                  return cur.id;
++                },
++              };
++            `,
++                        loader: "js",
++                    }));
++                },
++            },
++        ],
++    });
++    const mod = { exports: {} };
++    // eslint-disable-next-line no-new-func
++    new Function("module", "exports", "require", result.outputFiles[0].text)(
++        mod,
++        mod.exports,
++        require
++    );
++    return mod.exports;
++}
++
++describe("summarizeCart / trimNum / qty draft", () => {
++    test("unique itemId 품목 수 + 복수 위치 라벨", async () => {
++        const api = await loadCartUtils();
++        const lines = [
++            {
++                key: "a|s1",
++                itemId: "a",
++                fromStockId: "s1",
++                unit: "EA",
++                quantity: 2,
++                fromLocationId: "L1",
++                fromSlotCode: "",
++            },
++            {
++                key: "a|s2",
++                itemId: "a",
++                fromStockId: "s2",
++                unit: "EA",
++                quantity: 3,
++                fromLocationId: "L2",
++                fromSlotCode: "",
++            },
++        ];
++        const summary = api.summarizeCart(lines);
++        assert.equal(summary.itemCount, 1);
++        assert.equal(summary.locationCount, 2);
++        assert.equal(summary.lineCount, 2);
++        assert.match(summary.label, /1품목/);
++        assert.match(summary.label, /2개 위치/);
++        assert.match(summary.label, /5 EA/);
++    });
++
++    test("서로 다른 단위 각각 합산 + 소수점 정리", async () => {
++        const api = await loadCartUtils();
++        const lines = [
++            {
++                key: "a|s1",
++                itemId: "a",
++                fromStockId: "s1",
++                unit: "EA",
++                quantity: 1,
++                fromLocationId: "L1",
++                fromSlotCode: "",
++            },
++            {
++                key: "b|s2",
++                itemId: "b",
++                fromStockId: "s2",
++                unit: "kg",
++                quantity: 0.1 + 0.2,
++                fromLocationId: "L1",
++                fromSlotCode: "",
++            },
++        ];
++        const summary = api.summarizeCart(lines);
++        assert.equal(summary.itemCount, 2);
++        const kg = summary.byUnit.find((u) => u.unit === "kg");
++        assert.ok(kg);
++        assert.equal(api.trimNum(kg.quantity), "0.3");
++        assert.doesNotMatch(summary.label, /0\.30000000000000004/);
++    });
++
++    test("trimNum 실제 정리", async () => {
++        const api = await loadCartUtils();
++        assert.equal(api.trimNum(0.1 + 0.2), "0.3");
++        assert.equal(api.trimNum(1), "1");
++        assert.equal(api.trimNum(1.5), "1.5");
++    });
++
++    test("EA 정수만, 소수 단위 draft 허용", async () => {
++        const api = await loadCartUtils();
++        assert.equal(api.parseQty("1.5", "EA"), null);
++        assert.equal(api.parseQty("2", "EA"), 2);
++        assert.equal(api.isQtyDraftAllowed("", "kg"), true);
++        assert.equal(api.isQtyDraftAllowed("0.", "kg"), true);
++        assert.equal(api.isQtyDraftAllowed("0.05", "kg"), true);
++        assert.equal(api.parseQty("0.05", "kg"), 0.05);
++        assert.equal(api.parseQty("0.", "kg"), null);
++        assert.equal(api.isQtyDraftAllowed("1.5", "EA"), false);
++    });
++});
++
++describe("request fingerprint", () => {
++    test("동일 요청 fingerprint 동일, 수량 변경 시 다름", async () => {
++        const api = await loadCartUtils();
++        const base = {
++            from: { kind: "location", locationId: "L1" },
++            to: { kind: "location", locationId: "T1" },
++            toSlotCode: "",
++            memo: "",
++            lines: [
++                {
++                    fromStockId: "s1",
++                    itemId: "i1",
++                    expectedRevision: 1,
++                    quantity: 1,
++                    fromLocationId: "L1",
++                    fromSlotCode: "",
++                },
++            ],
++        };
++        const a = api.buildRequestFingerprint(base);
++        const b = api.buildRequestFingerprint(base);
++        assert.equal(a, b);
++        const c = api.buildRequestFingerprint({
++            ...base,
++            lines: [{ ...base.lines[0], quantity: 2 }],
++        });
++        assert.notEqual(a, c);
++        const d = api.buildRequestFingerprint({ ...base, memo: "x" });
++        assert.notEqual(a, d);
++    });
++});
++
++describe("factory_all vs unlocated", () => {
++    test("공장 전체와 위치 미지정 필터 구분", async () => {
++        const api = await loadEndpoints();
++        const locations = [
++            { id: "f", parentId: null, name: "공장", site: "factory", kind: "zone", sortOrder: 0 },
++            { id: "s", parentId: "f", name: "A-01-01", site: "factory", kind: "shelf", sortOrder: 0 },
++        ];
++        const located = {
++            id: "1",
++            locationId: "s",
++            locationSite: "factory",
++            slotCode: "",
++            quantity: 3,
++        };
++        const unlocated = {
++            id: "2",
++            locationId: null,
++            locationSite: "factory",
++            slotCode: "",
++            quantity: 2,
++        };
++        assert.equal(
++            api.stockMatchesFromEndpoint(located, "factory", { kind: "factory_all" }, locations),
++            true
++        );
++        assert.equal(
++            api.stockMatchesFromEndpoint(unlocated, "factory", { kind: "factory_all" }, locations),
++            true
++        );
++        assert.equal(
++            api.stockMatchesFromEndpoint(located, "factory", { kind: "unlocated" }, locations),
++            false
++        );
++        assert.equal(
++            api.stockMatchesFromEndpoint(unlocated, "factory", { kind: "unlocated" }, locations),
++            true
++        );
++    });
++});
++
++describe("소스 가드 (동작 계약)", () => {
++    test("swap 확인 문구·장바구니 초기화·fingerprint·submitLock 존재", () => {
++        const fs = require("node:fs");
++        const hook = fs.readFileSync(
++            "src/pages/Materials/inventory/transfer/useInventoryTransferCart.ts",
++            "utf8"
++        );
++        assert.match(hook, /requestSwap/);
++        assert.match(hook, /confirmSwap/);
++        assert.match(hook, /buildRequestFingerprint/);
++        assert.match(hook, /submitLock/);
++        assert.match(hook, /ambiguousPending/);
++        assert.match(hook, /pendingRevision/);
++        assert.match(hook, /refreshLineErrors/);
++        assert.match(hook, /generationRef/);
++        assert.match(hook, /addingStockIds/);
++
++        const page = fs.readFileSync("src/pages/Materials/MaterialStatusPage.tsx", "utf8");
++        assert.match(page, /출발지와 도착지를 변경하면 선택한 품목이 초기화됩니다/);
++        assert.match(page, /onSwapRequest/);
++        assert.match(page, /readWindowFixture/);
++        assert.match(page, /__RTB_INVENTORY_RPC_MOCK__/);
++        assert.match(page, /toSlotCode/);
++        assert.match(page, /목록 새로고침에 실패했습니다/);
++
++        const preview = fs.readFileSync(
++            "src/pages/Materials/inventory/transfer/InventoryTransferPreviewPage.tsx",
++            "utf8"
++        );
++        assert.doesNotMatch(preview, /필터 영역 생략|mock DB 미연결|테스트용 화면 전환/);
++        assert.match(preview, /MaterialStatusPage/);
++        assert.match(preview, /__RTB_INVENTORY_FIXTURE__/);
++    });
++});
++
++void pathToFileURL;
++void describe;

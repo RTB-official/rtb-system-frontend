@@ -1,0 +1,2780 @@
+diff --git a/src/lib/inventoryApi.ts b/src/lib/inventoryApi.ts
+index 148b181..a33e1d8 100644
+--- a/src/lib/inventoryApi.ts
++++ b/src/lib/inventoryApi.ts
+@@ -2000,16 +2000,15 @@ function mapRawItem(row: RawItem, signedByPath: Map<string, string>): InventoryI
+         };
+     });
+     const totalQuantity = stocks.reduce((sum, s) => sum + s.quantity, 0);
+-    const hasUnlocated =
+-        stocks.length === 0 || stocks.some((s) => s.quantity > 0 && !s.locationId);
++    const hasUnlocated = stocks.some((s) => s.quantity > 0 && !s.locationId);
+     const minQuantity = toNumber(row.min_quantity);
+     const finalStatus = computeItemStatus(totalQuantity, minQuantity, hasUnlocated);
+ 
+     const site = normalizeInventorySite(row.site);
+     const primaryStock =
+-        stocks.find((s) => s.locationId) ?? stocks[0] ?? null;
++        stocks.find((s) => s.quantity > 0 && s.locationId) ?? stocks.find((s) => s.quantity > 0);
+     const primary = formatInventoryPrimaryLocationLabel(
+-        site,
++        primaryStock?.locationSite ?? site,
+         primaryStock?.locationId ? primaryStock.locationName : null,
+         primaryStock?.locationId ? primaryStock.slotCode : ""
+     );
+@@ -2033,7 +2032,7 @@ function mapRawItem(row: RawItem, signedByPath: Map<string, string>): InventoryI
+         updatedAt: row.updated_at,
+         updatedAtLabel: formatDateLabel(row.updated_at),
+         totalQuantity,
+-        hasUnlocated: stocks.some((s) => !s.locationId) || stocks.length === 0,
++        hasUnlocated,
+         primaryLocationLabel: primary,
+         status: finalStatus,
+         thumbUrl: thumbPath ? signedByPath.get(thumbPath) ?? null : null,
+@@ -2097,7 +2096,7 @@ export function inventoryStockBelongsToSite(
+     itemSite: InventorySite,
+     site: InventorySite
+ ): boolean {
+-    if (stock.locationId) return (stock.locationSite ?? itemSite) === site;
++    if (stock.locationId) return stock.locationSite === site;
+     return itemSite === site;
+ }
+ 
+@@ -2105,9 +2104,34 @@ export function inventoryStockBelongsToSite(
+ export function filterInventoryItems(
+     source: InventoryItemListRow[],
+     categories: InventoryCategory[],
+-    filters: InventoryListFilters
++    filters: InventoryListFilters,
++    locations: InventoryLocation[] = []
+ ): InventoryItemListRow[] {
+-    let items = source;
++    const selected = filters.locationId
++        ? new Set([filters.locationId, ...collectInventoryLocationDescendantIds(locations, filters.locationId)])
++        : null;
++    // Project onto the requested bins before search, status and counts. Retain
++    // genuinely empty items only on their registration site (no location filter).
++    let items = source.flatMap((item) => {
++        const positive = item.stocks.filter((s) => s.quantity > 0);
++        const stocks = positive.filter((s) =>
++            (!filters.site || inventoryStockBelongsToSite(s, item.site, filters.site)) &&
++            (!selected || (s.locationId && selected.has(s.locationId)))
++        );
++        if (!stocks.length && (positive.length || selected || (filters.site && item.site !== filters.site))) {
++            return [];
++        }
++        const totalQuantity = stocks.reduce((sum, s) => sum + s.quantity, 0);
++        const hasUnlocated = stocks.some((s) => !s.locationId);
++        const primary = stocks.find((s) => s.locationId) ?? stocks[0];
++        return [{
++            ...item, stocks, totalQuantity, hasUnlocated,
++            primaryLocationLabel: formatInventoryPrimaryLocationLabel(
++                primary?.locationSite ?? item.site, primary?.locationName, primary?.slotCode
++            ),
++            status: computeItemStatus(totalQuantity, item.minQuantity, hasUnlocated),
++        }];
++    });
+     const search = filters.search?.trim();
+     if (search) {
+         const flat = flattenInventoryCategories(categories);
+@@ -2201,11 +2225,6 @@ export function filterInventoryItems(
+         const ids = new Set(getInventoryCategoryDescendantIds(categories, filters.categoryId));
+         items = items.filter((item) => item.categoryId != null && ids.has(item.categoryId));
+     }
+-    if (filters.locationId) {
+-        items = items.filter((item) =>
+-            item.stocks.some((s) => s.locationId === filters.locationId)
+-        );
+-    }
+     if (filters.status && filters.status !== "all") {
+         items = items.filter((item) => item.status === filters.status);
+     }
+@@ -2259,7 +2278,7 @@ export function expandInventoryItemsByStock(
+ 
+             const rowSite = stock.locationSite ?? item.site;
+             const located = !!stock.locationId;
+-            const status: InventoryItemStatus = !located
++            const status: InventoryItemStatus = !located && stock.quantity > 0
+                 ? "unlocated"
+                 : item.totalQuantity <= item.minQuantity
+                   ? "low"
+@@ -2316,7 +2335,7 @@ export function mergeInventoryStockListRows(
+ 
+ export async function fetchInventoryItems(
+     filters: InventoryListFilters = {},
+-    options: { categories?: InventoryCategory[] } = {}
++    options: { categories?: InventoryCategory[]; locations?: InventoryLocation[] } = {}
+ ): Promise<InventoryItemListRow[]> {
+     // 자재 조회와 카테고리 조회를 동시에
+     const [rows, categories] = await Promise.all([
+@@ -2362,34 +2381,8 @@ export async function fetchInventoryItems(
+         };
+     });
+ 
+-    const filtered = filterInventoryItems(items, categories, filters);
+-    if (!filters.site) return filtered;
+-    // 선택한 사이트에 실제 재고(또는 미지정+품목 site)가 있는 품목만 남긴다.
+-    return filtered
+-        .map((item) => ({
+-            ...item,
+-            stocks: item.stocks.filter((s) =>
+-                inventoryStockBelongsToSite(s, item.site, filters.site!)
+-            ),
+-        }))
+-        .filter((item) => {
+-            if (item.stocks.length > 0) return true;
+-            // 재고 행이 전혀 없으면 품목 등록 site 기준으로만 표시
+-            return item.site === filters.site;
+-        })
+-        .map((item) => {
+-            const totalQuantity = item.stocks.reduce((sum, s) => sum + s.quantity, 0);
+-            const hasUnlocated =
+-                item.stocks.length === 0 ||
+-                item.stocks.some((s) => s.quantity > 0 && !s.locationId);
+-            return {
+-                ...item,
+-                totalQuantity,
+-                hasUnlocated:
+-                    item.stocks.some((s) => !s.locationId) || item.stocks.length === 0,
+-                status: computeItemStatus(totalQuantity, item.minQuantity, hasUnlocated),
+-            };
+-        });
++    const locations = options.locations ?? (filters.locationId ? await fetchInventoryLocations() : []);
++    return filterInventoryItems(items, categories, filters, locations);
+ }
+ 
+ /** 목록·카테고리로 통계 계산 (추가 조회 없음) */
+@@ -2833,9 +2826,13 @@ export async function confirmInventoryTransfer(input: {
+ 
+ export async function returnInventoryTransfer(input: {
+     requestId: string;
+-    toLocationId: string;
++    toLocationId: string | null;
+     lines: Array<{
+-        originalLineId: string;
++        /** 생략하면 서버에서 해당 칸의 원반출을 FIFO로 배분한다. */
++        originalLineId?: string;
++        itemId?: string;
++        fromLocationId?: string | null;
++        fromSlotCode?: string;
+         fromStockId: string;
+         expectedRevision: number;
+         quantity: number;
+@@ -2847,7 +2844,10 @@ export async function returnInventoryTransfer(input: {
+         p_request_id: input.requestId,
+         p_to_location_id: input.toLocationId,
+         p_lines: input.lines.map((line) => ({
+-            original_line_id: line.originalLineId,
++            original_line_id: line.originalLineId ?? null,
++            item_id: line.itemId,
++            from_location_id: line.fromLocationId,
++            from_slot_code: line.fromSlotCode,
+             from_stock_id: line.fromStockId,
+             expected_revision: line.expectedRevision,
+             quantity: line.quantity,
+@@ -2863,6 +2863,8 @@ export async function returnInventoryTransfer(input: {
+ /** 간편 위치이동 1건 → 이동전표 1건 */
+ export async function confirmInventoryStockLocationMove(input: {
+     itemId: string;
++    itemSite?: InventorySite;
++    requestId?: string;
+     source: InventoryStock;
+     targetLocationId: string | null;
+     targetSite: InventorySite;
+@@ -2870,11 +2872,9 @@ export async function confirmInventoryStockLocationMove(input: {
+     locations: InventoryLocation[];
+     memo?: string;
+ }): Promise<InventoryTransferResult> {
+-    const fromSite = input.source.locationSite ?? (
+-        input.source.locationId
+-            ? input.locations.find((l) => l.id === input.source.locationId)?.site
+-            : null
+-    );
++    const fromSite = input.source.locationId
++        ? input.source.locationSite ?? input.locations.find((l) => l.id === input.source.locationId)?.site
++        : input.itemSite ?? input.source.locationSite;
+     if (!fromSite) throw new Error("출발 사이트를 확인할 수 없습니다.");
+     const toSite = input.targetLocationId
+         ? input.locations.find((l) => l.id === input.targetLocationId)?.site
+@@ -2891,23 +2891,30 @@ export async function confirmInventoryStockLocationMove(input: {
+     if (toScope === "unlocated" && toSite !== "factory") {
+         throw new Error("작업팀은 위치 미지정을 사용할 수 없습니다.");
+     }
++    const requestId = input.requestId ?? crypto.randomUUID();
++    const line = {
++        fromStockId: input.source.id,
++        itemId: input.itemId,
++        expectedRevision: inventoryStockRef(input.source).revision,
++        fromLocationId: input.source.locationId,
++        fromSlotCode: input.source.slotCode,
++        toLocationId: input.targetLocationId,
++        toSlotCode: "",
++        quantity: input.quantity,
++    };
++    if (transferType === "inbound") {
++        return returnInventoryTransfer({
++            requestId, toLocationId: input.targetLocationId, memo: input.memo, lines: [line],
++        });
++    }
+     return confirmInventoryTransfer({
+-        requestId: crypto.randomUUID(),
++        requestId,
+         transferType,
+         fromScope,
+         fromLocationId: input.source.locationId,
+         toScope,
+         toLocationId: input.targetLocationId,
+         memo: input.memo,
+-        lines: [{
+-            fromStockId: input.source.id,
+-            itemId: input.itemId,
+-            expectedRevision: inventoryStockRef(input.source).revision,
+-            fromLocationId: input.source.locationId,
+-            fromSlotCode: input.source.slotCode,
+-            toLocationId: input.targetLocationId,
+-            toSlotCode: "",
+-            quantity: input.quantity,
+-        }],
++        lines: [line],
+     });
+ }
+diff --git a/src/pages/Materials/MaterialStatusPage.tsx b/src/pages/Materials/MaterialStatusPage.tsx
+index d01c286..561e374 100644
+--- a/src/pages/Materials/MaterialStatusPage.tsx
++++ b/src/pages/Materials/MaterialStatusPage.tsx
+@@ -32,19 +32,6 @@ import InventoryItemSidePanel from "./inventory/InventoryItemSidePanel";
+ import InventoryMasterManageSidePanel from "./inventory/InventoryMasterManageSidePanel";
+ import InventoryStatusFilterBar from "./inventory/InventoryStatusFilterBar";
+ 
+-function collectLocationIdsWithDescendants(
+-    locations: InventoryLocation[],
+-    locationId: string
+-): string[] {
+-    const children = locations.filter((l) => l.parentId === locationId);
+-    return [
+-        locationId,
+-        ...children.flatMap((child) =>
+-            collectLocationIdsWithDescendants(locations, child.id)
+-        ),
+-    ];
+-}
+-
+ const PAGE_SIZE = 12;
+ const SEARCH_DEBOUNCE_MS = 300;
+ 
+@@ -138,34 +125,10 @@ export default function MaterialStatusPage() {
+         let filtered = filterInventoryItems(allItems, categories, {
+             search: debouncedSearch,
+             categoryId: categoryFilter || null,
+-            locationId: null,
++            locationId: locationFilter || null,
++            site: locationFilter ? undefined : locationSiteFilter || undefined,
+             status: "all",
+-        });
+-        if (locationFilter) {
+-            const locIds = new Set(
+-                collectLocationIdsWithDescendants(allLocations, locationFilter)
+-            );
+-            filtered = filtered.filter((item) =>
+-                item.stocks.some(
+-                    (s) => s.locationId != null && locIds.has(s.locationId)
+-                )
+-            );
+-        } else if (locationSiteFilter) {
+-            const siteLocIds = new Set(
+-                allLocations
+-                    .filter((l) => l.site === locationSiteFilter)
+-                    .map((l) => l.id)
+-            );
+-            filtered = filtered.filter((item) =>
+-                item.stocks.some((s) => {
+-                    const site = s.locationSite ?? item.site;
+-                    if (s.locationId != null && siteLocIds.has(s.locationId)) {
+-                        return true;
+-                    }
+-                    return !s.locationId && site === locationSiteFilter;
+-                })
+-            );
+-        }
++        }, allLocations);
+         if (statusFilters.length > 0) {
+             filtered = filtered.filter((item) =>
+                 statusFilters.includes(item.status)
+@@ -206,12 +169,12 @@ export default function MaterialStatusPage() {
+ 
+     const itemCountByCategoryId = useMemo(() => {
+         const map = new Map<string, number>();
+-        for (const item of allItems) {
++        for (const item of items) {
+             if (!item.categoryId) continue;
+             map.set(item.categoryId, (map.get(item.categoryId) ?? 0) + 1);
+         }
+         return map;
+-    }, [allItems]);
++    }, [items]);
+ 
+     const itemCountByLocationId = useMemo(() => {
+         const map = new Map<string, number>();
+diff --git a/src/pages/Materials/inventory/InventoryItemForm.tsx b/src/pages/Materials/inventory/InventoryItemForm.tsx
+index e8e5c80..13f3826 100644
+--- a/src/pages/Materials/inventory/InventoryItemForm.tsx
++++ b/src/pages/Materials/inventory/InventoryItemForm.tsx
+@@ -1118,11 +1118,11 @@ export default function InventoryItemForm({
+                                                         setFieldValue(field, e.target.value)
+                                                     }
+                                                     placeholder={field.label}
+-                                                    disabled={disabled}
++                                                    disabled={disabled || editing}
+                                                     className="h-full w-full rounded-xl border border-gray-200 bg-white px-4 pr-12 text-base text-gray-900 placeholder:text-gray-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:opacity-50"
+                                                 />
+                                                 <QuantityStepperButtons
+-                                                    disabled={disabled}
++                                                    disabled={disabled || editing}
+                                                     onIncrement={() => {
+                                                         const parsed =
+                                                             parseInventoryQuantity(fieldValue);
+@@ -1310,13 +1310,18 @@ export default function InventoryItemForm({
+                         type="button"
+                         variant="ghost"
+                         size="sm"
+-                        disabled={disabled}
++                        disabled={disabled || editing}
+                         icon={<IconPlus className="w-4 h-4" />}
+                         onClick={addStock}
+                     >
+                         위치 추가
+                     </Button>
+                 </div>
++                {editing && (
++                    <p className="mb-2 text-sm text-gray-500">
++                        재고 수량과 위치는 읽기 전용입니다. 이동하려면 상세 화면의 위치 배지를 선택하세요.
++                    </p>
++                )}
+                 <div className="flex flex-col gap-3">
+                     {values.stocks.map((stock, index) => (
+                         <div key={stock.key} className="flex items-start gap-2">
+@@ -1325,7 +1330,7 @@ export default function InventoryItemForm({
+                                 value={stock.locationId}
+                                 site={stock.site ?? preferredLocationSite}
+                                 preferredSite={preferredLocationSite}
+-                                disabled={disabled}
++                                disabled={disabled || editing}
+                                 onSiteChange={(nextSite) =>
+                                     updateStock(index, {
+                                         site: nextSite,
+@@ -1345,7 +1350,7 @@ export default function InventoryItemForm({
+                                     });
+                                 }}
+                             />
+-                            {values.stocks.length > 1 && (
++                            {!editing && values.stocks.length > 1 && (
+                                 <button
+                                     type="button"
+                                     className="mt-2 shrink-0 px-1 text-xs text-red-500 disabled:opacity-50"
+diff --git a/src/pages/Materials/inventory/InventoryItemSidePanel.tsx b/src/pages/Materials/inventory/InventoryItemSidePanel.tsx
+index 653165f..c35f8bf 100644
+--- a/src/pages/Materials/inventory/InventoryItemSidePanel.tsx
++++ b/src/pages/Materials/inventory/InventoryItemSidePanel.tsx
+@@ -14,7 +14,6 @@ import {
+     confirmInventoryStockLocationMove,
+     createInventoryItem,
+     deleteInventoryItem,
+-    editInventoryStocks,
+     fetchInventoryItemDetail,
+     flattenInventoryCategories,
+     formatInventoryPrimaryLocationLabel,
+@@ -23,7 +22,6 @@ import {
+     getInventoryDateDdayWarnDays,
+     inventoryStatusLabel,
+     inventoryStockBelongsToSite,
+-    inventoryStockRef,
+     isInventoryDateDdayField,
+     isInventoryDateFormField,
+     isInventoryQuantityFormField,
+@@ -165,6 +163,7 @@ export default function InventoryItemSidePanel({
+     >(null);
+     const [locationMoving, setLocationMoving] = useState(false);
+     const wasCreateModeRef = useRef(false);
++    const pendingMove = useRef<{ key: string; requestId: string } | null>(null);
+     const pickingFileRef = useRef(false);
+     const pickingFileTimerRef = useRef<number | null>(null);
+     const categoryManageRef = useRef<InventoryMasterManageHandle>(null);
+@@ -281,8 +280,8 @@ export default function InventoryItemSidePanel({
+             .then((next) => {
+                 if (cancelled) return;
+                 const visibleOnSite =
+-                    next.site === site ||
+-                    next.stocks.some((s) => inventoryStockBelongsToSite(s, next.site, site));
++                    (next.totalQuantity === 0 && next.site === site) ||
++                    next.stocks.some((s) => s.quantity > 0 && inventoryStockBelongsToSite(s, next.site, site));
+                 if (!visibleOnSite) {
+                     showErrorRef.current("이 화면에 표시할 재고가 없는 자재입니다.");
+                     onCloseRef.current();
+@@ -355,7 +354,14 @@ export default function InventoryItemSidePanel({
+     const refreshAfterWrite = async (id: string) => {
+         onChanged();
+         try {
+-            setDetail(await fetchInventoryItemDetail(id, categories.length ? { categories } : {}));
++            const next = await fetchInventoryItemDetail(id, categories.length ? { categories } : {});
++            if (next.totalQuantity > 0 && !next.stocks.some((s) =>
++                s.quantity > 0 && inventoryStockBelongsToSite(s, next.site, site)
++            )) {
++                onClose();
++                return;
++            }
++            setDetail(next);
+         } catch {
+             onClose();
+             throw new Error("저장은 완료됐지만 상세 조회에 실패했습니다. 목록을 새로고침해 주세요.");
+@@ -455,6 +461,9 @@ export default function InventoryItemSidePanel({
+ 
+             if (!detail) return;
+             const changes = buildInventoryStockChanges(detail, form.stocks, form.removedStockIds);
++            if (changes.length) {
++                throw new Error("기본정보 저장으로 재고를 조정할 수 없습니다. 이동은 위치 바로 변경을 이용해 주세요.");
++            }
+             const patch = buildInventoryInfoPatch(detail, {
+                 name: form.name, spec, categoryId: form.categoryId || null,
+                 minQuantity: Number(form.minQuantity) || 0, note: form.note, formData,
+@@ -480,12 +489,6 @@ export default function InventoryItemSidePanel({
+         }
+     };
+ 
+-    const canDeleteOnlyFocusedStock =
+-        !!focusStockId &&
+-        !!detail &&
+-        detail.stocks.length > 1 &&
+-        detail.stocks.some((s) => s.id === focusStockId);
+-
+     const handleDelete = async () => {
+         if (!detail) return;
+         setDeleting(true);
+@@ -493,17 +496,12 @@ export default function InventoryItemSidePanel({
+             if (focusStockId && !detail.stocks.some((s) => s.id === focusStockId)) {
+                 throw new Error("선택한 위치의 재고가 변경되었습니다. 목록을 새로고침해 주세요.");
+             }
+-            // 목록에서 특정 위치 행으로 연 경우: 그 위치 재고만 제거하고 다른 위치는 유지
+-            if (canDeleteOnlyFocusedStock && focusStockId) {
+-                const stock = detail.stocks.find((s) => s.id === focusStockId);
+-                if (!stock) throw new Error("재고를 다시 확인해 주세요.");
+-                await editInventoryStocks(detail.id, [{ op: "remove", ...inventoryStockRef(stock) }]);
+-                showSuccess("해당 위치 재고가 삭제되었습니다.");
+-            } else {
+-                const warning = await deleteInventoryItem(detail.id, detail.revision);
+-                if (warning) showError(warning);
+-                else showSuccess("삭제되었습니다.");
++            if (detail.totalQuantity > 0) {
++                throw new Error("재고가 남은 자재는 삭제할 수 없습니다.");
+             }
++            const warning = await deleteInventoryItem(detail.id, detail.revision);
++            if (warning) showError(warning);
++            else showSuccess("삭제되었습니다.");
+             setDeleteOpen(false);
+             onChanged();
+             onClose();
+@@ -528,14 +526,22 @@ export default function InventoryItemSidePanel({
+         }
+         setLocationMoving(true);
+         try {
++            const key = JSON.stringify([detail.id, source.id, source.revision, change.site,
++                change.location_id, change.quantity]);
++            if (pendingMove.current?.key !== key) {
++                pendingMove.current = { key, requestId: crypto.randomUUID() };
++            }
+             await confirmInventoryStockLocationMove({
++                requestId: pendingMove.current.requestId,
+                 itemId: detail.id,
++                itemSite: detail.site,
+                 source,
+                 targetLocationId: change.location_id,
+                 targetSite: change.site,
+                 quantity: change.quantity,
+                 locations,
+             });
++            pendingMove.current = null;
+             setLocationPopoverStockId(null);
+             await refreshAfterWrite(detail.id);
+             showSuccess("위치가 변경되었습니다.");
+@@ -558,12 +564,14 @@ export default function InventoryItemSidePanel({
+     const detailStocksForHeader = (() => {
+         if (!detail) return [];
+         if (detail.stocks.length === 0) return [];
++        const visible = detail.stocks.filter((s) => s.quantity > 0 && inventoryStockBelongsToSite(s, detail.site, site));
+         if (focusStockId) {
+-            const focused = detail.stocks.filter((s) => s.id === focusStockId);
++            const focused = visible.filter((s) => s.id === focusStockId);
+             if (focused.length > 0) return focused;
+         }
+-        return detail.stocks;
++        return visible;
+     })();
++    const selectedQuantity = detailStocksForHeader.reduce((sum, s) => sum + s.quantity, 0);
+ 
+     const headerLocationBadges = showForm
+         ? form.stocks.map((stock) =>
+@@ -588,13 +596,7 @@ export default function InventoryItemSidePanel({
+                         detail.site
+                     );
+                 })
+-              : [
+-                    formatInventoryStockLocationBadge(
+-                        { locationId: "", site: detail.site },
+-                        locations,
+-                        detail.site
+-                    ),
+-                ]
++              : []
+           : [];
+ 
+     const liveFormStatus = (() => {
+@@ -604,9 +606,7 @@ export default function InventoryItemSidePanel({
+             0
+         );
+         const minQty = Number(form.minQuantity) || 0;
+-        const hasUnlocated =
+-            form.stocks.length === 0 ||
+-            form.stocks.some((s) => !s.locationId);
++        const hasUnlocated = form.stocks.some((s) => !s.locationId && Number(s.quantity.replace(/,/g, "")) > 0);
+         return inventoryStatusLabel(
+             computeItemStatus(totalQty, minQty, hasUnlocated),
+             defaultLocationSite
+@@ -616,28 +616,8 @@ export default function InventoryItemSidePanel({
+     const status = showForm
+         ? liveFormStatus
+         : detail
+-          ? (() => {
+-                const focused =
+-                    focusStockId
+-                        ? detail.stocks.find((s) => s.id === focusStockId)
+-                        : null;
+-                if (focused) {
+-                    const rowSite =
+-                        focused.locationSite ??
+-                        (focused.locationId
+-                            ? locations.find((l) => l.id === focused.locationId)
+-                                  ?.site
+-                            : null) ??
+-                        detail.site;
+-                    const rowStatus = !focused.locationId
+-                        ? ("unlocated" as const)
+-                        : detail.totalQuantity <= detail.minQuantity
+-                          ? ("low" as const)
+-                          : ("normal" as const);
+-                    return inventoryStatusLabel(rowStatus, rowSite);
+-                }
+-                return inventoryStatusLabel(detail.status, detail.site);
+-            })()
++          ? inventoryStatusLabel(computeItemStatus(selectedQuantity, detail.minQuantity,
++                detailStocksForHeader.some((s) => !s.locationId)), site)
+           : null;
+     const detailCategory = detail?.categoryId
+         ? flattenInventoryCategories(categories).find((c) => c.id === detail.categoryId) ??
+@@ -909,7 +889,7 @@ export default function InventoryItemSidePanel({
+                                             const isQty =
+                                                 isInventoryQuantityFormField(field);
+                                             const raw = isQty
+-                                                ? String(detail.totalQuantity)
++                                                ? String(selectedQuantity)
+                                                 : detail.formData.fieldValues[
+                                                       field.id
+                                                   ]?.trim() || "";
+@@ -1067,22 +1047,19 @@ export default function InventoryItemSidePanel({
+                                 <div>
+                                     <dt className="text-gray-500 mb-2">보관 위치</dt>
+                                     <dd className="flex flex-col gap-2">
+-                                        {detail.stocks.length === 0 ? (
++                                        {detail.totalQuantity === 0 ? (
+                                             <span className="font-medium text-gray-900">
+-                                                {formatInventoryPrimaryLocationLabel(
+-                                                    detail.site,
+-                                                    null
+-                                                )}
++                                                보유 재고 없음
+                                             </span>
+                                         ) : (
+-                                            detail.stocks.map((stock) => (
++                                            detail.stocks.filter((stock) => stock.quantity > 0).map((stock) => (
+                                                 <div
+                                                     key={stock.id}
+                                                     className="rounded-xl border border-gray-100 px-3 py-2 flex justify-between gap-2"
+                                                 >
+                                                     <span className="text-gray-800">
+                                                         {formatInventoryPrimaryLocationLabel(
+-                                                            detail.site,
++                                                            stock.locationSite ?? detail.site,
+                                                             stock.locationId
+                                                                 ? stock.locationName
+                                                                 : null,
+@@ -1163,11 +1140,7 @@ export default function InventoryItemSidePanel({
+                 }}
+                 onConfirm={handleDelete}
+                 title="삭제 확인"
+-                message={
+-                    canDeleteOnlyFocusedStock
+-                        ? "이 위치의 재고만 삭제합니다. 다른 위치에 있는 동일 자재는 남습니다. 계속할까요?"
+-                        : "이 자재를 삭제하시겠습니까?"
+-                }
++                message="이 자재를 삭제하시겠습니까? 재고가 남아 있으면 삭제할 수 없습니다."
+                 confirmText="삭제"
+                 cancelText="취소"
+                 confirmVariant="danger"
+diff --git a/src/pages/Materials/inventory/InventoryLocationView.tsx b/src/pages/Materials/inventory/InventoryLocationView.tsx
+index 33dd422..423923c 100644
+--- a/src/pages/Materials/inventory/InventoryLocationView.tsx
++++ b/src/pages/Materials/inventory/InventoryLocationView.tsx
+@@ -1,5 +1,6 @@
+ import Chip from "../../../components/ui/Chip";
+ import {
++    computeItemStatus,
+     flattenInventoryLocations,
+     inventoryStatusLabel,
+     type InventoryItemListRow,
+@@ -21,6 +22,7 @@ interface InventoryLocationViewProps {
+ type LocationRow = {
+     key: string;
+     item: InventoryItemListRow;
++    site: InventoryItemListRow["site"];
+     stockId: string | null;
+     quantity: number;
+     detailLabel: string;
+@@ -53,11 +55,7 @@ export default function InventoryLocationView({
+ 
+     const countForLocation = (locationId: string | null) => {
+         if (locationId == null) {
+-            return items.filter(
+-                (item) =>
+-                    item.stocks.length === 0 ||
+-                    item.stocks.some((s) => !s.locationId && s.quantity > 0)
+-            ).length;
++            return items.filter((item) => item.hasUnlocated).length;
+         }
+         const ids = new Set(descendantIds(locationId));
+         return items.filter((item) =>
+@@ -86,27 +84,12 @@ export default function InventoryLocationView({
+             groupId === "__unlocated__" ? null : new Set(descendantIds(groupId));
+         const map = new Map<string, LocationRow>();
+         for (const item of groupItems) {
+-            const matchedStocks =
++            const stocks =
+                 groupId === "__unlocated__"
+-                    ? item.stocks.filter((s) => !s.locationId)
++                    ? item.stocks.filter((s) => !s.locationId && s.quantity > 0)
+                     : item.stocks.filter(
+                           (s) => s.locationId && idSet?.has(s.locationId)
+                       );
+-            const stocks =
+-                matchedStocks.length > 0
+-                    ? matchedStocks
+-                    : groupId === "__unlocated__"
+-                      ? [
+-                            {
+-                                id: `${item.id}__empty`,
+-                                locationId: null,
+-                                locationName: null,
+-                                locationSite: item.site,
+-                                slotCode: "",
+-                                quantity: item.totalQuantity,
+-                            },
+-                        ]
+-                      : [];
+             for (const stock of stocks) {
+                 const key = [
+                     item.name.trim(),
+@@ -125,6 +108,7 @@ export default function InventoryLocationView({
+                 map.set(key, {
+                     key,
+                     item,
++                    site: stock.locationSite ?? item.site,
+                     stockId: stock.id.endsWith("__empty") ? null : stock.id,
+                     quantity: stock.quantity,
+                     detailLabel,
+@@ -142,11 +126,7 @@ export default function InventoryLocationView({
+                       name: "위치 미지정",
+                       rows: mergeRowsForGroup(
+                           "__unlocated__",
+-                          items.filter(
+-                              (item) =>
+-                                  item.stocks.length === 0 ||
+-                                  item.stocks.some((s) => !s.locationId && s.quantity > 0)
+-                          )
++                          items.filter((item) => item.hasUnlocated)
+                       ),
+                   },
+               ]
+@@ -172,13 +152,7 @@ export default function InventoryLocationView({
+                         name: "위치 미지정",
+                         rows: mergeRowsForGroup(
+                             "__unlocated__",
+-                            items.filter(
+-                                (item) =>
+-                                    item.stocks.length === 0 ||
+-                                    item.stocks.some(
+-                                        (s) => !s.locationId && s.quantity > 0
+-                                    )
+-                            )
++                            items.filter((item) => item.hasUnlocated)
+                         ),
+                     },
+                 ];
+@@ -353,8 +327,8 @@ export default function InventoryLocationView({
+                                         <tbody>
+                                             {group.rows.map((row) => {
+                                                 const status = inventoryStatusLabel(
+-                                                    row.item.status,
+-                                                    row.item.site
++                                                    computeItemStatus(row.quantity, row.item.minQuantity, group.id === "__unlocated__"),
++                                                    row.site
+                                                 );
+                                                 const highlighted =
+                                                     highlightItemId ===
+diff --git a/supabase/phase2-2/inventory_transfer_rpc.sql b/supabase/phase2-2/inventory_transfer_rpc.sql
+index 16623f0..2b99303 100644
+--- a/supabase/phase2-2/inventory_transfer_rpc.sql
++++ b/supabase/phase2-2/inventory_transfer_rpc.sql
+@@ -3,7 +3,7 @@
+ BEGIN;
+ 
+ -- Finite non-negative qty; trim rules already on transfer lines.
+--- request_hash: 32-byte digest without pgcrypto (PGlite/운영 공통).
++-- request_hash: PostgreSQL built-in SHA-256, no extension required.
+ ALTER TABLE public.inventory_stocks
+     DROP CONSTRAINT IF EXISTS inventory_stocks_quantity_finite;
+ ALTER TABLE public.inventory_stocks
+@@ -51,9 +51,12 @@ DECLARE
+     cur uuid := p_location_id;
+     parent uuid;
+     site text;
++    visited uuid[] := '{}';
+ BEGIN
+     IF p_location_id IS NULL THEN RETURN NULL; END IF;
+     LOOP
++        IF cur = ANY(visited) THEN RAISE EXCEPTION '작업팀 위치가 순환합니다.'; END IF;
++        visited := array_append(visited, cur);
+         SELECT l.parent_id, l.site INTO parent, site
+         FROM public.inventory_locations l WHERE l.id = cur;
+         IF NOT FOUND THEN
+@@ -75,9 +78,12 @@ DECLARE
+     cur uuid := p_location_id;
+     nm text;
+     parent uuid;
++    visited uuid[] := '{}';
+ BEGIN
+     IF p_location_id IS NULL THEN RETURN '위치 미지정'; END IF;
+     LOOP
++        IF cur = ANY(visited) THEN RAISE EXCEPTION '보관 위치가 순환합니다.'; END IF;
++        visited := array_append(visited, cur);
+         SELECT l.name, l.parent_id INTO nm, parent
+         FROM public.inventory_locations l WHERE l.id = cur;
+         IF NOT FOUND THEN
+@@ -104,13 +110,117 @@ CREATE OR REPLACE FUNCTION inventory_transfer_internal.item_snapshot(p_item_id u
+ RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+ DECLARE
+     i public.inventory_items%ROWTYPE;
++    c record;
++    f jsonb;
++    g jsonb;
++    b jsonb;
++    groups_raw jsonb;
++    fields jsonb := '[]';
++    groups jsonb := '[]';
++    chain jsonb := '[]';
++    parts text[] := '{}';
++    field_index jsonb := '{}';
++    idx integer;
++    label_key text;
++    val text;
++    labels jsonb := '{}';
+ BEGIN
+     SELECT * INTO STRICT i FROM public.inventory_items WHERE id = p_item_id;
++    -- Match inventoryApi.ts: ancestors from depth 4 (or uncategorized),
++    -- then disabled inherited IDs, then the leaf's own definitions.
++    FOR c IN
++        WITH RECURSIVE parents AS (
++            SELECT id,parent_id,name,metadata,ARRAY[id] AS seen
++            FROM public.inventory_categories WHERE id = i.category_id
++            UNION ALL
++            SELECT a.id,a.parent_id,a.name,a.metadata,p.seen || a.id
++            FROM public.inventory_categories a JOIN parents p ON a.id = p.parent_id
++            WHERE NOT a.id = ANY(p.seen)
++        )
++        SELECT *, row_number() OVER (ORDER BY cardinality(seen) DESC) AS depth
++        FROM parents ORDER BY cardinality(seen) DESC
++    LOOP
++        chain := chain || jsonb_build_object('id',c.id,'name',c.name,'metadata',c.metadata);
++        IF c.id = i.category_id THEN
++            SELECT coalesce(jsonb_agg(x ORDER BY n),'[]') INTO fields
++            FROM jsonb_array_elements(fields) WITH ORDINALITY a(x,n)
++            WHERE NOT coalesce((c.metadata->'disabledInheritedFieldIds') ? (x->>'id'),false);
++            SELECT coalesce(jsonb_agg(x ORDER BY n),'[]') INTO groups
++            FROM jsonb_array_elements(groups) WITH ORDINALITY a(x,n)
++            WHERE NOT coalesce((c.metadata->'disabledInheritedButtonGroupIds') ? (x->>'id'),false);
++            field_index := '{}';
++            FOR idx IN 0..jsonb_array_length(fields)-1 LOOP
++                field_index := field_index || jsonb_build_object(fields->idx->>'id',idx,
++                    'label:' || lower(fields->idx->>'label'),idx);
++            END LOOP;
++        ELSIF c.depth < 4 AND coalesce(c.metadata->>'systemKey','') <> 'uncategorized'
++              AND c.name NOT IN ('미분류','카테고리 미정','카테고리 없음') THEN
++            CONTINUE;
++        END IF;
++        IF jsonb_typeof(c.metadata->'formFields') = 'array' THEN
++            FOR f IN
++                SELECT x || jsonb_build_object('id',coalesce(nullif(x->>'id',''),'field-'||(n-1)),
++                    'label',btrim(x->>'label'), 'unit',CASE WHEN x->>'kind'='date' THEN ''
++                        ELSE btrim(coalesce(x->>'unit','')) END)
++                FROM jsonb_array_elements(c.metadata->'formFields') WITH ORDINALITY a(x,n)
++                WHERE btrim(x->>'label') <> '' ORDER BY n
++            LOOP
++                label_key := 'label:' || lower(f->>'label');
++                idx := coalesce((field_index->>(f->>'id'))::integer,(field_index->>label_key)::integer,
++                                jsonb_array_length(fields));
++                fields := jsonb_set(fields,ARRAY[idx::text],f);
++                field_index := field_index || jsonb_build_object(f->>'id',idx,label_key,idx);
++            END LOOP;
++        END IF;
++        groups_raw := c.metadata->'formButtonGroups';
++        IF jsonb_typeof(groups_raw) IS DISTINCT FROM 'array' THEN
++            IF jsonb_typeof(c.metadata->'formButtons') IS DISTINCT FROM 'array' THEN CONTINUE; END IF;
++            groups_raw := jsonb_build_array(jsonb_build_object('id','legacy-button-group',
++                'name','버튼','selection','multiple','buttons',c.metadata->'formButtons'));
++        END IF;
++        FOR g IN
++            SELECT x || jsonb_build_object('id',coalesce(nullif(x->>'id',''),'button-group-'||(n-1)),
++                'name',coalesce(nullif(btrim(x->>'name'),''),'그룹 '||n),
++                'selection',CASE WHEN x->>'selection'='single' THEN 'single' ELSE 'multiple' END,
++                'buttons',coalesce((SELECT jsonb_agg(jsonb_build_object(
++                    'id',coalesce(nullif(y->>'id',''),'button-'||(k-1)), 'label',btrim(y->>'label')) ORDER BY k)
++                    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(x->'buttons')='array'
++                        THEN x->'buttons' ELSE '[]'::jsonb END) WITH ORDINALITY a2(y,k)
++                    WHERE btrim(y->>'label')<>''),'[]'::jsonb))
++            FROM jsonb_array_elements(groups_raw) WITH ORDINALITY a(x,n)
++            WHERE jsonb_typeof(x)='object' ORDER BY n
++        LOOP
++            SELECT n-1 INTO idx FROM jsonb_array_elements(groups) WITH ORDINALITY a(x,n)
++            WHERE x->>'id'=g->>'id';
++            groups := jsonb_set(groups,ARRAY[coalesce(idx,jsonb_array_length(groups))::text],g);
++        END LOOP;
++    END LOOP;
++    IF NOT EXISTS (SELECT FROM jsonb_array_elements(fields) x
++                   WHERE x->>'id'='default-quantity' OR x->>'label'='수량') THEN
++        fields := '[{"id":"default-quantity","label":"수량","unit":"EA"}]'::jsonb || fields;
++    END IF;
++    FOR f IN SELECT value FROM jsonb_array_elements(fields) LOOP
++        CONTINUE WHEN f->>'id'='default-quantity' OR f->>'label'='수량' OR f->>'kind'='date';
++        val := btrim(i.metadata->'fieldValues'->>(f->>'id'), E' \t\n\r');
++        IF val <> '' THEN parts := array_append(parts,concat_ws(' ',val,nullif(f->>'unit',''))); END IF;
++    END LOOP;
++    FOR g IN SELECT value FROM jsonb_array_elements(groups) LOOP
++        FOR b IN SELECT value FROM jsonb_array_elements(g->'buttons') LOOP
++            labels := labels || jsonb_build_object(b->>'id',b->>'label');
++        END LOOP;
++    END LOOP;
++    FOR g IN SELECT value FROM jsonb_array_elements(groups) LOOP
++        FOR b IN SELECT value FROM jsonb_array_elements(g->'buttons') LOOP
++            IF (i.metadata->'activeButtonIds') ? (b->>'id') THEN
++                parts := array_append(parts,labels->>(b->>'id'));
++            END IF;
++        END LOOP;
++    END LOOP;
+     RETURN jsonb_build_object(
+         'raw_spec', coalesce(i.spec, ''),
+         'metadata', coalesce(i.metadata, '{}'::jsonb),
+-        'fields', '[]'::jsonb,
+-        'button_groups', '[]'::jsonb
++        'category_chain',chain, 'fields',fields, 'button_groups',groups,
++        'display_spec',coalesce(nullif(array_to_string(parts,' · '),''),btrim(coalesce(i.spec,'')))
+     );
+ END;
+ $$;
+@@ -127,7 +237,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+         SELECT d.*, h.transfer_type, h.purpose, h.confirmed_at
+         FROM public.inventory_transfer_items d
+         JOIN public.inventory_transfers h ON h.id = d.transfer_id
+-        WHERE h.purpose <> 'reversal'
++        WHERE d.item_id = p_item_id AND h.purpose <> 'reversal'
+           AND NOT EXISTS (
+               SELECT 1 FROM public.inventory_transfers r WHERE r.reversed_transfer_id = h.id
+           )
+@@ -138,37 +248,17 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+         WHERE d.item_id = p_item_id
+           AND d.transfer_type = 'dispatch' AND d.purpose = 'move'
+     ),
+-    arrived AS (
+-        SELECT o.id AS origin_id,
+-               o.unit,
+-               (SELECT min(v.created_at) FROM valid v
+-                WHERE (v.id = o.id OR v.original_line_id = o.id)
+-                  AND v.to_team_id IS NOT DISTINCT FROM p_team_id
+-                  AND v.to_location_id IS NOT DISTINCT FROM p_location_id
+-                  AND v.to_slot_code = p_slot_code
+-                  AND v.purpose = 'move') AS arrived_at,
+-               o.quantity - coalesce((
+-                   SELECT sum(r.quantity) FROM valid r
+-                   WHERE r.original_line_id = o.id AND r.purpose = 'return'
+-               ), 0) - coalesce((
+-                   SELECT sum(m.quantity) FROM valid m
+-                   WHERE m.original_line_id = o.id AND m.purpose = 'move'
+-                     AND m.id <> o.id
+-                     AND m.from_location_id IS NOT DISTINCT FROM p_location_id
+-                     AND m.from_slot_code = p_slot_code
+-                     AND m.from_team_id IS NOT DISTINCT FROM p_team_id
+-                     AND (
+-                         m.to_team_id IS DISTINCT FROM p_team_id
+-                         OR m.to_location_id IS DISTINCT FROM p_location_id
+-                         OR m.to_slot_code IS DISTINCT FROM p_slot_code
+-                     )
+-               ), 0) AS remaining
+-        FROM origins o
++    legs AS (
++        SELECT coalesce(original_line_id,id) AS origin_id, quantity AS delta
++        FROM valid WHERE to_team_id=p_team_id AND to_location_id=p_location_id AND to_slot_code=p_slot_code
++        UNION ALL
++        SELECT original_line_id,-quantity FROM valid
++        WHERE from_team_id=p_team_id AND from_location_id=p_location_id AND from_slot_code=p_slot_code
+     )
+-    SELECT a.origin_id, a.remaining, a.unit, a.arrived_at
+-    FROM arrived a
+-    WHERE a.remaining > 0 AND a.arrived_at IS NOT NULL
+-    ORDER BY a.arrived_at ASC, a.origin_id ASC;
++    SELECT o.id, sum(l.delta), o.unit, o.dispatched_at
++    FROM origins o JOIN legs l ON l.origin_id=o.id
++    GROUP BY o.id,o.unit,o.dispatched_at HAVING sum(l.delta)>0
++    ORDER BY o.dispatched_at,o.id;
+ $$;
+ 
+ CREATE OR REPLACE FUNCTION inventory_transfer_internal.lock_bin(
+@@ -223,7 +313,8 @@ BEGIN
+             RETURNING id INTO dest;
+         ELSE
+             UPDATE public.inventory_stocks SET quantity = quantity + p_qty WHERE id = dest;
+-            -- Keep zero source rows (staff cannot DELETE; UNIQUE remains on bin).
++            -- Only remove rows emptied by this move, after all slip lines exist.
++            DELETE FROM public.inventory_stocks WHERE id=src.id AND quantity=0;
+         END IF;
+     END IF;
+     RETURN dest;
+@@ -280,7 +371,8 @@ DECLARE
+     photo jsonb;
+     path text;
+ BEGIN
+-    IF auth.uid() IS NULL THEN RAISE insufficient_privilege; END IF;
++    PERFORM inventory_transfer_internal.assert_staff();
++    PERFORM inventory_transfer_internal.actor_name();
+     IF p_site NOT IN ('factory', 'workteam') OR coalesce(btrim(p_unit), '') = '' THEN
+         RAISE EXCEPTION '사이트 또는 단위가 올바르지 않습니다.' USING ERRCODE = '22023';
+     END IF;
+@@ -315,96 +407,20 @@ BEGIN
+ END;
+ $$;
+ 
+--- Quantity-only edits. Location changes must use transfer RPCs.
++-- Legacy callers must never mutate a bin outside the transfer ledger.
+ CREATE OR REPLACE FUNCTION public.inventory_edit_stocks(
+     p_item_id uuid, p_changes jsonb,
+     p_revision bigint DEFAULT NULL, p_patch jsonb DEFAULT NULL
+ ) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
+-DECLARE
+-    result jsonb := jsonb_build_object('id', p_item_id);
+-    cmd jsonb;
+-    source public.inventory_stocks%ROWTYPE;
+-    qty numeric;
+-    is_admin boolean;
+ BEGIN
+-    IF auth.uid() IS NULL THEN RAISE insufficient_privilege; END IF;
+-    SELECT EXISTS (
+-        SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.role = 'admin'
+-    ) INTO is_admin;
+-    IF p_changes IS NULL OR jsonb_typeof(p_changes) <> 'array' OR jsonb_array_length(p_changes) = 0 THEN
+-        RAISE EXCEPTION '재고 변경 내역이 없습니다.' USING ERRCODE = '22023';
+-    END IF;
+-    PERFORM 1 FROM public.inventory_items WHERE id = p_item_id FOR UPDATE;
+-    IF NOT FOUND THEN
+-        IF EXISTS (SELECT 1 FROM public.inventory_items WHERE id = p_item_id) THEN RAISE insufficient_privilege; END IF;
+-        RAISE EXCEPTION '삭제된 품목입니다.' USING ERRCODE = 'P0002';
+-    END IF;
+-    IF p_patch IS NOT NULL THEN
+-        result := public.inventory_update_item_info(p_item_id, p_revision, p_patch);
+-    END IF;
+-    FOR cmd IN SELECT value FROM jsonb_array_elements(p_changes) LOOP
+-        IF coalesce(cmd->>'op', '') = 'move' THEN
+-            RAISE EXCEPTION '위치 이동은 이동전표로 처리해 주세요.' USING ERRCODE = '22023';
+-        END IF;
+-        IF coalesce(cmd->>'op', '') NOT IN ('add', 'set', 'remove') THEN
+-            RAISE EXCEPTION '잘못된 재고 명령입니다.' USING ERRCODE = '22023';
+-        END IF;
+-        IF cmd->>'op' = 'add' THEN
+-            IF NOT is_admin THEN
+-                RAISE EXCEPTION '재고 수량 조정 권한이 없습니다.' USING ERRCODE = '42501';
+-            END IF;
+-            qty := (cmd->>'quantity')::numeric;
+-            IF qty IS NULL OR qty < 0 OR qty >= 'Infinity'::numeric THEN
+-                RAISE EXCEPTION '재고 수량을 확인해 주세요.' USING ERRCODE = '22023';
+-            END IF;
+-            IF inventory_transfer_internal.lock_bin(
+-                p_item_id, (cmd->>'location_id')::uuid, btrim(coalesce(cmd->>'slot_code', ''))
+-            ) IS NOT NULL THEN
+-                RAISE EXCEPTION '이미 같은 위치와 슬롯에 재고가 있습니다.' USING ERRCODE = 'IV002';
+-            END IF;
+-            INSERT INTO public.inventory_stocks(item_id, location_id, slot_code, quantity)
+-            VALUES (
+-                p_item_id, (cmd->>'location_id')::uuid,
+-                btrim(coalesce(cmd->>'slot_code', '')), qty
+-            );
+-            CONTINUE;
+-        END IF;
+-        SELECT * INTO source FROM public.inventory_stocks
+-        WHERE item_id = p_item_id AND id = (cmd->>'id')::uuid FOR UPDATE;
+-        IF NOT FOUND THEN
+-            RAISE EXCEPTION '재고 행이 변경되었습니다. 다시 열어 주세요.' USING ERRCODE = 'IV002';
+-        END IF;
+-        IF source.revision IS DISTINCT FROM (cmd->>'revision')::bigint THEN
+-            RAISE EXCEPTION '재고가 변경되었습니다. 다시 열어 주세요.' USING ERRCODE = 'IV002';
+-        END IF;
+-        IF cmd->>'op' = 'remove' THEN
+-            IF source.quantity <> 0 THEN
+-                RAISE EXCEPTION '수량이 남은 재고는 삭제할 수 없습니다.' USING ERRCODE = '23514';
+-            END IF;
+-            DELETE FROM public.inventory_stocks WHERE id = source.id;
+-            IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
+-            CONTINUE;
+-        END IF;
+-        -- set: quantity only; reject location/slot change (transfer bypass).
+-        IF (cmd->>'location_id')::uuid IS DISTINCT FROM source.location_id
+-           OR btrim(coalesce(cmd->>'slot_code', '')) IS DISTINCT FROM source.slot_code THEN
+-            RAISE EXCEPTION '위치 변경은 이동전표로 처리해 주세요.' USING ERRCODE = '22023';
+-        END IF;
+-        qty := (cmd->>'quantity')::numeric;
+-        IF qty IS NULL OR qty < 0 OR qty >= 'Infinity'::numeric THEN
+-            RAISE EXCEPTION '재고 수량을 확인해 주세요.' USING ERRCODE = '22023';
+-        END IF;
+-        IF qty IS DISTINCT FROM source.quantity AND NOT is_admin THEN
+-            RAISE EXCEPTION '재고 수량 조정 권한이 없습니다.' USING ERRCODE = '42501';
+-        END IF;
+-        UPDATE public.inventory_stocks SET quantity = qty WHERE id = source.id;
+-        IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
+-    END LOOP;
+-    RETURN result;
++    RAISE EXCEPTION '위치 변경은 이동전표로 처리해 주세요. 수량 조정은 지원하지 않습니다.'
++        USING ERRCODE = '22023';
+ END;
+ $$;
+ 
+-CREATE OR REPLACE FUNCTION public.confirm_inventory_transfer(
++-- Both public entry points use the same locks, allocation, totals and write path.
++CREATE OR REPLACE FUNCTION inventory_transfer_internal.process_transfer(
++    p_return boolean,
+     p_request_id uuid,
+     p_transfer_type text,
+     p_from_scope text,
+@@ -447,8 +463,14 @@ DECLARE
+     v_item_id uuid;
+     v_ids uuid[] := '{}';
+     v_stock_ids uuid[] := '{}';
+-    v_unit text;
+     v_purpose text := 'move';
++    v_reserved numeric;
++    v_tracked numeric;
++    v_snapshot jsonb;
++    v_snapshots jsonb;
++    v_has_tracked boolean := false;
++    v_has_direct boolean := false;
++    v_locked_items uuid[];
+     v_dest uuid;
+ BEGIN
+     PERFORM inventory_transfer_internal.assert_staff();
+@@ -475,7 +497,7 @@ BEGIN
+     IF v_from_site IS NULL THEN
+         RAISE EXCEPTION '지원하지 않는 이동 유형입니다.' USING ERRCODE = '22023';
+     END IF;
+-    IF p_from_scope NOT IN ('site', 'location', 'unlocated')
++    IF p_from_scope IS NULL OR p_to_scope IS NULL OR p_from_scope NOT IN ('site', 'location', 'unlocated')
+        OR p_to_scope NOT IN ('site', 'location', 'unlocated') THEN
+         RAISE EXCEPTION '이동 범위가 올바르지 않습니다.' USING ERRCODE = '22023';
+     END IF;
+@@ -488,7 +510,7 @@ BEGIN
+ 
+     -- Canonical hash ignores client-provided names/paths.
+     v_norm := jsonb_build_object(
+-        'transfer_type', p_transfer_type,
++        'return_path', p_return, 'transfer_type', p_transfer_type,
+         'from_scope', p_from_scope,
+         'from_location_id', p_from_location_id,
+         'to_scope', p_to_scope,
+@@ -496,7 +518,7 @@ BEGIN
+         'memo', coalesce(p_memo, ''),
+         'lines', (
+             SELECT coalesce(jsonb_agg(x ORDER BY x->>'from_stock_id', x->>'to_location_id',
+-                                      x->>'to_slot_code', x->>'quantity', x->>'original_line_id'), '[]'::jsonb)
++                                      x->>'to_slot_code', x->>'quantity', x->>'original_line_id', x), '[]'::jsonb)
+             FROM (
+                 SELECT jsonb_build_object(
+                     'from_stock_id', e->>'from_stock_id',
+@@ -504,16 +526,18 @@ BEGIN
+                     'expected_revision', e->>'expected_revision',
+                     'from_location_id', e->>'from_location_id',
+                     'from_slot_code', btrim(coalesce(e->>'from_slot_code', '')),
+-                    'to_location_id', e->>'to_location_id',
++                    'to_location_id', coalesce(e->>'to_location_id',p_to_location_id::text),
+                     'to_slot_code', btrim(coalesce(e->>'to_slot_code', '')),
+-                    'quantity', e->>'quantity',
++                    'quantity', trim_scale((e->>'quantity')::numeric)::text,
+                     'original_line_id', e->>'original_line_id'
+                 ) AS x
+                 FROM jsonb_array_elements(p_lines) e
+             ) q
+         )
+     );
+-    v_hash := decode(md5(v_norm::text) || md5('rtb-transfer|' || v_norm::text), 'hex');
++    v_hash := sha256(convert_to(v_norm::text, 'UTF8'));
++    -- Two-int namespace is distinct from the bigint bin advisory locks.
++    PERFORM pg_advisory_xact_lock(2202, hashtext(p_request_id::text));
+ 
+     SELECT * INTO v_existing FROM public.inventory_transfers WHERE request_id = p_request_id;
+     IF FOUND THEN
+@@ -533,15 +557,45 @@ BEGIN
+         RAISE EXCEPTION '중복 요청이 충돌합니다.' USING ERRCODE = '23505';
+     END IF;
+ 
+-    IF p_to_scope = 'location' THEN
+-        v_to_label := inventory_transfer_internal.location_path(p_to_location_id);
+-        IF v_to_site = 'workteam' THEN
+-            v_to_team := inventory_transfer_internal.team_root(p_to_location_id);
++    -- A site-scoped legacy header still needs one actual destination across its lines.
++    v_dest := p_to_location_id;
++    IF p_to_scope='site' THEN
++        v_dest := (v_norm->'lines'->0->>'to_location_id')::uuid;
++        IF v_dest IS NULL OR EXISTS (
++            SELECT FROM jsonb_array_elements(v_norm->'lines') x
++            WHERE (x->>'to_location_id')::uuid IS DISTINCT FROM v_dest
++        ) THEN
++            RAISE EXCEPTION '도착 위치는 한 곳만 지정해 주세요.' USING ERRCODE='22023';
+         END IF;
+-    ELSIF p_to_scope = 'unlocated' THEN
+-        v_to_label := '공장 / 위치 미지정';
++    END IF;
++    -- No stock, location or origin checks before replay. Lock the real item
++    -- owners first, even when the request supplied a stale or incorrect item ID.
++    SELECT array_agg(DISTINCT s.item_id) INTO v_locked_items
++    FROM public.inventory_stocks s JOIN jsonb_array_elements(p_lines) e
++        ON s.id=(e->>'from_stock_id')::uuid;
++    PERFORM i.id FROM public.inventory_items i WHERE i.id=ANY(v_locked_items)
++        ORDER BY i.id FOR UPDATE;
++    PERFORM l.id FROM public.inventory_locations l WHERE l.id IN (
++        WITH RECURSIVE ancestors(id) AS (
++            SELECT unnest(ARRAY[p_from_location_id,v_dest] || ARRAY(
++                SELECT s.location_id FROM public.inventory_stocks s WHERE s.item_id=ANY(v_locked_items)
++            ))
++            UNION
++            SELECT a.parent_id FROM public.inventory_locations a JOIN ancestors x ON a.id=x.id
++        ) SELECT id FROM ancestors
++    ) ORDER BY l.id FOR SHARE;
++    PERFORM d.id FROM public.inventory_transfer_items d
++        JOIN public.inventory_transfers h ON d.transfer_id=h.id
++        WHERE d.item_id=ANY(v_locked_items) AND h.transfer_type='dispatch' AND h.purpose='move'
++        ORDER BY d.id FOR SHARE OF d;
++    -- Includes existing destinations. The item lock serializes missing bins.
++    PERFORM s.id FROM public.inventory_stocks s WHERE s.item_id=ANY(v_locked_items)
++        ORDER BY s.id FOR UPDATE;
++
++    IF v_dest IS NOT NULL THEN
++        v_to_label := inventory_transfer_internal.location_path(v_dest);
+     ELSE
+-        v_to_label := CASE v_to_site WHEN 'factory' THEN '공장 전체' ELSE '작업팀 범위' END;
++        v_to_label := '공장 / 위치 미지정';
+     END IF;
+     IF p_from_scope = 'location' THEN
+         v_from_label := inventory_transfer_internal.location_path(p_from_location_id);
+@@ -551,28 +605,30 @@ BEGIN
+         v_from_label := CASE v_from_site WHEN 'factory' THEN '공장 전체' ELSE '작업팀 범위' END;
+     END IF;
+ 
+-    -- Expand lines (FIFO) and lock stocks in deterministic order.
++    -- Reserve explicitly selected origins before allocating the unpinned rows.
+     FOR v_line IN
+-        SELECT value FROM jsonb_array_elements(p_lines)
+-        ORDER BY value->>'from_stock_id', value->>'to_location_id', value->>'to_slot_code'
++        SELECT value FROM jsonb_array_elements(v_norm->'lines')
++        ORDER BY value->>'from_stock_id', (value->>'original_line_id') IS NULL, value
+     LOOP
+         SELECT * INTO v_stock FROM public.inventory_stocks
+-        WHERE id = (v_line->>'from_stock_id')::uuid FOR UPDATE;
++        WHERE id = (v_line->>'from_stock_id')::uuid AND item_id=ANY(v_locked_items);
+         IF NOT FOUND THEN
+             RAISE EXCEPTION '출발 재고를 찾을 수 없습니다.' USING ERRCODE = 'P0002';
+         END IF;
+-        SELECT * INTO v_item FROM public.inventory_items WHERE id = v_stock.item_id FOR UPDATE;
+-        IF v_item.id::text IS DISTINCT FROM v_line->>'item_id' THEN
++        SELECT * INTO v_item FROM public.inventory_items WHERE id = v_stock.item_id;
++        IF (NOT p_return OR v_line->>'item_id' IS NOT NULL)
++           AND v_item.id IS DISTINCT FROM (v_line->>'item_id')::uuid THEN
+             RAISE EXCEPTION '품목 정보가 일치하지 않습니다.' USING ERRCODE = '22023';
+         END IF;
+         IF v_stock.revision IS DISTINCT FROM (v_line->>'expected_revision')::bigint THEN
+             RAISE EXCEPTION '재고가 변경되었습니다. 다시 열어 주세요.' USING ERRCODE = 'IV002';
+         END IF;
+         v_slot := btrim(coalesce(v_line->>'from_slot_code', ''));
+-        IF (v_line->>'from_location_id')::uuid IS DISTINCT FROM v_stock.location_id THEN
++        IF (NOT p_return OR v_line->>'item_id' IS NOT NULL)
++           AND (v_line->>'from_location_id')::uuid IS DISTINCT FROM v_stock.location_id THEN
+             RAISE EXCEPTION '출발 위치가 변경되었습니다.' USING ERRCODE = 'IV002';
+         END IF;
+-        IF v_stock.slot_code IS DISTINCT FROM v_slot THEN
++        IF (NOT p_return OR v_line->>'item_id' IS NOT NULL) AND v_stock.slot_code IS DISTINCT FROM v_slot THEN
+             RAISE EXCEPTION '출발 슬롯이 변경되었습니다.' USING ERRCODE = 'IV002';
+         END IF;
+         IF inventory_transfer_internal.site_of_stock(v_stock.location_id, v_item.site) IS DISTINCT FROM v_from_site THEN
+@@ -594,19 +650,9 @@ BEGIN
+         END IF;
+ 
+         v_to_slot := btrim(coalesce(v_line->>'to_slot_code', ''));
+-        IF p_to_scope = 'location' THEN
+-            IF (v_line->>'to_location_id') IS NOT NULL
+-               AND (v_line->>'to_location_id')::uuid IS DISTINCT FROM p_to_location_id THEN
+-                RAISE EXCEPTION '도착 위치가 전표 범위와 다릅니다.' USING ERRCODE = '22023';
+-            END IF;
+-            v_dest := p_to_location_id;
+-        ELSE
+-            v_dest := (v_line->>'to_location_id')::uuid;
+-            IF p_to_scope = 'unlocated' THEN
+-                v_dest := NULL;
+-            ELSIF v_dest IS NULL THEN
+-                RAISE EXCEPTION '도착 위치를 지정해 주세요.' USING ERRCODE = '22023';
+-            END IF;
++        IF v_line->>'to_location_id' IS NOT NULL
++           AND (v_line->>'to_location_id')::uuid IS DISTINCT FROM v_dest THEN
++            RAISE EXCEPTION '도착 위치가 전표 범위와 다릅니다.' USING ERRCODE = '22023';
+         END IF;
+         IF v_stock.location_id IS NOT DISTINCT FROM v_dest AND v_stock.slot_code = v_to_slot THEN
+             RAISE EXCEPTION '같은 위치와 슬롯으로는 이동할 수 없습니다.' USING ERRCODE = '22023';
+@@ -617,8 +663,8 @@ BEGIN
+             ) THEN
+                 RAISE EXCEPTION '도착 위치가 올바르지 않습니다.' USING ERRCODE = '22023';
+             END IF;
+-        ELSIF v_to_site <> 'factory' THEN
+-            RAISE EXCEPTION '작업팀은 위치 미지정을 사용할 수 없습니다.' USING ERRCODE = '22023';
++        ELSIF v_to_site <> 'factory' OR v_item.site <> 'factory' THEN
++            RAISE EXCEPTION '공장 등록 품목만 공장 위치 미지정으로 이동할 수 있습니다.' USING ERRCODE = '22023';
+         END IF;
+ 
+         v_from_team := CASE WHEN v_from_site = 'workteam'
+@@ -634,76 +680,76 @@ BEGIN
+ 
+         v_stock_ids := array_append(v_stock_ids, v_stock.id);
+         v_ids := array_append(v_ids, v_item.id);
+-        v_unit := v_item.unit;
++        v_origin := nullif(v_line->>'original_line_id','')::uuid;
++        v_exp := jsonb_build_object(
++            'stock',to_jsonb(v_stock), 'item',to_jsonb(v_item),
++            'to_location_id',v_dest, 'to_slot',v_to_slot,
++            'from_team',v_from_team, 'to_team',v_to_team);
++        IF v_from_site = 'factory' THEN
++            IF v_origin IS NOT NULL THEN
++                RAISE EXCEPTION '공장 출발에는 원반출을 지정할 수 없습니다.' USING ERRCODE='22023';
++            END IF;
++            v_lines := v_lines || (v_exp || jsonb_build_object('qty',v_qty));
++            CONTINUE;
++        END IF;
+ 
+-        -- Origin handling / FIFO split
+-        IF p_transfer_type IN ('team_transfer', 'team_relocation')
+-           OR (p_transfer_type = 'inbound' AND coalesce(v_line->>'original_line_id', '') <> '') THEN
+-            IF coalesce(v_line->>'original_line_id', '') <> '' THEN
+-                v_origin := (v_line->>'original_line_id')::uuid;
+-                v_lines := v_lines || jsonb_build_array(jsonb_build_object(
+-                    'stock', to_jsonb(v_stock), 'item', to_jsonb(v_item),
+-                    'qty', v_qty, 'to_location_id', v_dest, 'to_slot', v_to_slot,
+-                    'from_team', v_from_team, 'to_team', v_to_team,
+-                    'origin', v_origin
+-                ));
+-            ELSE
+-                v_need := v_qty;
+-                FOR v_orig IN
+-                    SELECT * FROM inventory_transfer_internal.open_origins(
+-                        v_item.id, v_from_team, v_stock.location_id, v_stock.slot_code
+-                    )
+-                LOOP
+-                    EXIT WHEN v_need <= 0;
+-                    v_take := least(v_need, v_orig.remaining);
+-                    v_lines := v_lines || jsonb_build_array(jsonb_build_object(
+-                        'stock', to_jsonb(v_stock), 'item', to_jsonb(v_item),
+-                        'qty', v_take, 'to_location_id', v_dest, 'to_slot', v_to_slot,
+-                        'from_team', v_from_team, 'to_team', v_to_team,
+-                        'origin', v_orig.origin_id
+-                    ));
+-                    v_need := v_need - v_take;
+-                END LOOP;
+-                IF v_need > 0 THEN
+-                    IF p_transfer_type = 'team_relocation' THEN
+-                        RAISE EXCEPTION '원반출 이력이 없는 재고는 팀 내부 이동할 수 없습니다.'
+-                            USING ERRCODE = 'P0001';
+-                    END IF;
+-                    -- Orphan remainder: team_transfer may move without origin.
+-                    v_lines := v_lines || jsonb_build_array(jsonb_build_object(
+-                        'stock', to_jsonb(v_stock), 'item', to_jsonb(v_item),
+-                        'qty', v_need, 'to_location_id', v_dest, 'to_slot', v_to_slot,
+-                        'from_team', v_from_team, 'to_team', v_to_team,
+-                        'origin', NULL
+-                    ));
+-                END IF;
++        v_need := v_qty;
++        v_tracked := 0;
++        FOR v_orig IN
++            SELECT * FROM inventory_transfer_internal.open_origins(
++                v_item.id,v_from_team,v_stock.location_id,v_stock.slot_code
++            ) ORDER BY arrived_at,origin_id
++        LOOP
++            v_tracked := v_tracked + v_orig.remaining;
++            IF v_tracked > v_stock.quantity OR v_orig.unit IS DISTINCT FROM v_item.unit THEN
++                RAISE EXCEPTION '원반출 잔량과 실제 재고를 확인해 주세요.' USING ERRCODE='IV002';
+             END IF;
+-        ELSIF p_transfer_type = 'inbound' THEN
+-            -- Block bypass: if open origins exist at this bin, require return RPC.
+-            IF EXISTS (
+-                SELECT 1 FROM inventory_transfer_internal.open_origins(
+-                    v_item.id, v_from_team, v_stock.location_id, v_stock.slot_code
+-                )
+-            ) THEN
+-                RAISE EXCEPTION '원반출 재고는 반납 전표로 처리해 주세요.' USING ERRCODE = 'P0001';
++            IF p_transfer_type='inbound' AND NOT p_return THEN
++                RAISE EXCEPTION '원반출 재고는 반납 전표로 처리해 주세요.';
+             END IF;
+-            v_lines := v_lines || jsonb_build_array(jsonb_build_object(
+-                'stock', to_jsonb(v_stock), 'item', to_jsonb(v_item),
+-                'qty', v_qty, 'to_location_id', v_dest, 'to_slot', v_to_slot,
+-                'from_team', v_from_team, 'to_team', v_to_team,
+-                'origin', NULL
+-            ));
+-        ELSE
+-            -- dispatch / relocation: no original_line_id
+-            v_lines := v_lines || jsonb_build_array(jsonb_build_object(
+-                'stock', to_jsonb(v_stock), 'item', to_jsonb(v_item),
+-                'qty', v_qty, 'to_location_id', v_dest, 'to_slot', v_to_slot,
+-                'from_team', v_from_team, 'to_team', v_to_team,
+-                'origin', NULL
+-            ));
++            CONTINUE WHEN v_need=0 OR (v_origin IS NOT NULL AND v_orig.origin_id<>v_origin);
++            SELECT coalesce(sum((x->>'qty')::numeric),0) INTO v_reserved
++            FROM jsonb_array_elements(v_lines) x
++            WHERE (x->'stock'->>'id')::uuid=v_stock.id AND (x->>'origin')::uuid=v_orig.origin_id;
++            v_take := least(v_need,v_orig.remaining-v_reserved);
++            CONTINUE WHEN v_take<=0;
++            v_lines := v_lines || (v_exp || jsonb_build_object('qty',v_take,'origin',v_orig.origin_id));
++            v_need := v_need-v_take;
++            v_has_tracked := true;
++        END LOOP;
++        IF v_need > 0 THEN
++            IF v_origin IS NOT NULL OR p_transfer_type='team_relocation'
++               OR (p_return AND v_tracked>0) THEN
++                RAISE EXCEPTION '해당 위치의 원반출 잔량이 부족합니다. 출처 없는 재고는 별도로 처리해 주세요.';
++            END IF;
++            v_has_direct := true;
++            v_lines := v_lines || (v_exp || jsonb_build_object('qty',v_need));
+         END IF;
+     END LOOP;
+ 
++    IF p_return AND v_has_tracked THEN
++        IF v_has_direct THEN
++            RAISE EXCEPTION '원반출 반납과 일반 반입은 별도 전표로 처리해 주세요.';
++        END IF;
++        v_purpose := 'return';
++    END IF;
++    -- Global outstanding limit, independent of local allocations across bins.
++    IF EXISTS (
++        SELECT FROM (
++            SELECT (x->>'origin')::uuid AS id,sum((x->>'qty')::numeric) AS requested
++            FROM jsonb_array_elements(v_lines) x WHERE x->>'origin' IS NOT NULL
++            GROUP BY 1
++        ) a JOIN public.inventory_transfer_items o ON o.id=a.id
++        WHERE a.requested > o.quantity - (
++            SELECT coalesce(sum(r.quantity),0)
++            FROM public.inventory_transfer_items r JOIN public.inventory_transfers h ON h.id=r.transfer_id
++            WHERE r.original_line_id=o.id AND h.purpose='return'
++              AND NOT EXISTS (SELECT FROM public.inventory_transfers z WHERE z.reversed_transfer_id=h.id)
++        )
++    ) THEN
++        RAISE EXCEPTION '원반출 잔량을 초과했습니다.';
++    END IF;
++
+     -- Aggregate qty per source stock
+     FOR v_stock IN
+         SELECT DISTINCT ON (s.id) s.*
+@@ -762,8 +808,12 @@ BEGIN
+         jsonb_array_length(v_lines), v_uid, v_name, coalesce(p_memo, '')
+     ) RETURNING id INTO v_header_id;
+ 
++    -- One statement snapshot for all category chains; FIFO splits share the same copy.
++    SELECT jsonb_object_agg(i.id::text, inventory_transfer_internal.item_snapshot(i.id))
++    INTO v_snapshots FROM public.inventory_items i WHERE i.id=ANY(v_ids);
+     FOR v_exp IN SELECT value FROM jsonb_array_elements(v_lines) LOOP
+         v_line_no := v_line_no + 1;
++        v_snapshot := v_snapshots->(v_exp->'item'->>'id');
+         INSERT INTO public.inventory_transfer_items(
+             transfer_id, line_no, item_id, from_stock_id,
+             from_location_id, to_location_id, from_team_id, to_team_id,
+@@ -785,9 +835,8 @@ BEGIN
+             v_exp->>'to_slot',
+             (v_exp->>'qty')::numeric,
+             v_exp->'item'->>'name',
+-            coalesce(v_exp->'item'->>'spec', ''),
+-            v_exp->'item'->>'unit',
+-            inventory_transfer_internal.item_snapshot((v_exp->'item'->>'id')::uuid),
++            v_snapshot->>'display_spec',
++            v_exp->'item'->>'unit', v_snapshot,
+             (v_exp->>'origin')::uuid
+         );
+     END LOOP;
+@@ -847,208 +896,27 @@ BEGIN
+ END;
+ $$;
+ 
+-CREATE OR REPLACE FUNCTION public.return_inventory_transfer(
+-    p_request_id uuid,
+-    p_to_location_id uuid,
+-    p_lines jsonb,
+-    p_memo text DEFAULT ''
+-) RETURNS jsonb
+-LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+-DECLARE
+-    v_uid uuid := auth.uid();
+-    v_name text;
+-    v_hash bytea;
+-    v_norm jsonb;
+-    v_existing public.inventory_transfers%ROWTYPE;
+-    v_line jsonb;
+-    v_lines jsonb := '[]'::jsonb;
+-    v_exp jsonb;
+-    v_stock public.inventory_stocks%ROWTYPE;
+-    v_item public.inventory_items%ROWTYPE;
+-    v_origin public.inventory_transfer_items%ROWTYPE;
+-    v_qty numeric;
+-    v_out numeric;
+-    v_from_team uuid;
+-    v_header_id uuid;
+-    v_line_no int := 0;
+-    v_to_slot text;
+-    v_ids uuid[] := '{}';
+-    v_to_label text;
+-    v_before numeric;
+-    v_after numeric;
+-BEGIN
+-    PERFORM inventory_transfer_internal.assert_staff();
+-    v_name := inventory_transfer_internal.actor_name();
+-    IF p_request_id IS NULL OR p_to_location_id IS NULL OR p_lines IS NULL
+-       OR jsonb_typeof(p_lines) <> 'array' OR jsonb_array_length(p_lines) = 0 THEN
+-        RAISE EXCEPTION '반납 요청이 올바르지 않습니다.' USING ERRCODE = '22023';
+-    END IF;
+-    IF NOT EXISTS (
+-        SELECT 1 FROM public.inventory_locations WHERE id = p_to_location_id AND site = 'factory'
+-    ) THEN
+-        RAISE EXCEPTION '공장 도착 위치를 확인해 주세요.' USING ERRCODE = '22023';
+-    END IF;
+-    v_to_label := inventory_transfer_internal.location_path(p_to_location_id);
+-
+-    v_norm := jsonb_build_object(
+-        'purpose', 'return',
+-        'to_location_id', p_to_location_id,
+-        'memo', coalesce(p_memo, ''),
+-        'lines', (
+-            SELECT coalesce(jsonb_agg(x ORDER BY x->>'original_line_id', x->>'from_stock_id'), '[]'::jsonb)
+-            FROM (
+-                SELECT jsonb_build_object(
+-                    'original_line_id', e->>'original_line_id',
+-                    'from_stock_id', e->>'from_stock_id',
+-                    'expected_revision', e->>'expected_revision',
+-                    'quantity', e->>'quantity',
+-                    'to_slot_code', btrim(coalesce(e->>'to_slot_code', ''))
+-                ) AS x FROM jsonb_array_elements(p_lines) e
+-            ) q
+-        )
+-    );
+-    v_hash := decode(md5(v_norm::text) || md5('rtb-return|' || v_norm::text), 'hex');
+-    SELECT * INTO v_existing FROM public.inventory_transfers WHERE request_id = p_request_id;
+-    IF FOUND THEN
+-        IF v_existing.created_by = v_uid AND v_existing.request_hash = v_hash THEN
+-            RETURN jsonb_build_object(
+-                'transfer_id', v_existing.id,
+-                'transfer_no', v_existing.transfer_no,
+-                'confirmed_at', v_existing.confirmed_at,
+-                'line_count', v_existing.line_count,
+-                'affected_item_ids', (
+-                    SELECT coalesce(jsonb_agg(DISTINCT item_id), '[]'::jsonb)
+-                    FROM public.inventory_transfer_items WHERE transfer_id = v_existing.id
+-                ),
+-                'replayed', true
+-            );
+-        END IF;
+-        RAISE EXCEPTION '중복 요청이 충돌합니다.' USING ERRCODE = '23505';
+-    END IF;
+-
+-    FOR v_line IN SELECT value FROM jsonb_array_elements(p_lines)
+-                  ORDER BY value->>'from_stock_id', value->>'original_line_id' LOOP
+-        IF coalesce(v_line->>'original_line_id', '') = '' THEN
+-            RAISE EXCEPTION '반납은 원반출 상세가 필요합니다.' USING ERRCODE = '22023';
+-        END IF;
+-        SELECT d.* INTO v_origin
+-        FROM public.inventory_transfer_items d
+-        JOIN public.inventory_transfers h ON h.id = d.transfer_id
+-        WHERE d.id = (v_line->>'original_line_id')::uuid
+-          AND h.transfer_type = 'dispatch' AND h.purpose = 'move'
+-          AND NOT EXISTS (SELECT 1 FROM public.inventory_transfers r WHERE r.reversed_transfer_id = h.id);
+-        IF NOT FOUND THEN
+-            RAISE EXCEPTION '원반출 전표를 확인할 수 없습니다.' USING ERRCODE = 'P0002';
+-        END IF;
+-        SELECT * INTO v_stock FROM public.inventory_stocks
+-        WHERE id = (v_line->>'from_stock_id')::uuid FOR UPDATE;
+-        IF NOT FOUND OR v_stock.item_id <> v_origin.item_id THEN
+-            RAISE EXCEPTION '반납 재고가 올바르지 않습니다.' USING ERRCODE = 'IV002';
+-        END IF;
+-        IF v_stock.revision IS DISTINCT FROM (v_line->>'expected_revision')::bigint THEN
+-            RAISE EXCEPTION '재고가 변경되었습니다. 다시 열어 주세요.' USING ERRCODE = 'IV002';
+-        END IF;
+-        SELECT * INTO v_item FROM public.inventory_items WHERE id = v_stock.item_id FOR UPDATE;
+-        v_from_team := inventory_transfer_internal.team_root(v_stock.location_id);
+-        v_qty := (v_line->>'quantity')::numeric;
+-        IF v_qty IS NULL OR v_qty <= 0 OR v_qty >= 'Infinity'::numeric OR v_qty <> v_qty THEN
+-            RAISE EXCEPTION '반납 수량을 확인해 주세요.' USING ERRCODE = '22023';
+-        END IF;
+-        IF upper(v_item.unit) = 'EA' AND v_qty <> trunc(v_qty) THEN
+-            RAISE EXCEPTION 'EA 단위는 정수만 반납할 수 있습니다.' USING ERRCODE = '22023';
+-        END IF;
+-        IF v_qty > v_stock.quantity THEN
+-            RAISE EXCEPTION '재고가 부족합니다.' USING ERRCODE = 'P0001';
+-        END IF;
+-        SELECT coalesce(v_origin.quantity, 0) - coalesce((
+-            SELECT sum(r.quantity) FROM public.inventory_transfer_items r
+-            JOIN public.inventory_transfers h ON h.id = r.transfer_id
+-            WHERE r.original_line_id = v_origin.id AND h.purpose = 'return'
+-              AND NOT EXISTS (SELECT 1 FROM public.inventory_transfers x WHERE x.reversed_transfer_id = h.id)
+-        ), 0) INTO v_out;
+-        IF v_qty > v_out THEN
+-            RAISE EXCEPTION '원반출 잔량을 초과했습니다.' USING ERRCODE = 'P0001';
+-        END IF;
+-        -- Current bin must still hold this origin (FIFO remaining at bin).
+-        IF NOT EXISTS (
+-            SELECT 1 FROM inventory_transfer_internal.open_origins(
+-                v_item.id, v_from_team, v_stock.location_id, v_stock.slot_code
+-            ) o WHERE o.origin_id = v_origin.id AND o.remaining >= v_qty
+-        ) THEN
+-            RAISE EXCEPTION '해당 위치의 원반출 잔량이 부족합니다.' USING ERRCODE = 'P0001';
+-        END IF;
+-        v_to_slot := btrim(coalesce(v_line->>'to_slot_code', ''));
+-        v_ids := array_append(v_ids, v_item.id);
+-        v_lines := v_lines || jsonb_build_array(jsonb_build_object(
+-            'stock', to_jsonb(v_stock), 'item', to_jsonb(v_item),
+-            'qty', v_qty, 'to_location_id', p_to_location_id, 'to_slot', v_to_slot,
+-            'from_team', v_from_team, 'origin', v_origin.id
+-        ));
+-    END LOOP;
+-
+-    INSERT INTO public.inventory_transfers(
+-        request_id, request_hash, transfer_type, purpose,
+-        from_site, to_site, from_scope, to_scope,
+-        from_location_id, to_location_id, from_label, to_label,
+-        line_count, created_by, created_by_name, memo
+-    ) VALUES (
+-        p_request_id, v_hash, 'inbound', 'return',
+-        'workteam', 'factory', 'site', 'location',
+-        NULL, p_to_location_id, '작업팀', v_to_label,
+-        jsonb_array_length(v_lines), v_uid, v_name, coalesce(p_memo, '')
+-    ) RETURNING id INTO v_header_id;
+-
+-    FOR v_exp IN SELECT value FROM jsonb_array_elements(v_lines) LOOP
+-        v_line_no := v_line_no + 1;
+-        INSERT INTO public.inventory_transfer_items(
+-            transfer_id, line_no, item_id, from_stock_id,
+-            from_location_id, to_location_id, from_team_id, to_team_id,
+-            from_path, to_path, from_slot_code, to_slot_code, quantity,
+-            item_name, item_spec, unit, item_snapshot, original_line_id
+-        ) VALUES (
+-            v_header_id, v_line_no,
+-            (v_exp->'item'->>'id')::uuid,
+-            (v_exp->'stock'->>'id')::uuid,
+-            (v_exp->'stock'->>'location_id')::uuid,
+-            p_to_location_id,
+-            (v_exp->>'from_team')::uuid,
+-            NULL,
+-            inventory_transfer_internal.location_path((v_exp->'stock'->>'location_id')::uuid),
+-            v_to_label,
+-            v_exp->'stock'->>'slot_code',
+-            v_exp->>'to_slot',
+-            (v_exp->>'qty')::numeric,
+-            v_exp->'item'->>'name',
+-            coalesce(v_exp->'item'->>'spec', ''),
+-            v_exp->'item'->>'unit',
+-            inventory_transfer_internal.item_snapshot((v_exp->'item'->>'id')::uuid),
+-            (v_exp->>'origin')::uuid
+-        );
+-    END LOOP;
+-
+-    FOR v_exp IN SELECT value FROM jsonb_array_elements(v_lines) LOOP
+-        PERFORM inventory_transfer_internal.apply_move_qty(
+-            (v_exp->'stock'->>'id')::uuid,
+-            (v_exp->'item'->>'id')::uuid,
+-            p_to_location_id,
+-            v_exp->>'to_slot',
+-            (v_exp->>'qty')::numeric
+-        );
+-    END LOOP;
++CREATE OR REPLACE FUNCTION public.confirm_inventory_transfer(
++    p_request_id uuid, p_transfer_type text, p_from_scope text, p_from_location_id uuid,
++    p_to_scope text, p_to_location_id uuid, p_lines jsonb, p_memo text DEFAULT ''
++) RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path = '' AS $$
++    SELECT inventory_transfer_internal.process_transfer(false,p_request_id,p_transfer_type,
++        p_from_scope,p_from_location_id,p_to_scope,p_to_location_id,p_lines,p_memo);
++$$;
+ 
+-    RETURN jsonb_build_object(
+-        'transfer_id', v_header_id,
+-        'transfer_no', (SELECT transfer_no FROM public.inventory_transfers WHERE id = v_header_id),
+-        'confirmed_at', (SELECT confirmed_at FROM public.inventory_transfers WHERE id = v_header_id),
+-        'line_count', v_line_no,
+-        'affected_item_ids', to_jsonb((SELECT array_agg(DISTINCT x) FROM unnest(v_ids) x)),
+-        'replayed', false
+-    );
+-END;
++-- Missing original_line_id selects FIFO; only a completely untracked source
++-- can fall back to a regular inbound. One header cannot mix both purposes.
++CREATE OR REPLACE FUNCTION public.return_inventory_transfer(
++    p_request_id uuid, p_to_location_id uuid, p_lines jsonb, p_memo text DEFAULT ''
++) RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path = '' AS $$
++    SELECT inventory_transfer_internal.process_transfer(true,p_request_id,'inbound','site',NULL,
++        CASE WHEN p_to_location_id IS NULL THEN 'unlocated' ELSE 'location' END,
++        p_to_location_id,p_lines,p_memo);
+ $$;
+ 
+ -- Grant table DML to transfer owner functions via definer; keep grants for invoker paths until cutover.
+-REVOKE ALL ON FUNCTION inventory_transfer_internal.actor_name(),
++REVOKE ALL ON FUNCTION inventory_transfer_internal.process_transfer(boolean,uuid,text,text,uuid,text,uuid,jsonb,text),
++    inventory_transfer_internal.actor_name(),
+     inventory_transfer_internal.assert_staff(),
+     inventory_transfer_internal.team_root(uuid),
+     inventory_transfer_internal.location_path(uuid),
+diff --git a/supabase/phase2-2/post_cutover_permissions.sql b/supabase/phase2-2/post_cutover_permissions.sql
+index 9feb896..2488723 100644
+--- a/supabase/phase2-2/post_cutover_permissions.sql
++++ b/supabase/phase2-2/post_cutover_permissions.sql
+@@ -6,14 +6,42 @@
+ --   4) SET rtb.inventory_cutover_verified = 'yes' in the same session
+ BEGIN;
+ DO $$
++DECLARE
++    signature text;
++    fn regprocedure;
+ BEGIN
+     IF current_setting('rtb.inventory_cutover_verified', true) IS DISTINCT FROM 'yes' THEN
+         RAISE EXCEPTION '컷오버 검증 플래그가 없습니다.';
+     END IF;
+-    IF to_regprocedure('public.confirm_inventory_transfer(uuid,text,text,uuid,text,uuid,jsonb,text)') IS NULL
+-       OR to_regprocedure('public.return_inventory_transfer(uuid,uuid,jsonb,text)') IS NULL
+-       OR to_regprocedure('inventory_transfer_internal.apply_initial_stocks(uuid,jsonb)') IS NULL THEN
+-        RAISE EXCEPTION '필수 RPC 또는 create용 initial_stocks 함수가 없습니다.';
++    FOREACH signature IN ARRAY ARRAY[
++        'public.confirm_inventory_transfer(uuid,text,text,uuid,text,uuid,jsonb,text)',
++        'public.return_inventory_transfer(uuid,uuid,jsonb,text)',
++        'public.inventory_create_item(uuid,text,text,jsonb,jsonb)',
++        'public.inventory_update_item_info(uuid,bigint,jsonb)',
++        'public.inventory_delete_item(uuid,bigint)',
++        'public.inventory_delete_location_tree(uuid)'
++    ] LOOP
++        fn := to_regprocedure(signature);
++        IF fn IS NULL OR NOT has_function_privilege('authenticated',fn,'EXECUTE')
++           OR has_function_privilege('anon',fn,'EXECUTE')
++           OR NOT EXISTS (
++               SELECT FROM pg_catalog.pg_proc WHERE oid=fn
++                 AND prosecdef = (proname IN ('confirm_inventory_transfer','return_inventory_transfer','inventory_create_item'))
++                 AND 'search_path=""'=ANY(proconfig)
++           ) THEN
++            RAISE EXCEPTION 'RPC 또는 실행 권한 검증 실패: %',signature;
++        END IF;
++    END LOOP;
++    IF to_regprocedure('inventory_transfer_internal.apply_initial_stocks(uuid,jsonb)') IS NULL
++       OR to_regprocedure('inventory_transfer_internal.process_transfer(boolean,uuid,text,text,uuid,text,uuid,jsonb,text)') IS NULL
++       OR has_schema_privilege('authenticated','inventory_transfer_internal','USAGE')
++       OR NOT has_table_privilege('authenticated','public.inventory_stocks','SELECT')
++       OR NOT has_table_privilege('authenticated','public.inventory_items','UPDATE')
++       OR NOT has_table_privilege('authenticated','public.inventory_items','DELETE')
++       OR NOT has_table_privilege('authenticated','public.inventory_locations','DELETE')
++       OR NOT has_table_privilege('authenticated','public.inventory_item_photos','INSERT')
++       OR NOT has_table_privilege('authenticated','public.inventory_item_photos','DELETE') THEN
++        RAISE EXCEPTION '내부 함수 또는 기존 조회·수정·삭제 권한 검증 실패';
+     END IF;
+ END;
+ $$;
+@@ -32,10 +60,12 @@ REVOKE EXECUTE ON FUNCTION public.inventory_edit_stocks(uuid, jsonb, bigint, jso
+ 
+ DO $$
+ BEGIN
+-    IF has_table_privilege('authenticated', 'public.inventory_stocks', 'INSERT')
+-       OR has_table_privilege('authenticated', 'public.inventory_stocks', 'UPDATE')
+-       OR has_table_privilege('authenticated', 'public.inventory_stocks', 'DELETE')
+-       OR has_function_privilege('authenticated', 'public.inventory_edit_stocks(uuid,jsonb,bigint,jsonb)', 'EXECUTE') THEN
++    IF EXISTS (
++        SELECT FROM (VALUES ('authenticated'),('anon')) AS roles(r)
++        WHERE has_any_column_privilege(r::name,'public.inventory_stocks','INSERT,UPDATE,REFERENCES')
++           OR has_table_privilege(r::name,'public.inventory_stocks','DELETE,TRUNCATE,TRIGGER')
++           OR has_function_privilege(r::name,'public.inventory_edit_stocks(uuid,jsonb,bigint,jsonb)','EXECUTE')
++    ) THEN
+         RAISE EXCEPTION '재고 직접 쓰기 또는 edit_stocks 실행권이 남아 있습니다.';
+     END IF;
+ END;
+diff --git a/tests/inventory-phase2-2.test.cjs b/tests/inventory-phase2-2.test.cjs
+index 9012171..7f08ecc 100644
+--- a/tests/inventory-phase2-2.test.cjs
++++ b/tests/inventory-phase2-2.test.cjs
+@@ -1,15 +1,62 @@
+ // npm exec --yes --package=@electric-sql/pglite@0.3.14 -- node --test tests/inventory-phase2-2.test.cjs
+ const { test, before, after } = require("node:test");
+ const assert = require("node:assert/strict");
+-const { readFileSync } = require("node:fs");
+-const { delimiter } = require("node:path");
++// npm exec --yes --package=embedded-postgres@17.12.0-beta.19 -- node --test tests/inventory-phase2-2.test.cjs
++const { readFileSync, mkdtempSync } = require("node:fs");
++const { delimiter, join } = require("node:path");
++const { tmpdir } = require("node:os");
++const { pathToFileURL } = require("node:url");
+ const { randomUUID } = require("node:crypto");
+-const { PGlite } = require(require.resolve("@electric-sql/pglite", {
+-    paths: process.env.PATH.split(delimiter),
+-}));
+ const { build } = require("esbuild");
+ 
+-const db = new PGlite();
++const resolve = (name) => require.resolve(name, { paths: process.env.PATH.split(delimiter) });
++let native;
++try {
++    native = resolve("embedded-postgres");
++} catch (e) {
++    if (e.code !== "MODULE_NOT_FOUND") throw e;
++}
++let db, cluster;
++async function isolatedDatabase() {
++    if (!native) {
++        const { PGlite } = require(resolve("@electric-sql/pglite"));
++        return new PGlite();
++    }
++    // Never accept an existing database URL. Bind a fresh local cluster only.
++    const { default: EmbeddedPostgres } = await import(pathToFileURL(native).href);
++    const port = await new Promise((ok, fail) => {
++        const server = require("node:net").createServer().once("error", fail);
++        server.listen(0, "127.0.0.1", () => {
++            const port = server.address().port;
++            server.close(() => ok(port));
++        });
++    });
++    cluster = new EmbeddedPostgres({
++        databaseDir: mkdtempSync(join(tmpdir(), "rtb-test-")),
++        port,
++        password: randomUUID(),
++        persistent: false,
++        authMethod: "scram-sha-256",
++        initdbFlags: ["--encoding=UTF8", "--locale=C"],
++        postgresFlags: ["-h", "127.0.0.1"],
++        onLog() {},
++        onError(e) {
++            if (/FATAL|PANIC/.test(String(e))) console.error(e);
++        },
++    });
++    await cluster.initialise();
++    await cluster.start();
++    const connection = cluster.getPgClient("postgres", "127.0.0.1");
++    await connection.connect();
++    return {
++        exec: (sql) => connection.query(sql),
++        query: (sql, params) => connection.query(sql, params),
++        close: async () => {
++            await connection.end();
++            await cluster.stop();
++        },
++    };
++}
+ const [author, staff, admin] = [randomUUID(), randomUUID(), randomUUID()];
+ const factory = randomUUID();
+ const shelfA = randomUUID();
+@@ -23,6 +70,7 @@ const teamBBox = randomUUID();
+ 
+ const rows = async (sql, params) => (await db.query(sql, params)).rows;
+ const scalar = async (sql, params) => Object.values((await rows(sql, params))[0])[0];
++const files = new Set();
+ let api;
+ let userId;
+ 
+@@ -38,6 +86,15 @@ const client = {
+         return {
+             select() {
+                 return {
++                    async order() {
++                        const data = await rows(`select i.*,
++                            (select json_agg(s.*) from (select st.*,row_to_json(l) inventory_locations
++                                from inventory_stocks st left join inventory_locations l on st.location_id=l.id
++                                where st.item_id=i.id) s) inventory_stocks,
++                            (select row_to_json(c) from inventory_categories c where c.id=i.category_id) inventory_categories
++                            from inventory_items i order by i.updated_at desc`);
++                        return { data, error: null };
++                    },
+                     eq(_k, id) {
+                         return {
+                             async single() {
+@@ -53,6 +110,8 @@ const client = {
+                                         [id]
+                                     )
+                                 )[0];
++                                // pg returns bigint as text; PostgREST JSON uses numbers.
++                                if (data) data.revision = Number(data.revision);
+                                 return { data, error: null };
+                             },
+                         };
+@@ -65,9 +124,7 @@ const client = {
+         const args = Object.keys(params)
+             .map((k, i) => `${k} => $${i + 1}`)
+             .join(",");
+-        const values = Object.values(params).map((v) =>
+-            v && typeof v === "object" ? JSON.stringify(v) : v
+-        );
++        const values = Object.values(params).map((v) => (v && typeof v === "object" ? JSON.stringify(v) : v));
+         try {
+             return {
+                 data: await scalar(`select public.${name}(${args})`, values),
+@@ -80,6 +137,8 @@ const client = {
+ };
+ 
+ async function boot() {
++    db = await isolatedDatabase();
++    console.log("isolated database:", native ? "native" : "PGlite", await scalar("show server_version"));
+     const result = await build({
+         entryPoints: ["src/lib/inventoryApi.ts"],
+         bundle: true,
+@@ -104,8 +163,8 @@ async function boot() {
+         "./workLogApi": { compressReceiptImage: async (f) => f },
+         "./fileStorage": {
+             createSignedUrls: async (_, paths) => paths.map((p) => `mock:${p}`),
+-            uploadFile: async () => {},
+-            removeFiles: async () => {},
++            uploadFile: async (_, path) => files.add(path),
++            removeFiles: async (_, paths) => paths.forEach((path) => files.delete(path)),
+         },
+     };
+     new Function("module", "exports", "require", result.outputFiles[0].text)(
+@@ -156,7 +215,7 @@ async function boot() {
+ }
+ 
+ before(boot);
+-after(async () => db.close());
++after(async () => db?.close());
+ 
+ async function seedItem(name, locationId, qty, unit = "EA") {
+     await as(author);
+@@ -185,7 +244,80 @@ function locations() {
+     ];
+ }
+ 
+-test("1-4,13-14: multi-shelf factory→team dispatch keeps company totals", async () => {
++const detail = (id) => api.fetchInventoryItemDetail(id, { categories: [] });
++const qty = async (id, loc, slot = "") =>
++    Number(
++        await scalar(
++            `select coalesce(sum(quantity),0) from inventory_stocks
++     where item_id=$1 and location_id is not distinct from $2 and slot_code=$3`,
++            [id, loc, slot]
++        )
++    );
++async function inspect(sql, params) {
++    const restore = userId;
++    await db.exec("reset role");
++    try {
++        return await rows(sql, params);
++    } finally {
++        await as(restore);
++    }
++}
++const lines = (result) =>
++    inspect(
++        `select d.*,h.transfer_type,h.purpose from inventory_transfer_items d
++    join inventory_transfers h on h.id=d.transfer_id where transfer_id=$1 order by line_no`,
++        [result.transferId]
++    );
++async function balance(id, location, origin, slot = "") {
++    const team = api.inventoryLocationTeamRoot(locations(), location);
++    const [row] = await inspect(
++        `select remaining from inventory_transfer_internal.open_origins($1,$2,$3,$4)
++        where origin_id=$5`,
++        [id, team, location, slot, origin]
++    );
++    return Number(row?.remaining ?? 0);
++}
++async function stock(id, from, slot = "") {
++    const s = (await detail(id)).stocks.find((s) => s.locationId === from && s.slotCode === slot);
++    assert.ok(s, `missing stock at ${from}/${slot}`);
++    return s;
++}
++async function move(id, from, to, quantity, slot = "") {
++    return api.confirmInventoryStockLocationMove({
++        source: await stock(id, from, slot),
++        itemId: id,
++        itemSite: "factory",
++        targetLocationId: to,
++        targetSite: locations().find((l) => l.id === to)?.site ?? "factory",
++        quantity,
++        locations: locations(),
++    });
++}
++function line(id, s, to, quantity, slot = "", origin) {
++    return {
++        itemId: id,
++        fromStockId: s.id,
++        expectedRevision: s.revision,
++        fromLocationId: s.locationId,
++        fromSlotCode: s.slotCode,
++        toLocationId: to,
++        toSlotCode: slot,
++        quantity,
++        originalLineId: origin,
++    };
++}
++function batch(type, to, lines, requestId = randomUUID()) {
++    return api.confirmInventoryTransfer({
++        requestId,
++        transferType: type,
++        fromScope: "site",
++        toScope: "location",
++        toLocationId: to,
++        lines,
++    });
++}
++
++test("01,13,14 multi-shelf dispatch", async () => {
+     const a = await seedItem("토크렌치", shelfA, 3);
+     const b = await seedItem("스패너17", shelfB, 9);
+     const c = await seedItem("스패너24", shelfC, 13);
+@@ -233,11 +365,37 @@ test("1-4,13-14: multi-shelf factory→team dispatch keeps company totals", asyn
+     assert.equal(result.replayed, false);
+     assert.match(result.transferNo, /^TR-\d{8}-\d+$/);
+     assert.equal(Number(await scalar("select sum(quantity) from inventory_stocks where item_id=$1", [a.id])), 3);
+-    assert.equal(Number(await scalar("select quantity from inventory_stocks where item_id=$1 and location_id=$2", [a.id, shelfA])), 2);
+-    assert.equal(Number(await scalar("select quantity from inventory_stocks where item_id=$1 and location_id=$2", [a.id, teamABox1])), 1);
++    assert.equal(
++        Number(
++            await scalar("select quantity from inventory_stocks where item_id=$1 and location_id=$2", [
++                a.id,
++                shelfA,
++            ])
++        ),
++        2
++    );
++    assert.equal(
++        Number(
++            await scalar("select quantity from inventory_stocks where item_id=$1 and location_id=$2", [
++                a.id,
++                teamABox1,
++            ])
++        ),
++        1
++    );
++    for (const [item, shelf, left, sent] of [
++        [a, shelfA, 2, 1],
++        [b, shelfB, 7, 2],
++        [c, shelfC, 12, 1],
++    ]) {
++        assert.equal(await qty(item.id, shelf), left);
++        assert.equal(await qty(item.id, teamABox1), sent);
++        assert.equal((await detail(item.id)).totalQuantity, left + sent);
++    }
++    assert.equal((await lines(result)).length, 3);
+ });
+ 
+-test("5-7,9-12: factory relocation, same-slot block, merge destination", async () => {
++test("05,07,09-12 factory relocation and merge", async () => {
+     const item = await seedItem("렌치", shelfA, 5);
+     await as(staff);
+     await api.confirmInventoryStockLocationMove({
+@@ -274,9 +432,10 @@ test("5-7,9-12: factory relocation, same-slot block, merge destination", async (
+     });
+     d = await api.fetchInventoryItemDetail(item.id, { categories: [] });
+     assert.equal(d.stocks.find((s) => s.locationId === shelfB).quantity, 5);
++    assert.equal(d.stocks.length, 1);
+ });
+ 
+-test("8,15-21: unlocated move, over-request, idempotent replay, hash conflict", async () => {
++test("20,21 replay and conflict", async () => {
+     const item = await seedItem("미지정툴", null, 4);
+     await as(staff);
+     const stock = item.stocks[0];
+@@ -304,7 +463,14 @@ test("8,15-21: unlocated move, over-request, idempotent replay, hash conflict",
+     const second = await api.confirmInventoryTransfer(payload);
+     assert.equal(second.replayed, true);
+     assert.equal(second.transferId, first.transferId);
+-    assert.equal(Number(await scalar("select sum(quantity) from inventory_stocks where item_id=$1", [item.id])), 4);
++    assert.equal(await qty(item.id, teamABox1), 2);
++    await as(admin);
++    await assert.rejects(api.confirmInventoryTransfer(payload), /중복 요청/);
++    await as(staff);
++    assert.equal(
++        Number(await scalar("select sum(quantity) from inventory_stocks where item_id=$1", [item.id])),
++        4
++    );
+     await assert.rejects(
+         () =>
+             api.confirmInventoryTransfer({
+@@ -363,7 +529,7 @@ test("8,15-21: unlocated move, over-request, idempotent replay, hash conflict",
+     );
+ });
+ 
+-test("22,25-26,3-4: revision, FIFO origin, team transfer keeps origin, inbound bypass blocked", async () => {
++test("22,25 stale revision and inbound bypass", async () => {
+     const item = await seedItem("추적툴", shelfA, 5);
+     await as(staff);
+     await api.confirmInventoryStockLocationMove({
+@@ -400,7 +566,7 @@ test("22,25-26,3-4: revision, FIFO origin, team transfer keeps origin, inbound b
+             }),
+         /반납 전표/
+     );
+-    await api.confirmInventoryStockLocationMove({
++    const moved = await api.confirmInventoryStockLocationMove({
+         itemId: item.id,
+         source: atBox,
+         targetLocationId: teamBBox,
+@@ -408,14 +574,7 @@ test("22,25-26,3-4: revision, FIFO origin, team transfer keeps origin, inbound b
+         quantity: 2,
+         locations: locations(),
+     });
+-    await db.exec("reset role");
+-    const origins = await rows(
+-        `select original_line_id is not null as has_origin from inventory_transfer_items
+-         where item_id=$1 order by created_at desc limit 1`,
+-        [item.id]
+-    );
+-    assert.equal(origins[0].has_origin, true);
+-    await as(staff);
++    assert.ok((await lines(moved))[0].original_line_id);
+     d = await api.fetchInventoryItemDetail(item.id, { categories: [] });
+     await assert.rejects(
+         () =>
+@@ -431,7 +590,7 @@ test("22,25-26,3-4: revision, FIFO origin, team transfer keeps origin, inbound b
+     );
+ });
+ 
+-test("2, return path and EA decimal block", async () => {
++test("02,19 explicit return and EA decimal", async () => {
+     const item = await seedItem("반납툴", shelfA, 3);
+     await as(staff);
+     await api.confirmInventoryStockLocationMove({
+@@ -470,8 +629,9 @@ test("2, return path and EA decimal block", async () => {
+             }),
+         /정수/
+     );
++    const requestId = randomUUID();
+     const ret = await api.returnInventoryTransfer({
+-        requestId: randomUUID(),
++        requestId,
+         toLocationId: shelfA,
+         lines: [
+             {
+@@ -483,11 +643,337 @@ test("2, return path and EA decimal block", async () => {
+         ],
+     });
+     assert.equal(ret.lineCount, 1);
+-    assert.equal(Number(await scalar("select quantity from inventory_stocks where item_id=$1 and location_id=$2", [item.id, shelfA])), 2);
+-    assert.equal(Number(await scalar("select quantity from inventory_stocks where item_id=$1 and location_id=$2", [item.id, teamABox1])), 1);
++    const replay = await api.returnInventoryTransfer({
++        requestId,
++        toLocationId: shelfA,
++        lines: [{ originalLineId: origin, fromStockId: stock.id, expectedRevision: stock.revision, quantity: 2 }],
++    });
++    assert.equal(replay.replayed, true);
++    assert.equal(replay.transferId, ret.transferId);
++    assert.equal((await lines(ret))[0].purpose, "return");
++    assert.equal(
++        Number(
++            await scalar("select quantity from inventory_stocks where item_id=$1 and location_id=$2", [
++                item.id,
++                shelfA,
++            ])
++        ),
++        2
++    );
++    assert.equal(
++        Number(
++            await scalar("select quantity from inventory_stocks where item_id=$1 and location_id=$2", [
++                item.id,
++                teamABox1,
++            ])
++        ),
++        1
++    );
++});
++
++test("03,04,06,26 bin ledger, slot, re-entry and repeated returns", async () => {
++    const { id } = await seedItem("분산 추적", shelfA, 10);
++    const origin = (await lines(await move(id, shelfA, teamABox1, 10)))[0].id;
++    const check = async (a, b, c, slot = 0) => {
++        for (const [loc, key, n] of [
++            [teamABox1, "", a],
++            [teamBBox, "", b],
++            [teamABox2, "", c],
++            [teamABox1, "S", slot],
++        ]) {
++            assert.equal(await qty(id, loc, key), n);
++            assert.equal(await balance(id, loc, origin, key), n);
++        }
++        assert.equal((await detail(id)).totalQuantity, 10);
++    };
++    const [sent] = await lines(await move(id, teamABox1, teamBBox, 3));
++    assert.equal(sent.original_line_id, origin);
++    assert.equal(sent.transfer_type, "team_transfer");
++    assert.equal(sent.from_team_id, teamA);
++    assert.equal(sent.to_team_id, teamB);
++    await check(7, 3, 0);
++    const [ret] = await lines(await move(id, teamBBox, shelfA, 2));
++    assert.equal(ret.purpose, "return");
++    assert.equal(ret.original_line_id, origin);
++    await check(7, 1, 0);
++    assert.equal(await qty(id, shelfA), 2);
++    const [internal] = await lines(await move(id, teamABox1, teamABox2, 4));
++    assert.equal(internal.transfer_type, "team_relocation");
++    assert.equal(internal.original_line_id, origin);
++    await check(3, 1, 4);
++    await move(id, teamABox2, teamABox1, 2);
++    await check(5, 1, 2);
++    const src = await stock(id, teamABox1);
++    await batch("team_relocation", teamABox1, [line(id, src, teamABox1, 2, " S ")]);
++    await check(3, 1, 2, 2);
++    await move(id, teamABox1, teamABox1, 2, "S");
++    await move(id, teamBBox, teamABox1, 1);
++    await check(6, 0, 2);
++    await move(id, teamABox2, shelfA, 1);
++    await move(id, teamABox2, shelfA, 1);
++    await check(6, 0, 0);
++    assert.equal(await qty(id, shelfA), 4);
++});
++
++test("08 unlocated via popover API and retry", async () => {
++    const item = await seedItem("미지정 화면", null, 4);
++    const source = item.stocks[0];
++    assert.equal(source.locationSite, null);
++    const input = {
++        itemId: item.id,
++        itemSite: item.site,
++        source,
++        requestId: randomUUID(),
++        targetLocationId: teamABox1,
++        targetSite: "workteam",
++        quantity: 3,
++        locations: locations(),
++    };
++    const first = await api.confirmInventoryStockLocationMove(input);
++    const second = await api.confirmInventoryStockLocationMove(input);
++    assert.equal(second.transferId, first.transferId);
++    assert.equal(second.replayed, true);
++    assert.equal(await qty(item.id, null), 1);
++    assert.equal(await qty(item.id, teamABox1), 3);
++    await move(item.id, teamABox1, null, 3);
++    assert.equal(await qty(item.id, null), 4);
+ });
+ 
+-test("27-30,33: info-only preserves stocks; edit_stocks move blocked; cutover create works", async () => {
++test("15,16,17 aggregate, insufficient batch and fault after slip", async () => {
++    const a = await seedItem("일괄1", shelfA, 5);
++    const b = await seedItem("일괄2", shelfB, 4);
++    const before = await inspect("select * from inventory_stocks where item_id in ($1,$2) order by id", [
++        a.id,
++        b.id,
++    ]);
++    const l = line(a.id, a.stocks[0], teamABox1, 3);
++    const m = line(b.id, b.stocks[0], teamABox1, 2);
++    const unchanged = async () => {
++        assert.deepEqual(
++            await inspect("select * from inventory_stocks where item_id in ($1,$2) order by id", [a.id, b.id]),
++            before
++        );
++        assert.equal(
++            (await inspect("select id from inventory_transfer_items where item_id in ($1,$2)", [a.id, b.id]))
++                .length,
++            0
++        );
++    };
++    await assert.rejects(batch("dispatch", teamABox1, [l, l]), /부족/);
++    await unchanged();
++    await assert.rejects(batch("dispatch", teamABox1, [l, { ...m, quantity: 5 }]), /부족/);
++    await unchanged();
++    const requestId = randomUUID();
++    await db.exec(`reset role;
++        create function inject_failure() returns trigger language plpgsql as $$
++        begin
++            if (select count(*) from public.inventory_transfer_items d join public.inventory_transfers h on h.id=d.transfer_id
++                where h.request_id='${requestId}')=2 and
++                (select count(*) from public.inventory_stocks where location_id='${teamABox1}' and item_id in ('${a.id}','${b.id}'))=2
++            then raise exception '주입: 두번째 목적지 기록'; end if;
++            return new;
++        end $$;
++        create trigger inject after insert on inventory_stocks for each row execute function inject_failure();`);
++    await as(staff);
++    try {
++        await assert.rejects(batch("dispatch", teamABox1, [l, m], requestId), /주입: 두번째/);
++        await unchanged();
++        assert.deepEqual(await inspect("select id from inventory_transfers where request_id=$1", [requestId]), []);
++    } finally {
++        await db.exec("reset role; drop trigger inject on inventory_stocks; drop function inject_failure()");
++        await as(staff);
++    }
++});
++
++test("18 finite quantities and exact decimal", async () => {
++    const item = await seedItem("소수", shelfA, 2, "m");
++    const run = (q) => batch("relocation", shelfB, [line(item.id, item.stocks[0], shelfB, q)]);
++    for (const q of [-1, 0, "NaN", "Infinity", "-Infinity", null]) await assert.rejects(run(q), /수량/);
++    assert.equal(await qty(item.id, shelfA), 2);
++    await run("0.1234567890123456789");
++    assert.equal(
++        await scalar("select quantity::text from inventory_stocks where item_id=$1 and location_id=$2", [
++            item.id,
++            shelfB,
++        ]),
++        "0.1234567890123456789"
++    );
++});
++
++test("23 scoped query before status, search and counts", async () => {
++    const id = await api.createInventoryItem({
++        name: "분산렌치",
++        site: "factory",
++        minQuantity: 3,
++        stocks: [
++            { locationId: shelfA, quantity: 10, slotCode: "" },
++            { locationId: null, quantity: 0, slotCode: "" },
++            { site: "workteam", locationId: teamBBox, quantity: 0, slotCode: "" },
++        ],
++    });
++    const list = async (filters) =>
++        (await api.fetchInventoryItems(filters, { categories: [], locations: locations() })).filter(
++            (x) => x.id === id
++        );
++    assert.deepEqual(await list({ site: "workteam" }), []);
++    await move(id, shelfA, teamABox1, 3);
++    await move(id, teamABox1, teamBBox, 1);
++    for (const [filters, expected, count] of [
++        [{}, 10, 3],
++        [{ site: "factory" }, 7, 1],
++        [{ site: "workteam", status: "low" }, 3, 2],
++        [{ locationId: teamA }, 2, 1],
++        [{ site: "workteam", locationId: teamB }, 1, 1],
++    ]) {
++        const found = await list(filters);
++        assert.equal(found.length, 1);
++        assert.equal(found[0].totalQuantity, expected);
++        assert.equal(found[0].stocks.length, count);
++        assert.equal(found[0].hasUnlocated, false);
++        assert.equal(found[0].site, "factory");
++        assert.equal(
++            api.expandInventoryItemsByStock(found).reduce((n, s) => n + s.quantity, 0),
++            expected
++        );
++    }
++    assert.deepEqual(await list({ site: "factory", search: "공구함1" }), []);
++    assert.equal((await list({ site: "workteam", search: "ㅂㅅㄹㅊ" })).length, 1);
++    assert.equal((await detail(id)).hasUnlocated, false);
++    await move(id, shelfA, teamABox1, 7);
++    assert.deepEqual(await list({ site: "factory" }), []);
++});
++
++test("24 FIFO split, reservations, explicit origin and over-return", async () => {
++    const { id } = await seedItem("혼합", shelfA, 10);
++    const first = (await lines(await move(id, shelfA, teamABox1, 3)))[0].id;
++    const second = (await lines(await move(id, shelfA, teamABox1, 7)))[0].id;
++    const s = await stock(id, teamABox1);
++    const take = (n, origin) => line(id, s, teamBBox, n, "", origin);
++    const ret = (lines) => api.returnInventoryTransfer({ requestId: randomUUID(), toLocationId: shelfA, lines });
++    await assert.rejects(batch("team_transfer", teamBBox, [take(2, first), take(2, first)]), /원반출 잔량/);
++    await assert.rejects(ret([take(2, first), take(2, first)]), /원반출 잔량/);
++    assert.equal(await balance(id, teamABox1, first), 3);
++    const split = await lines(await batch("team_transfer", teamBBox, [take(2), take(2)]));
++    assert.deepEqual(
++        split.map((x) => [x.original_line_id, Number(x.quantity)]),
++        [
++            [first, 2],
++            [first, 1],
++            [second, 1],
++        ]
++    );
++    const inB = await stock(id, teamBBox);
++    await assert.rejects(ret([line(id, inB, shelfA, 2, "", second)]), /원반출 잔량/);
++    await assert.rejects(
++        batch("team_transfer", teamABox1, [line(id, inB, teamABox1, 2, "", second)]),
++        /원반출 잔량/
++    );
++    const returned = await lines(await move(id, teamBBox, shelfA, 4));
++    assert.deepEqual(
++        returned.map((x) => [x.purpose, x.original_line_id, Number(x.quantity)]),
++        [
++            ["return", first, 3],
++            ["return", second, 1],
++        ]
++    );
++    assert.equal(await balance(id, teamBBox, second), 0);
++    assert.equal(await balance(id, teamABox1, second), 6);
++    assert.equal(await qty(id, shelfA), 4);
++});
++
++test("FIFO tie uses origin UUID; explicit reservations take priority", async () => {
++    const { id, stocks } = await seedItem("동일시각", shelfA, 8);
++    const draw = line(id, stocks[0], teamABox1, 4);
++    const dispatch = await batch("dispatch", teamABox1, [draw, draw]);
++    const [first, second] = (await lines(dispatch)).map((x) => x.id).sort();
++    const s = await stock(id, teamABox1);
++    const result = await batch("team_transfer", teamBBox, [
++        line(id, s, teamBBox, 4),
++        line(id, s, teamBBox, 3, "X", first),
++    ]);
++    const allocated = await lines(result);
++    assert.deepEqual(
++        allocated.map((x) => [x.to_slot_code, x.original_line_id, Number(x.quantity)]),
++        [
++            ["X", first, 3],
++            ["", first, 1],
++            ["", second, 3],
++        ]
++    );
++    assert.equal(await balance(id, teamABox1, second), 1);
++    assert.equal(await balance(id, teamBBox, first, "X"), 3);
++});
++
++test("return rejects changed total after mutation", async () => {
++    const { id } = await seedItem("반납 총량", shelfA, 5);
++    const [origin] = await lines(await move(id, shelfA, teamABox1, 3));
++    await db.exec(`reset role;
++        create function corrupt_return() returns trigger language plpgsql as $$
++        begin new.quantity := new.quantity+1; return new; end $$;
++        create trigger corrupt before update on inventory_stocks for each row
++            when (new.item_id='${id}' and new.location_id='${shelfA}') execute function corrupt_return();`);
++    await as(staff);
++    try {
++        await assert.rejects(move(id, teamABox1, shelfA, 2), /회사 전체 재고/);
++        assert.equal(await qty(id, shelfA), 2);
++        assert.equal(await qty(id, teamABox1), 3);
++        assert.equal(await balance(id, teamABox1, origin.id), 3);
++        assert.deepEqual(
++            await inspect("select id from inventory_transfer_items where original_line_id=$1", [origin.id]),
++            []
++        );
++    } finally {
++        await db.exec("reset role; drop trigger corrupt on inventory_stocks; drop function corrupt_return()");
++        await as(staff);
++    }
++});
++
++test("mixed direct and tracked stock cannot bypass return", async () => {
++    const id = await api.createInventoryItem({
++        name: "직접등록 혼합",
++        site: "factory",
++        stocks: [
++            { locationId: shelfA, quantity: 3, slotCode: "" },
++            { locationId: teamABox1, site: "workteam", quantity: 5, slotCode: "" },
++        ],
++    });
++    const [origin] = await lines(await move(id, shelfA, teamABox1, 3));
++    await assert.rejects(move(id, teamABox1, shelfA, 4), /원반출 잔량/);
++    assert.equal(await qty(id, teamABox1), 8);
++    const [tracked] = await lines(await move(id, teamABox1, shelfA, 3));
++    assert.equal(tracked.original_line_id, origin.id);
++    const [direct] = await lines(await move(id, teamABox1, shelfA, 5));
++    assert.equal(direct.purpose, "move");
++    assert.equal(direct.original_line_id, null);
++    assert.equal(await qty(id, shelfA), 8);
++});
++
++const cutover = readFileSync("supabase/phase2-2/post_cutover_permissions.sql", "utf8");
++async function applyCutover() {
++    await db.exec("reset role");
++    await db.exec("select set_config('rtb.inventory_cutover_verified','yes',false)");
++    await db.exec(cutover);
++    await as(author);
++}
++
++test("cutover rejects missing approval and missing RPC grant", async () => {
++    await db.exec("reset role");
++    await assert.rejects(db.exec(cutover), /검증 플래그/);
++    await db.exec("rollback");
++    await db.exec("select set_config('rtb.inventory_cutover_verified','yes',false)");
++    await db.exec(
++        "revoke execute on function public.inventory_update_item_info(uuid,bigint,jsonb) from authenticated"
++    );
++    await assert.rejects(db.exec(cutover), /실행 권한 검증/);
++    await db.exec("rollback");
++    await db.exec(
++        "grant execute on function public.inventory_update_item_info(uuid,bigint,jsonb) to authenticated"
++    );
++    await as(author);
++    assert.equal(await scalar("select has_table_privilege(current_user,'inventory_stocks','UPDATE')"), true);
++});
++
++test("28-30 stale info, blocked edit, cutover registration", async () => {
+     const item = await seedItem("보존툴", shelfA, 10);
+     await as(staff);
+     await api.confirmInventoryStockLocationMove({
+@@ -498,11 +984,14 @@ test("27-30,33: info-only preserves stocks; edit_stocks move blocked; cutover cr
+         quantity: 3,
+         locations: locations(),
+     });
+-    const stale = await api.fetchInventoryItemDetail(item.id, { categories: [] });
+-    // reopen as author with stale detail before move? use current for info
++    const stale = item;
+     await as(author);
+     const before = await rows("select * from inventory_stocks where item_id=$1 order by id", [item.id]);
+     await api.updateInventoryItemInfo(item.id, stale.revision, { note: "ok" });
++    assert.equal((await detail(item.id)).note, "ok");
++    assert.equal(await qty(item.id, shelfA), 7);
++    assert.equal(await qty(item.id, teamABox1), 3);
++    assert.equal((await detail(item.id)).totalQuantity, 10);
+     assert.deepEqual(await rows("select * from inventory_stocks where item_id=$1 order by id", [item.id]), before);
+     await assert.rejects(
+         () =>
+@@ -518,10 +1007,7 @@ test("27-30,33: info-only preserves stocks; edit_stocks move blocked; cutover cr
+             ]),
+         /이동전표/
+     );
+-    await db.exec("reset role");
+-    await db.exec("select set_config('rtb.inventory_cutover_verified','yes',false)");
+-    await db.exec(readFileSync("supabase/phase2-2/post_cutover_permissions.sql", "utf8"));
+-    await as(author);
++    await applyCutover();
+     const created = await api.createInventoryItem({
+         name: "컷오버등록",
+         site: "factory",
+@@ -530,6 +1016,7 @@ test("27-30,33: info-only preserves stocks; edit_stocks move blocked; cutover cr
+     });
+     assert.ok(created);
+     const createdDetail = await api.fetchInventoryItemDetail(created, { categories: [] });
++    assert.equal(createdDetail.totalQuantity, 1);
+     await assert.rejects(
+         () =>
+             api.editInventoryStocks(created, [
+@@ -547,11 +1034,318 @@ test("27-30,33: info-only preserves stocks; edit_stocks move blocked; cutover cr
+     );
+ });
+ 
+-test("34: multi-connection concurrency — 미실행 (PGlite 단일 연결)", () => {
+-    assert.equal("skipped", "skipped");
++test("27,33 cutover direct DML denied, lifecycle and photos", async () => {
++    await applyCutover();
++    assert.equal(await scalar("select has_table_privilege(current_user,'inventory_stocks','UPDATE')"), false);
++    const photo = new File(["test"], "tool.jpg", { type: "image/jpeg" });
++    const id = await api.createInventoryItem({
++        name: "컷오버 반출",
++        site: "factory",
++        locationId: null,
++        quantity: 4,
++        photos: [photo],
++    });
++    const before = await detail(id);
++    assert.equal(before.totalQuantity, 4);
++    assert.equal(before.photos.length, 1);
++    assert.ok(files.has(before.photos[0].storagePath));
++    for (const sql of [
++        "update inventory_stocks set quantity=100 where item_id=$1",
++        "insert into inventory_stocks(item_id,slot_code) values($1,'X')",
++        "delete from inventory_stocks where item_id=$1",
++    ])
++        await assert.rejects(db.query(sql, [id]), { code: "42501" });
++    await as(staff);
++    const [dispatch] = await lines(await move(id, null, teamABox1, 4));
++    assert.equal(dispatch.transfer_type, "dispatch");
++    assert.equal(await qty(id, teamABox1), 4);
++    const [ret] = await lines(await move(id, teamABox1, shelfA, 2));
++    assert.equal(ret.purpose, "return");
++    assert.equal(ret.original_line_id, dispatch.id);
++    assert.equal(await qty(id, shelfA), 2);
++    assert.equal(await qty(id, teamABox1), 2);
++    await as(author);
++    await api.saveInventoryItemEdits(before, { note: "수정", remove_photos: [before.photos[0].id] }, [], [photo]);
++    const updated = await detail(id);
++    assert.equal(updated.note, "수정");
++    assert.equal(updated.photos.length, 1);
++    assert.ok(files.has(updated.photos[0].storagePath));
++    assert.ok(!files.has(before.photos[0].storagePath));
++    assert.equal(updated.totalQuantity, 4);
++    await assert.rejects(api.deleteInventoryItem(id, updated.revision), /재고/);
++    await assert.rejects(api.deleteInventoryLocation(teamA), /재고/);
++    const empty = await seedItem("삭제", null, 0);
++    await api.deleteInventoryItem(empty.id, empty.revision);
++    assert.deepEqual(await rows("select id from inventory_items where id=$1", [empty.id]), []);
++    const vacant = randomUUID();
++    await db.query("insert into inventory_locations(id,name,site) values($1,'빈 선반','factory')", [vacant]);
++    await api.deleteInventoryLocation(vacant);
++    assert.deepEqual(await rows("select id from inventory_locations where id=$1", [vacant]), []);
++    await db.exec("set request.jwt.claim.sub = ''");
++    await assert.rejects(api.createInventoryItem({ name: "미인증", site: "factory", quantity: 1 }), /권한/);
++    await assert.rejects(move(id, shelfA, teamABox1, 1), /권한/);
++    const outsider = randomUUID();
++    await db.exec(`reset role; insert into auth.users values('${outsider}');
++        insert into profiles values('${outsider}','visitor','Visitor')`);
++    await as(outsider);
++    await assert.rejects(api.createInventoryItem({ name: "외부", site: "factory", quantity: 1 }), /권한/);
++    await assert.rejects(move(id, shelfA, teamABox1, 1), /권한/);
++    await as(admin);
++    assert.equal((await lines(await move(id, shelfA, teamABox1, 1)))[0].transfer_type, "dispatch");
+ });
+ 
+-test("35: deferred check_complete commits under authenticated", async () => {
++test("31 immutable history, incomplete commit, constraints and reversal exclusion", async () => {
++    const { id } = await seedItem("역전표", shelfA, 5);
++    const origin = (await lines(await move(id, shelfA, teamABox1, 5)))[0].id;
++    const forward = await move(id, teamABox1, teamBBox, 2);
++    const from = await stock(id, teamBBox);
++    assert.equal(await balance(id, teamBBox, origin), 2);
++    await db.exec("reset role");
++    try {
++        await assert.rejects(
++            db.query("update inventory_transfers set memo='bad' where id=$1", [forward.transferId]),
++            { code: "55000" }
++        );
++        await assert.rejects(
++            db.query("delete from inventory_transfer_items where transfer_id=$1", [forward.transferId]),
++            { code: "55000" }
++        );
++        await assert.rejects(db.query("update inventory_stocks set quantity='NaN' where item_id=$1", [id]), {
++            code: "23514",
++        });
++        await assert.rejects(db.query("update inventory_stocks set slot_code=' X' where item_id=$1", [id]), {
++            code: "23514",
++        });
++        await assert.rejects(db.query("insert into inventory_stocks(item_id) values ($1),($1)", [id]), {
++            code: "23505",
++        });
++        const header = `insert into inventory_transfers(request_id,request_hash,transfer_type,purpose,from_site,to_site,
++            from_scope,to_scope,from_location_id,to_location_id,from_label,to_label,line_count,created_by,created_by_name,reversed_transfer_id)
++            select gen_random_uuid(),request_hash,'team_transfer','reversal',to_site,from_site,to_scope,from_scope,
++                to_location_id,from_location_id,to_label,from_label,line_count,auth.uid(),'fixture',id
++            from inventory_transfers where id=$1 returning id`;
++        await db.exec("begin");
++        await db.query(header, [forward.transferId]);
++        await assert.rejects(db.exec("commit"), { code: "23514" });
++        await db.exec("begin");
++        const reverseId = await scalar(header, [forward.transferId]);
++        await db.query(
++            `insert into inventory_transfer_items(transfer_id,line_no,item_id,from_stock_id,
++            from_location_id,to_location_id,from_team_id,to_team_id,from_path,to_path,from_slot_code,to_slot_code,
++            quantity,item_name,item_spec,unit,item_snapshot,original_line_id,reversed_line_id)
++            select $1,line_no,item_id,$2,to_location_id,from_location_id,to_team_id,from_team_id,to_path,from_path,
++                to_slot_code,from_slot_code,quantity,item_name,item_spec,unit,item_snapshot,original_line_id,id
++            from inventory_transfer_items where transfer_id=$3`,
++            [reverseId, from.id, forward.transferId]
++        );
++        await db.query(`select inventory_transfer_internal.apply_move_qty($1,$2,$3,'',2)`, [
++            from.id,
++            id,
++            teamABox1,
++        ]);
++        await db.exec("commit");
++    } catch (e) {
++        await db.exec("rollback");
++        throw e;
++    } finally {
++        await as(author);
++    }
++    assert.equal(await balance(id, teamABox1, origin), 5);
++    assert.equal(await balance(id, teamBBox, origin), 0);
++    assert.equal(await qty(id, teamABox1), 5);
++});
++
++test("snapshot inherited config and UI label survive deletion", async () => {
++    const parentFields = [
++        { id: "size", label: "크기", unit: "mm" },
++        { id: "hidden", label: "숨김" },
++        { id: "expiry", label: "검사일", kind: "date", dday: true, ddayWarnDays: 14 },
++    ];
++    const parentGroups = [
++        {
++            id: "g",
++            name: "형식",
++            selection: "multiple",
++            buttons: [
++                { id: "a", label: "롱" },
++                { id: "b", label: "숏" },
++            ],
++        },
++        { id: "unused", name: "제외", buttons: [{ id: "x", label: "제외" }] },
++    ];
++    const categories = [];
++    for (let depth = 1; depth <= 5; depth++) {
++        const category = {
++            id: randomUUID(),
++            parentId: categories.at(-1)?.id ?? null,
++            name: `분류${depth}`,
++            systemKey: null,
++            formFields:
++                depth === 4
++                    ? parentFields
++                    : depth === 5
++                      ? [{ id: "weight", label: "중량", unit: "kg" }]
++                      : [{ id: "bad", label: "무시" }],
++            formButtonGroups: depth === 4 ? parentGroups : [],
++            disabledInheritedFieldIds: depth === 5 ? ["hidden"] : [],
++            disabledInheritedButtonGroupIds: depth === 5 ? ["unused"] : [],
++        };
++        categories.push(category);
++        await db.query("insert into inventory_categories(id,parent_id,name,metadata) values($1,$2,$3,$4)", [
++            category.id,
++            category.parentId,
++            category.name,
++            JSON.stringify(category),
++        ]);
++    }
++    const leaf = categories.at(-1);
++    const formData = {
++        fieldValues: { size: " 17 ", weight: "2", hidden: "X", expiry: "2026-01-01", bad: "bad" },
++        activeButtonIds: ["b", "x", "a"],
++    };
++    const expected = api.buildInventoryItemSpecLabel(formData, leaf, categories, "raw");
++    assert.equal(expected, "17 mm · 2 kg · 롱 · 숏");
++    const id = await api.createInventoryItem({
++        name: "스냅샷",
++        site: "factory",
++        categoryId: leaf.id,
++        formData,
++        spec: "raw",
++        locationId: shelfA,
++        quantity: 2,
++    });
++    const sent = await move(id, shelfA, teamABox1, 2);
++    await db.query("update inventory_categories set metadata='{}' where id=$1", [leaf.parentId]);
++    await db.query("delete from inventory_categories where id=$1", [leaf.id]);
++    assert.deepEqual(await rows("select id from inventory_categories where id=$1", [leaf.id]), []);
++    const [d] = await lines(sent);
++    assert.equal(d.item_spec, expected);
++    assert.equal(d.item_snapshot.display_spec, expected);
++    assert.equal(d.item_snapshot.raw_spec, "raw");
++    assert.deepEqual(d.item_snapshot.metadata, formData);
++    assert.deepEqual(
++        d.item_snapshot.fields.map((f) => f.id),
++        ["default-quantity", "size", "expiry", "weight"]
++    );
++    assert.equal(d.item_snapshot.fields[2].ddayWarnDays, 14);
++    assert.deepEqual(d.item_snapshot.button_groups, [parentGroups[0]]);
++    const [r] = await lines(await move(id, teamABox1, shelfA, 1));
++    assert.equal(r.item_spec, "raw");
++});
++
++test(
++    "34 independent sessions: replay, stale source, new destination, opposite moves, return, delete",
++    { skip: native ? false : "PGlite 단일 연결", timeout: 30000 },
++    async () => {
++        const clients = [0, 1].map(() => cluster.getPgClient("postgres", "127.0.0.1"));
++        const [one, two] = clients;
++        await Promise.all(
++            clients.map(async (c) => {
++                await c.connect();
++                await c.query(
++                    `set role authenticated; set request.jwt.claim.sub='${staff}'; set statement_timeout='8s'`
++                );
++            })
++        );
++        assert.notEqual(one.processID, two.processID);
++        console.log("independent PostgreSQL backends", one.processID, two.processID);
++        // Keep the first transaction open until PostgreSQL itself reports the other waiting.
++        async function race(a, b, expectedError) {
++            await one.query("begin");
++            const first = (await one.query(a)).rows[0]?.result;
++            const waiting = two.query(b).then(
++                (r) => ({ result: r.rows[0]?.result }),
++                (error) => ({ error })
++            );
++            let blocked = false;
++            try {
++                const end = Date.now() + 4000;
++                while (Date.now() < end) {
++                    blocked = await scalar("select $1::int=any(pg_blocking_pids($2::int))", [
++                        one.processID,
++                        two.processID,
++                    ]);
++                    if (blocked) break;
++                }
++            } finally {
++                await one.query("commit");
++            }
++            const second = await waiting;
++            assert.ok(blocked, "second backend never waited for first");
++            if (expectedError) assert.equal(second.error?.code, expectedError);
++            else if (second.error) throw second.error;
++            return [first, second.result];
++        }
++        async function request(id, from, to, quantity, type = "relocation") {
++            const s = await stock(id, from);
++            const json = JSON.stringify([
++                {
++                    item_id: id,
++                    from_stock_id: s.id,
++                    expected_revision: s.revision,
++                    from_location_id: from,
++                    from_slot_code: "",
++                    to_location_id: to,
++                    to_slot_code: "",
++                    quantity,
++                },
++            ]);
++            return type === "return"
++                ? {
++                      text: "select return_inventory_transfer($1,$2,$3::jsonb) as result",
++                      values: [randomUUID(), to, json],
++                  }
++                : {
++                      text: "select confirm_inventory_transfer($1,$2,'location',$3,'location',$4,$5::jsonb) as result",
++                      values: [randomUUID(), type, from, to, json],
++                  };
++        }
++        try {
++            const { id } = await seedItem("동시 요청", shelfA, 12);
++            const send = await request(id, shelfA, teamABox1, 4, "dispatch");
++            const [first, replay] = await race(send, send);
++            assert.equal(first.transfer_id, replay.transfer_id);
++            assert.equal(replay.replayed, true);
++            assert.equal(await qty(id, teamABox1), 4);
++            const ret = await request(id, teamABox1, shelfA, 1, "return");
++            const [r, again] = await race(ret, ret);
++            assert.equal(again.replayed, true);
++            assert.equal(again.transfer_id, r.transfer_id);
++            assert.equal(await qty(id, teamABox1), 3);
++            await race(await request(id, shelfA, shelfB, 3), await request(id, shelfA, shelfC, 3), "IV002");
++            assert.equal(await qty(id, shelfA), 6);
++            assert.equal(await qty(id, shelfC), 0);
++            await race(await request(id, shelfA, shelfC, 1), await request(id, shelfB, shelfC, 1));
++            assert.equal(await qty(id, shelfC), 2);
++            assert.equal(
++                Number(
++                    await scalar("select count(*) from inventory_stocks where item_id=$1 and location_id=$2", [
++                        id,
++                        shelfC,
++                    ])
++                ),
++                1
++            );
++            await race(await request(id, shelfA, shelfB, 1), await request(id, shelfB, shelfA, 1), "IV002");
++            assert.equal(await qty(id, shelfA), 4);
++            assert.equal(await qty(id, shelfB), 3);
++            const loc = randomUUID();
++            await db.query("insert into inventory_locations(id,name,site) values($1,'삭제경합','factory')", [loc]);
++            await race(
++                await request(id, shelfB, loc, 1),
++                { text: "select inventory_delete_location_tree($1)", values: [loc] },
++                "23514"
++            );
++            assert.equal(await qty(id, loc), 1);
++            assert.equal((await detail(id)).totalQuantity, 12);
++        } finally {
++            await one.query("rollback");
++            await Promise.all(clients.map((c) => c.end()));
++        }
++    }
++);
++
++test("35 deferred check_complete commits under authenticated", async () => {
+     await as(staff);
+     const item = await seedItem("완료검사", shelfA, 1);
+     await as(staff);
+@@ -577,7 +1371,9 @@ test("35: deferred check_complete commits under authenticated", async () => {
+                 ]),
+             ]
+         );
++        assert.equal(await scalar("select current_user"), "authenticated");
+         await db.exec("commit");
++        assert.equal(await qty(item.id, teamABox1), 1);
+     } catch (e) {
+         await db.exec("rollback");
+         throw e;

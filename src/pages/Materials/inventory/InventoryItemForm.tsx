@@ -567,6 +567,7 @@ export type InventoryItemFormValues = {
     /** 선택된 카테고리 버튼 id 목록 */
     activeButtonIds: string[];
     stocks: InventoryItemStockDraft[];
+    removedStockIds?: string[];
     newPhotos: File[];
     newPreviews: string[];
     existingPhotos: Array<{ id: string; url: string }>;
@@ -602,6 +603,7 @@ export function createEmptyInventoryItemFormValues(): InventoryItemFormValues {
 }
 
 interface InventoryItemFormProps {
+    editing: boolean;
     values: InventoryItemFormValues;
     onChange: (next: InventoryItemFormValues) => void;
     categories: InventoryCategory[];
@@ -614,6 +616,7 @@ interface InventoryItemFormProps {
 }
 
 export default function InventoryItemForm({
+    editing,
     values,
     onChange,
     categories,
@@ -642,6 +645,7 @@ export default function InventoryItemForm({
     );
     const quantityField =
         categoryFields.find(isInventoryQuantityFormField) ?? null;
+    const quantityStock = editing && values.stocks.length > 1 ? values.stocks[0] : null;
     const textCategoryFields = categoryFields.filter(
         (field) => !isInventoryDateFormField(field)
     );
@@ -774,6 +778,7 @@ export default function InventoryItemForm({
         const nextValues: Record<string, string> = {};
         for (const field of fields) {
             if (isInventoryQuantityFormField(field)) {
+                if (editing) continue;
                 nextValues[field.id] =
                     values.fieldValues[field.id] ??
                     values.stocks[0]?.quantity ??
@@ -802,9 +807,9 @@ export default function InventoryItemForm({
                 cat && !isInventoryUncategorizedCategory(cat)
                     ? cat.name.trim() || values.name
                     : values.name,
-            unit: nextUnit,
+            unit: editing ? values.unit : nextUnit,
             fieldValues: nextValues,
-            stocks: nextStocks,
+            stocks: editing ? values.stocks : nextStocks,
             activeButtonIds: values.activeButtonIds.filter((id) =>
                 flattenInventoryCategoryFormButtons(groups).some((b) => b.id === id)
             ),
@@ -823,14 +828,15 @@ export default function InventoryItemForm({
                           {
                               key: `new-${Date.now()}`,
                               locationId: "",
+                              site: preferredLocationSite,
                               slotCode: "",
                               quantity: value || "0",
                           },
                       ];
             patch({
-                fieldValues: nextFieldValues,
+                fieldValues: editing ? values.fieldValues : nextFieldValues,
                 stocks: nextStocks,
-                unit: field.unit.trim() || values.unit || "EA",
+                unit: editing ? values.unit : field.unit.trim() || values.unit || "EA",
             });
             return;
         }
@@ -867,7 +873,7 @@ export default function InventoryItemForm({
             i === index ? { ...s, ...partial } : s
         );
         const nextFieldValues = { ...values.fieldValues };
-        if (index === 0 && partial.quantity != null && quantityField) {
+        if (!editing && index === 0 && partial.quantity != null && quantityField) {
             nextFieldValues[quantityField.id] = partial.quantity;
         }
         patch({ stocks: nextStocks, fieldValues: nextFieldValues });
@@ -890,7 +896,15 @@ export default function InventoryItemForm({
 
     const removeStock = (index: number) => {
         if (values.stocks.length <= 1) return;
-        patch({ stocks: values.stocks.filter((_, i) => i !== index) });
+        const stock = values.stocks[index];
+        if (stock.id && Number(stock.quantity.replace(/,/g, "")) !== 0) {
+            showError("수량이 남은 위치는 삭제할 수 없습니다. 먼저 재고를 이동하거나 수량을 조정해 주세요.");
+            return;
+        }
+        patch({
+            stocks: values.stocks.filter((_, i) => i !== index),
+            removedStockIds: stock.id ? [...(values.removedStockIds ?? []), stock.id] : values.removedStockIds,
+        });
     };
 
     const appendImageFiles = (incoming: File[]) => {
@@ -1072,9 +1086,7 @@ export default function InventoryItemForm({
                                 {textCategoryFields.map((field) => {
                                     const isQty = isInventoryQuantityFormField(field);
                                     const fieldValue = isQty
-                                        ? values.fieldValues[field.id] ??
-                                          values.stocks[0]?.quantity ??
-                                          ""
+                                        ? values.stocks[0]?.quantity ?? ""
                                         : values.fieldValues[field.id] ?? "";
                                     const showUnit = isQty || !!field.unit.trim();
                                     const unitFirst =
@@ -1093,6 +1105,9 @@ export default function InventoryItemForm({
                                         <div className="flex min-w-0 flex-col gap-2">
                                             <label className="block text-sm font-medium text-gray-700">
                                                 {field.label}
+                                                {quantityStock && ` (${formatInventoryStockLocationBadge(
+                                                    quantityStock, locations, preferredLocationSite
+                                                ).label}${quantityStock.slotCode ? ` · ${quantityStock.slotCode}` : ""})`}
                                             </label>
                                             <div className="relative h-12">
                                                 <input
@@ -1103,11 +1118,11 @@ export default function InventoryItemForm({
                                                         setFieldValue(field, e.target.value)
                                                     }
                                                     placeholder={field.label}
-                                                    disabled={disabled}
+                                                    disabled={disabled || editing}
                                                     className="h-full w-full rounded-xl border border-gray-200 bg-white px-4 pr-12 text-base text-gray-900 placeholder:text-gray-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:opacity-50"
                                                 />
                                                 <QuantityStepperButtons
-                                                    disabled={disabled}
+                                                    disabled={disabled || editing}
                                                     onIncrement={() => {
                                                         const parsed =
                                                             parseInventoryQuantity(fieldValue);
@@ -1295,13 +1310,18 @@ export default function InventoryItemForm({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        disabled={disabled}
+                        disabled={disabled || editing}
                         icon={<IconPlus className="w-4 h-4" />}
                         onClick={addStock}
                     >
                         위치 추가
                     </Button>
                 </div>
+                {editing && (
+                    <p className="mb-2 text-sm text-gray-500">
+                        재고 수량과 위치는 읽기 전용입니다. 이동하려면 상세 화면의 위치 배지를 선택하세요.
+                    </p>
+                )}
                 <div className="flex flex-col gap-3">
                     {values.stocks.map((stock, index) => (
                         <div key={stock.key} className="flex items-start gap-2">
@@ -1310,7 +1330,7 @@ export default function InventoryItemForm({
                                 value={stock.locationId}
                                 site={stock.site ?? preferredLocationSite}
                                 preferredSite={preferredLocationSite}
-                                disabled={disabled}
+                                disabled={disabled || editing}
                                 onSiteChange={(nextSite) =>
                                     updateStock(index, {
                                         site: nextSite,
@@ -1319,6 +1339,7 @@ export default function InventoryItemForm({
                                     })
                                 }
                                 onChange={(locationId) => {
+                                    if (locationId === stock.locationId) return;
                                     const loc = locations.find(
                                         (l) => l.id === locationId
                                     );
@@ -1329,7 +1350,7 @@ export default function InventoryItemForm({
                                     });
                                 }}
                             />
-                            {values.stocks.length > 1 && (
+                            {!editing && values.stocks.length > 1 && (
                                 <button
                                     type="button"
                                     className="mt-2 shrink-0 px-1 text-xs text-red-500 disabled:opacity-50"

@@ -1,0 +1,1861 @@
+diff --git a/src/lib/inventoryApi.ts b/src/lib/inventoryApi.ts
+index c4bb0c9..6b6e27f 100644
+--- a/src/lib/inventoryApi.ts
++++ b/src/lib/inventoryApi.ts
+@@ -486,6 +486,8 @@ export interface InventoryPhoto {
+ 
+ export interface InventoryStock {
+     id: string;
++    /** 상세 조회에서만 제공. 목록 캐시로는 수정할 수 없다. */
++    revision?: number;
+     locationId: string | null;
+     locationName: string | null;
+     /** 위치가 속한 사이트 (공장/작업팀). 없으면 아이템 site 사용 */
+@@ -546,6 +548,7 @@ export interface InventoryItemListRow {
+ }
+ 
+ export interface InventoryItemDetail extends InventoryItemListRow {
++    revision: number;
+     photos: InventoryPhoto[];
+ }
+ 
+@@ -1164,6 +1167,7 @@ export interface CreateInventoryItemInput {
+     locationId?: string | null;
+     slotCode?: string;
+     stocks?: Array<{
++        site?: InventorySite;
+         locationId: string | null;
+         slotCode: string;
+         quantity: number;
+@@ -1171,24 +1175,6 @@ export interface CreateInventoryItemInput {
+     photos?: File[];
+ }
+ 
+-export interface UpdateInventoryItemInput {
+-    name: string;
+-    spec: string;
+-    categoryId: string | null;
+-    unit: string;
+-    minQuantity: number;
+-    note: string;
+-    formData?: InventoryItemFormData;
+-    stocks: Array<{
+-        id?: string;
+-        locationId: string | null;
+-        slotCode: string;
+-        quantity: number;
+-    }>;
+-    newPhotos?: File[];
+-    removePhotoIds?: string[];
+-}
+-
+ function fileExtension(file: File) {
+     const ext = file.name.includes(".") ? file.name.split(".").pop() || "" : "";
+     const safe = ext.replace(/[^a-zA-Z0-9]/g, "");
+@@ -1934,23 +1920,16 @@ function collectInventoryLocationDescendantIds(
+ }
+ 
+ export async function deleteInventoryLocation(locationId: string): Promise<void> {
+-    const locations = await fetchInventoryLocations();
+-    const descendantIds = collectInventoryLocationDescendantIds(locations, locationId);
+-    if (descendantIds.length > 0) {
+-        const { error: childError } = await supabase
+-            .from("inventory_locations")
+-            .delete()
+-            .in("id", descendantIds);
+-        if (childError) {
+-            throw new Error(childError.message || "하위 위치 삭제에 실패했습니다.");
+-        }
+-    }
+-    const { error } = await supabase.from("inventory_locations").delete().eq("id", locationId);
+-    if (error) throw new Error(error.message || "보관 위치 삭제에 실패했습니다.");
++    const { data, error } = await supabase.rpc("inventory_delete_location_tree", {
++        p_location_id: locationId,
++    });
++    if (error) throw writeError(error);
++    if (data !== locationId) throw new Error("위치 삭제 결과를 확인할 수 없습니다.");
+ }
+ 
+ type RawItem = {
+     id: string;
++    revision?: number;
+     name: string;
+     spec: string | null;
+     site?: string | null;
+@@ -1964,6 +1943,7 @@ type RawItem = {
+     inventory_categories: { id: string; name: string } | { id: string; name: string }[] | null;
+     inventory_stocks: Array<{
+         id: string;
++        revision?: number;
+         location_id: string | null;
+         slot_code: string | null;
+         quantity: number | string | null;
+@@ -2011,6 +1991,7 @@ function mapRawItem(row: RawItem, signedByPath: Map<string, string>): InventoryI
+         const loc = locationFromJoin(stock.inventory_locations);
+         return {
+             id: stock.id,
++            revision: stock.revision,
+             locationId: stock.location_id,
+             locationName: loc?.name ?? null,
+             locationSite: loc?.site ?? null,
+@@ -2081,7 +2062,15 @@ const ITEM_SELECT_WITH_META = `
+   inventory_item_photos ( id, storage_path, file_name, content_type, sort_order )
+ `;
+ 
+-const ITEM_DETAIL_SELECT = ITEM_SELECT_WITH_META;
++const ITEM_DETAIL_SELECT = `
++  id, revision, name, spec, site, category_id, unit, min_quantity, note, metadata, created_by, updated_at,
++  inventory_categories ( id, name ),
++  inventory_stocks (
++    revision, id, location_id, slot_code, quantity,
++    inventory_locations ( id, name, site )
++  ),
++  inventory_item_photos ( id, storage_path, file_name, content_type, sort_order )
++`;
+ 
+ async function queryInventoryItemRows(site?: InventorySite): Promise<RawItem[]> {
+     let query = supabase
+@@ -2396,30 +2385,15 @@ export async function fetchInventoryItemDetail(
+     itemId: string,
+     options: { categories?: InventoryCategory[] } = {}
+ ): Promise<InventoryItemDetail> {
+-    let data: unknown = null;
+-    let error: { message?: string } | null = null;
+-
+     // 상세 조회와 카테고리 조회를 동시에
+-    const [withMeta, categories] = await Promise.all([
++    const [{ data, error }, categories] = await Promise.all([
+         supabase.from("inventory_items").select(ITEM_DETAIL_SELECT).eq("id", itemId).single(),
+         options.categories ? Promise.resolve(options.categories) : fetchInventoryCategories(),
+     ]);
+-    if (withMeta.error && /metadata/i.test(withMeta.error.message || "")) {
+-        const fallback = await supabase
+-            .from("inventory_items")
+-            .select(ITEM_SELECT)
+-            .eq("id", itemId)
+-            .single();
+-        data = fallback.data;
+-        error = fallback.error;
+-    } else {
+-        data = withMeta.data;
+-        error = withMeta.error;
+-    }
+-
+     if (error || !data) throw new Error(error?.message || "자재 상세를 불러오지 못했습니다.");
+ 
+-    const row = data as unknown as RawItem;
++    const row = data as unknown as RawItem & { revision: number };
++    if (!Number.isSafeInteger(row.revision)) throw new Error("품목 버전을 확인할 수 없습니다.");
+     const photoRows = [...(row.inventory_item_photos ?? [])].sort(
+         (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)
+     );
+@@ -2435,6 +2409,7 @@ export async function fetchInventoryItemDetail(
+ 
+     return {
+         ...base,
++        revision: row.revision,
+         spec: buildInventoryItemSpecLabel(
+             base.formData,
+             category,
+@@ -2456,21 +2431,23 @@ export async function fetchInventoryItemDetail(
+     };
+ }
+ 
+-async function uploadItemPhotos(userId: string, itemId: string, files: File[]) {
++async function stageItemPhotos(itemId: string, files: File[]) {
+     const rows: Array<{
+-        item_id: string;
+         storage_path: string;
+         file_name: string;
+         content_type: string;
+         sort_order: number;
+     }> = [];
++    if (!files.length) return rows;
++    const { data: { user } } = await supabase.auth.getUser();
++    if (!user) throw new Error("로그인 정보를 확인할 수 없습니다.");
+     const uploaded: string[] = [];
+ 
+     try {
+         for (let i = 0; i < files.length; i += 1) {
+             const file = files[i];
+             const uploadFile = await compressReceiptImage(file);
+-            const path = `${userId}/${itemId}/${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${fileExtension(uploadFile)}`;
++            const path = `${user.id}/${itemId}/${crypto.randomUUID()}.${fileExtension(uploadFile)}`;
+             try {
+                 await uploadStorageFile(PHOTO_BUCKET, path, uploadFile, {
+                     contentType: uploadFile.type || "image/jpeg",
+@@ -2480,17 +2457,13 @@ async function uploadItemPhotos(userId: string, itemId: string, files: File[]) {
+             }
+             uploaded.push(path);
+             rows.push({
+-                item_id: itemId,
+                 storage_path: path,
+                 file_name: file.name,
+                 content_type: uploadFile.type || "image/jpeg",
+                 sort_order: i,
+             });
+         }
+-        if (rows.length > 0) {
+-            const { error } = await supabase.from("inventory_item_photos").insert(rows);
+-            if (error) throw new Error(error.message || "사진 저장에 실패했습니다.");
+-        }
++        return rows;
+     } catch (err) {
+         if (uploaded.length > 0) {
+             await removeStorageFiles(PHOTO_BUCKET, uploaded).catch((e) => console.warn("[inventory] 사진 정리 실패:", e));
+@@ -2499,206 +2472,194 @@ async function uploadItemPhotos(userId: string, itemId: string, files: File[]) {
+     }
+ }
+ 
+-export async function createInventoryItem(input: CreateInventoryItemInput): Promise<string> {
+-    const {
+-        data: { user },
+-    } = await supabase.auth.getUser();
+-    if (!user) throw new Error("로그인 정보를 확인할 수 없습니다.");
+-
+-    const name = input.name.trim();
+-    if (!name) throw new Error("자재명을 입력해 주세요.");
+-
+-    const stockRows =
+-        input.stocks && input.stocks.length > 0
+-            ? input.stocks.map((s) => ({
+-                  location_id: s.locationId || null,
+-                  slot_code: s.slotCode.trim() || "",
+-                  quantity: toNumber(s.quantity),
+-              }))
+-            : [
+-                  {
+-                      location_id: input.locationId || null,
+-                      slot_code: input.slotCode?.trim() || "",
+-                      quantity: toNumber(input.quantity ?? 0),
+-                  },
+-              ];
+-
+-    for (const row of stockRows) {
+-        if (row.quantity < 0) throw new Error("수량은 0 이상이어야 합니다.");
+-    }
+-
+-    const formData = input.formData ?? {
+-        fieldValues: {},
+-        activeButtonIds: [],
+-        modelName: "",
+-        manufacturer: "",
+-    };
+-    const site = normalizeInventorySite(input.site);
+-    const { data: item, error } = await supabase
+-        .from("inventory_items")
+-        .insert({
+-            site,
+-            name,
+-            spec: input.spec?.trim() || "",
+-            category_id: input.categoryId || null,
+-            unit: input.unit?.trim() || "EA",
+-            min_quantity: input.minQuantity ?? 0,
+-            note: input.note?.trim() || "",
+-            metadata: {
+-                fieldValues: formData.fieldValues,
+-                activeButtonIds: formData.activeButtonIds,
+-                modelName: formData.modelName?.trim() || "",
+-                manufacturer: formData.manufacturer?.trim() || "",
+-            },
+-            created_by: user.id,
+-        })
+-        .select("id")
+-        .single();
++function writeError(error: { code?: string; message: string }) {
++    switch (error.code) {
++        case "42501": return new Error("이 작업을 수행할 권한이 없습니다.");
++        case "IV001": return new Error("품목 정보가 변경되었습니다. 다시 열어 주세요.");
++        case "IV002": return new Error(`재고 상태를 확인해 주세요. ${error.message}`);
++        case "P0002": return new Error(error.message);
++        default: return new Error(error.message || "저장 결과를 확인할 수 없습니다. 새로고침해 주세요.");
++    }
++}
+ 
+-    if (error || !item) throw new Error(error?.message || "자재 등록에 실패했습니다.");
++type InfoPatch = {
++    name?: string;
++    spec?: string;
++    category_id?: string | null;
++    note?: string;
++    min_quantity?: number;
++    metadata?: Partial<InventoryItemFormData>;
++    remove_photos?: string[];
++};
+ 
+-    const { error: stockError } = await supabase.from("inventory_stocks").insert(
+-        stockRows.map((row) => ({ ...row, item_id: item.id }))
+-    );
+-    if (stockError) {
+-        await supabase.from("inventory_items").delete().eq("id", item.id);
+-        throw new Error(stockError.message || "재고 등록에 실패했습니다.");
++type StockBin = { site: InventorySite; location_id: string | null; slot_code: string; quantity: number };
++type StockRef = { id: string; revision: number };
++export type InventoryStockChange =
++    | ({ op: "add" } & StockBin)
++    | ({ op: "set" | "move" } & StockRef & StockBin)
++    | ({ op: "remove" } & StockRef);
++
++export function inventoryStockRef(stock: InventoryStock): StockRef {
++    if (stock.revision == null || !Number.isSafeInteger(stock.revision)) {
++        throw new Error("재고를 다시 불러와 주세요.");
++    }
++    return { id: stock.id, revision: stock.revision };
++}
++
++/** 편집을 시작한 행만 비교한다. 서버 재조회 결과와의 차집합으로 삭제하지 않는다. */
++export function buildInventoryStockChanges(
++    detail: InventoryItemDetail,
++    drafts: { id?: string; site: InventorySite; locationId: string; slotCode: string; quantity: string }[],
++    removedStockIds: string[] = []
++): InventoryStockChange[] {
++    const originals = new Map(detail.stocks.map((s) => [s.id, s]));
++    const changes: InventoryStockChange[] = [];
++    for (const draft of drafts) {
++        const bin = {
++            site: draft.site,
++            location_id: draft.locationId || null,
++            slot_code: draft.slotCode.trim(),
++            quantity: Number(draft.quantity.replace(/,/g, "")),
++        };
++        if (!draft.quantity.trim() || !Number.isFinite(bin.quantity) || bin.quantity < 0) {
++            throw new Error("수량을 확인해 주세요.");
++        }
++        if (!draft.id) {
++            // 재고 행이 없는 품목을 편집할 때 표시되는 빈 입력란
++            if (!detail.stocks.length && drafts.length === 1 && bin.site === detail.site &&
++                !bin.location_id && !bin.slot_code && !bin.quantity) continue;
++            changes.push({ op: "add", ...bin });
++            continue;
++        }
++        const before = originals.get(draft.id);
++        if (!before) throw new Error("재고 행을 다시 확인해 주세요.");
++        originals.delete(draft.id);
++        if (before.locationId !== bin.location_id || before.quantity !== bin.quantity ||
++            before.slotCode !== bin.slot_code || (!bin.location_id && detail.site !== bin.site)) {
++            changes.push({ op: "set", ...inventoryStockRef(before), ...bin });
++        }
+     }
++    for (const id of removedStockIds) {
++        const stock = originals.get(id);
++        if (!stock) throw new Error("삭제할 재고를 다시 확인해 주세요.");
++        if (stock.quantity !== 0) throw new Error("수량 변경을 먼저 저장한 후 빈 재고 행을 삭제해 주세요.");
++        changes.push({ op: "remove", ...inventoryStockRef(stock) });
++        originals.delete(id);
++    }
++    if (originals.size) throw new Error("편집 중 재고 행이 누락되었습니다. 다시 열어 주세요.");
++    return changes;
++}
++
++export function buildInventoryInfoPatch(
++    before: InventoryItemDetail,
++    next: Pick<InventoryItemDetail, "name" | "spec" | "note" | "minQuantity" | "categoryId" | "formData">
++): InfoPatch {
++    const patch: InfoPatch = {};
++    if (before.name !== next.name.trim()) patch.name = next.name.trim();
++    if (before.spec !== next.spec.trim()) patch.spec = next.spec.trim();
++    if (before.note !== next.note.trim()) patch.note = next.note.trim();
++    if (before.categoryId !== next.categoryId) patch.category_id = next.categoryId;
++    if (before.minQuantity !== next.minQuantity) patch.min_quantity = next.minQuantity;
++    const metadata: Partial<InventoryItemFormData> = {};
++    const old = before.formData;
++    const current = next.formData;
++    for (const key of ["manufacturer", "modelName"] as const) {
++        if (old[key] !== current[key]) metadata[key] = current[key].trim();
++    }
++    if (JSON.stringify(old.activeButtonIds) !== JSON.stringify(current.activeButtonIds)) {
++        metadata.activeButtonIds = current.activeButtonIds;
++    }
++    const fields = Object.entries(current.fieldValues).filter(([key, value]) =>
++        (old.fieldValues[key] ?? "") !== value
++    );
++    if (fields.length) metadata.fieldValues = Object.fromEntries(fields);
++    if (Object.keys(metadata).length) patch.metadata = metadata;
++    return patch;
++}
+ 
+-    if (input.photos && input.photos.length > 0) {
++type ItemWrite = {
++    rpc: "inventory_create_item" | "inventory_update_item_info" | "inventory_edit_stocks" | "inventory_delete_item";
++    id: string;
++    args: Record<string, unknown>;
++    patch?: InfoPatch;
++    files?: File[];
++};
++
++/** DB 커밋 후의 스토리지 정리 실패는 저장 실패와 구별한다. */
++async function writeItem({ rpc, id, args, patch, files = [] }: ItemWrite): Promise<string | null> {
++    const staged = await stageItemPhotos(id, files);
++    const params: Record<string, unknown> = { ...args, p_item_id: id };
++    if (patch || staged.length) {
++        params.p_patch = staged.length ? { ...patch, add_photos: staged } : patch;
++    }
++    const { data, error } = await supabase.rpc(rpc, params);
++    if (error) {
++        // 연결 단절 등 커밋 여부가 불확실한 경우에는 파일을 보존한다.
++        if (staged.length && /^[A-Z0-9]{5}$/.test(error.code) && !error.code.startsWith("08")) {
++            await removeStorageFiles(PHOTO_BUCKET, staged.map((p) => p.storage_path))
++                .catch((e) => console.warn("[inventory] 신규 사진 정리 실패:", e));
++        }
++        throw writeError(error);
++    }
++    if (data?.id !== id) throw new Error("처리 결과를 확인할 수 없습니다. 새로고침해 주세요.");
++    if (data.removed?.length) {
+         try {
+-            await uploadItemPhotos(user.id, item.id, input.photos);
+-        } catch (photoError) {
+-            await supabase.from("inventory_items").delete().eq("id", item.id);
+-            throw photoError;
++            await removeStorageFiles(PHOTO_BUCKET, data.removed);
++        } catch {
++            return "DB 반영은 완료됐지만 사진 파일 정리에 실패했습니다. 관리자에게 알려 주세요.";
+         }
+     }
+-
+-    return item.id;
++    return null;
+ }
+ 
+-/** 자재에 카테고리만 연결 (미분류 → 분류) */
+-export async function assignInventoryItemCategory(
+-    itemId: string,
+-    categoryId: string | null
+-): Promise<void> {
+-    const { error } = await supabase
+-        .from("inventory_items")
+-        .update({
+-            category_id: categoryId,
+-            updated_at: new Date().toISOString(),
+-        })
+-        .eq("id", itemId);
+-    if (error) throw new Error(error.message || "카테고리 연결에 실패했습니다.");
++export async function createInventoryItem(input: CreateInventoryItemInput): Promise<string> {
++    const id = crypto.randomUUID();
++    const initial = input.stocks?.length ? input.stocks : [{
++        site: input.site, locationId: input.locationId, slotCode: input.slotCode ?? "", quantity: input.quantity ?? 0,
++    }];
++    await writeItem({
++        rpc: "inventory_create_item", id, files: input.photos,
++        args: {
++            p_site: input.site, p_unit: input.unit?.trim() || "EA",
++            p_initial: initial.map((s) => ({
++                op: "add", location_id: s.locationId || null, slot_code: s.slotCode.trim(),
++                quantity: s.quantity, site: s.site ?? input.site,
++            })),
++        },
++        patch: {
++            name: input.name.trim(), spec: input.spec?.trim() || "", note: input.note?.trim() || "",
++            category_id: input.categoryId || null, min_quantity: input.minQuantity ?? 0,
++            metadata: input.formData ?? {},
++        },
++    });
++    return id;
+ }
+ 
+-export async function updateInventoryItem(
+-    itemId: string,
+-    input: UpdateInventoryItemInput
+-): Promise<void> {
+-    const {
+-        data: { user },
+-    } = await supabase.auth.getUser();
+-    if (!user) throw new Error("로그인 정보를 확인할 수 없습니다.");
+-
+-    const name = input.name.trim();
+-    if (!name) throw new Error("자재명을 입력해 주세요.");
++export function updateInventoryItemInfo(id: string, revision: number, patch: InfoPatch, files?: File[]) {
++    return writeItem({ rpc: "inventory_update_item_info", id, args: { p_revision: revision }, patch, files });
++}
+ 
+-    const formData = input.formData ?? {
+-        fieldValues: {},
+-        activeButtonIds: [],
+-        modelName: "",
+-        manufacturer: "",
+-    };
+-    const { error } = await supabase
+-        .from("inventory_items")
+-        .update({
+-            name,
+-            spec: input.spec.trim(),
+-            category_id: input.categoryId,
+-            unit: input.unit.trim() || "EA",
+-            min_quantity: input.minQuantity,
+-            note: input.note.trim(),
+-            metadata: {
+-                fieldValues: formData.fieldValues,
+-                activeButtonIds: formData.activeButtonIds,
+-                modelName: formData.modelName?.trim() || "",
+-                manufacturer: formData.manufacturer?.trim() || "",
+-            },
+-            updated_at: new Date().toISOString(),
+-        })
+-        .eq("id", itemId);
+-
+-    if (error) throw new Error(error.message || "자재 수정에 실패했습니다.");
+-
+-    const { data: existingStocks, error: stockFetchError } = await supabase
+-        .from("inventory_stocks")
+-        .select("id")
+-        .eq("item_id", itemId);
+-    if (stockFetchError) throw new Error(stockFetchError.message || "재고 정보를 불러오지 못했습니다.");
+-
+-    const keepIds = new Set(input.stocks.map((s) => s.id).filter(Boolean) as string[]);
+-    const toDelete = (existingStocks ?? []).filter((s) => !keepIds.has(s.id)).map((s) => s.id);
+-    if (toDelete.length > 0) {
+-        const { error: delError } = await supabase.from("inventory_stocks").delete().in("id", toDelete);
+-        if (delError) throw new Error(delError.message || "재고 삭제에 실패했습니다.");
+-    }
+-
+-    for (const stock of input.stocks) {
+-        if (stock.id) {
+-            const { error: updError } = await supabase
+-                .from("inventory_stocks")
+-                .update({
+-                    location_id: stock.locationId,
+-                    slot_code: stock.slotCode.trim(),
+-                    quantity: toNumber(stock.quantity),
+-                    updated_at: new Date().toISOString(),
+-                })
+-                .eq("id", stock.id);
+-            if (updError) throw new Error(updError.message || "재고 수정에 실패했습니다.");
+-        } else {
+-            const { error: insError } = await supabase.from("inventory_stocks").insert({
+-                item_id: itemId,
+-                location_id: stock.locationId,
+-                slot_code: stock.slotCode.trim(),
+-                quantity: toNumber(stock.quantity),
+-            });
+-            if (insError) throw new Error(insError.message || "재고 추가에 실패했습니다.");
+-        }
+-    }
++export function assignInventoryItemCategory(id: string, revision: number, categoryId: string | null) {
++    return updateInventoryItemInfo(id, revision, { category_id: categoryId });
++}
+ 
+-    if (input.removePhotoIds && input.removePhotoIds.length > 0) {
+-        const { data: photos } = await supabase
+-            .from("inventory_item_photos")
+-            .select("id, storage_path")
+-            .in("id", input.removePhotoIds);
+-        const paths = (photos ?? []).map((p) => p.storage_path).filter(Boolean);
+-        if (paths.length > 0) {
+-            await removeStorageFiles(PHOTO_BUCKET, paths).catch((e) => console.warn("[inventory] 사진 정리 실패:", e));
+-        }
+-        await supabase.from("inventory_item_photos").delete().in("id", input.removePhotoIds);
+-    }
++export function editInventoryStocks(id: string, changes: InventoryStockChange[],
++    info?: { revision: number; patch: InfoPatch; files?: File[] }) {
++    return writeItem({
++        rpc: "inventory_edit_stocks", id,
++        args: { p_changes: changes, p_revision: info?.revision ?? null },
++        patch: info?.patch, files: info?.files,
++    });
++}
+ 
+-    if (input.newPhotos && input.newPhotos.length > 0) {
+-        const { count } = await supabase
+-            .from("inventory_item_photos")
+-            .select("id", { count: "exact", head: true })
+-            .eq("item_id", itemId);
+-        // upload appends with sort starting at 0; reorder not critical for phase 1
+-        void count;
+-        await uploadItemPhotos(user.id, itemId, input.newPhotos);
+-    }
++export function saveInventoryItemEdits(
++    { id, revision }: InventoryItemDetail, patch: InfoPatch, changes: InventoryStockChange[], files: File[]
++) {
++    if (!changes.length) return updateInventoryItemInfo(id, revision, patch, files);
++    const hasInfo = Object.keys(patch).length > 0 || files.length > 0;
++    return editInventoryStocks(id, changes, hasInfo ? { revision, patch, files } : undefined);
+ }
+ 
+-export async function deleteInventoryItem(itemId: string): Promise<void> {
+-    const { data: photos } = await supabase
+-        .from("inventory_item_photos")
+-        .select("storage_path")
+-        .eq("item_id", itemId);
+-    const paths = (photos ?? []).map((p) => p.storage_path).filter(Boolean);
+-    if (paths.length > 0) {
+-        await removeStorageFiles(PHOTO_BUCKET, paths).catch((e) => console.warn("[inventory] 사진 정리 실패:", e));
+-    }
+-    const { error } = await supabase.from("inventory_items").delete().eq("id", itemId);
+-    if (error) throw new Error(error.message || "자재 삭제에 실패했습니다.");
++export function deleteInventoryItem(id: string, revision: number) {
++    return writeItem({ rpc: "inventory_delete_item", id, args: { p_revision: revision } });
+ }
+diff --git a/src/pages/Materials/inventory/InventoryItemForm.tsx b/src/pages/Materials/inventory/InventoryItemForm.tsx
+index 398a762..e8e5c80 100644
+--- a/src/pages/Materials/inventory/InventoryItemForm.tsx
++++ b/src/pages/Materials/inventory/InventoryItemForm.tsx
+@@ -567,6 +567,7 @@ export type InventoryItemFormValues = {
+     /** 선택된 카테고리 버튼 id 목록 */
+     activeButtonIds: string[];
+     stocks: InventoryItemStockDraft[];
++    removedStockIds?: string[];
+     newPhotos: File[];
+     newPreviews: string[];
+     existingPhotos: Array<{ id: string; url: string }>;
+@@ -602,6 +603,7 @@ export function createEmptyInventoryItemFormValues(): InventoryItemFormValues {
+ }
+ 
+ interface InventoryItemFormProps {
++    editing: boolean;
+     values: InventoryItemFormValues;
+     onChange: (next: InventoryItemFormValues) => void;
+     categories: InventoryCategory[];
+@@ -614,6 +616,7 @@ interface InventoryItemFormProps {
+ }
+ 
+ export default function InventoryItemForm({
++    editing,
+     values,
+     onChange,
+     categories,
+@@ -642,6 +645,7 @@ export default function InventoryItemForm({
+     );
+     const quantityField =
+         categoryFields.find(isInventoryQuantityFormField) ?? null;
++    const quantityStock = editing && values.stocks.length > 1 ? values.stocks[0] : null;
+     const textCategoryFields = categoryFields.filter(
+         (field) => !isInventoryDateFormField(field)
+     );
+@@ -774,6 +778,7 @@ export default function InventoryItemForm({
+         const nextValues: Record<string, string> = {};
+         for (const field of fields) {
+             if (isInventoryQuantityFormField(field)) {
++                if (editing) continue;
+                 nextValues[field.id] =
+                     values.fieldValues[field.id] ??
+                     values.stocks[0]?.quantity ??
+@@ -802,9 +807,9 @@ export default function InventoryItemForm({
+                 cat && !isInventoryUncategorizedCategory(cat)
+                     ? cat.name.trim() || values.name
+                     : values.name,
+-            unit: nextUnit,
++            unit: editing ? values.unit : nextUnit,
+             fieldValues: nextValues,
+-            stocks: nextStocks,
++            stocks: editing ? values.stocks : nextStocks,
+             activeButtonIds: values.activeButtonIds.filter((id) =>
+                 flattenInventoryCategoryFormButtons(groups).some((b) => b.id === id)
+             ),
+@@ -823,14 +828,15 @@ export default function InventoryItemForm({
+                           {
+                               key: `new-${Date.now()}`,
+                               locationId: "",
++                              site: preferredLocationSite,
+                               slotCode: "",
+                               quantity: value || "0",
+                           },
+                       ];
+             patch({
+-                fieldValues: nextFieldValues,
++                fieldValues: editing ? values.fieldValues : nextFieldValues,
+                 stocks: nextStocks,
+-                unit: field.unit.trim() || values.unit || "EA",
++                unit: editing ? values.unit : field.unit.trim() || values.unit || "EA",
+             });
+             return;
+         }
+@@ -867,7 +873,7 @@ export default function InventoryItemForm({
+             i === index ? { ...s, ...partial } : s
+         );
+         const nextFieldValues = { ...values.fieldValues };
+-        if (index === 0 && partial.quantity != null && quantityField) {
++        if (!editing && index === 0 && partial.quantity != null && quantityField) {
+             nextFieldValues[quantityField.id] = partial.quantity;
+         }
+         patch({ stocks: nextStocks, fieldValues: nextFieldValues });
+@@ -890,7 +896,15 @@ export default function InventoryItemForm({
+ 
+     const removeStock = (index: number) => {
+         if (values.stocks.length <= 1) return;
+-        patch({ stocks: values.stocks.filter((_, i) => i !== index) });
++        const stock = values.stocks[index];
++        if (stock.id && Number(stock.quantity.replace(/,/g, "")) !== 0) {
++            showError("수량이 남은 위치는 삭제할 수 없습니다. 먼저 재고를 이동하거나 수량을 조정해 주세요.");
++            return;
++        }
++        patch({
++            stocks: values.stocks.filter((_, i) => i !== index),
++            removedStockIds: stock.id ? [...(values.removedStockIds ?? []), stock.id] : values.removedStockIds,
++        });
+     };
+ 
+     const appendImageFiles = (incoming: File[]) => {
+@@ -1072,9 +1086,7 @@ export default function InventoryItemForm({
+                                 {textCategoryFields.map((field) => {
+                                     const isQty = isInventoryQuantityFormField(field);
+                                     const fieldValue = isQty
+-                                        ? values.fieldValues[field.id] ??
+-                                          values.stocks[0]?.quantity ??
+-                                          ""
++                                        ? values.stocks[0]?.quantity ?? ""
+                                         : values.fieldValues[field.id] ?? "";
+                                     const showUnit = isQty || !!field.unit.trim();
+                                     const unitFirst =
+@@ -1093,6 +1105,9 @@ export default function InventoryItemForm({
+                                         <div className="flex min-w-0 flex-col gap-2">
+                                             <label className="block text-sm font-medium text-gray-700">
+                                                 {field.label}
++                                                {quantityStock && ` (${formatInventoryStockLocationBadge(
++                                                    quantityStock, locations, preferredLocationSite
++                                                ).label}${quantityStock.slotCode ? ` · ${quantityStock.slotCode}` : ""})`}
+                                             </label>
+                                             <div className="relative h-12">
+                                                 <input
+@@ -1319,6 +1334,7 @@ export default function InventoryItemForm({
+                                     })
+                                 }
+                                 onChange={(locationId) => {
++                                    if (locationId === stock.locationId) return;
+                                     const loc = locations.find(
+                                         (l) => l.id === locationId
+                                     );
+diff --git a/src/pages/Materials/inventory/InventoryItemSidePanel.tsx b/src/pages/Materials/inventory/InventoryItemSidePanel.tsx
+index 5f8a274..ed26085 100644
+--- a/src/pages/Materials/inventory/InventoryItemSidePanel.tsx
++++ b/src/pages/Materials/inventory/InventoryItemSidePanel.tsx
+@@ -7,10 +7,13 @@ import { IconCategory, IconClose } from "../../../components/icons/Icons";
+ import { useToast } from "../../../components/ui/ToastProvider";
+ import { useAuth } from "../../../store/auth";
+ import {
++    buildInventoryInfoPatch,
++    buildInventoryStockChanges,
+     buildInventoryItemSpecLabel,
+     computeItemStatus,
+     createInventoryItem,
+     deleteInventoryItem,
++    editInventoryStocks,
+     fetchInventoryItemDetail,
+     flattenInventoryCategories,
+     formatInventoryPrimaryLocationLabel,
+@@ -18,6 +21,7 @@ import {
+     getInventoryDateDdayInfo,
+     getInventoryDateDdayWarnDays,
+     inventoryStatusLabel,
++    inventoryStockRef,
+     isInventoryDateDdayField,
+     isInventoryDateFormField,
+     isInventoryQuantityFormField,
+@@ -25,20 +29,19 @@ import {
+     resolveInventoryCategoryFormButtonGroups,
+     resolveInventoryCategoryFormFields,
+     resolveInventoryCategoryImageUrl,
+-    updateInventoryItem,
++    saveInventoryItemEdits,
+     type InventoryCategory,
+     type InventoryItemDetail,
+     type InventoryLocation,
+     type InventorySite,
++    type InventoryStockChange,
+ } from "../../../lib/inventoryApi";
+ import InventoryItemForm, {
+     createEmptyInventoryItemFormValues,
+     formatInventoryStockLocationBadge,
+     type InventoryItemFormValues,
+ } from "./InventoryItemForm";
+-import InventoryLocationMovePopover, {
+-    type InventoryStockMoveDraft,
+-} from "./InventoryLocationMovePopover";
++import InventoryLocationMovePopover from "./InventoryLocationMovePopover";
+ import InventoryMasterManageSidePanel, {
+     type InventoryMasterManageHandle,
+ } from "./InventoryMasterManageSidePanel";
+@@ -102,7 +105,7 @@ function detailToFormValues(
+                       key: s.id,
+                       id: s.id,
+                       locationId: s.locationId ?? "",
+-                      site: resolveSite(s.locationId),
++                      site: s.locationSite ?? resolveSite(s.locationId),
+                       slotCode: s.slotCode,
+                       quantity: String(s.quantity),
+                   }))
+@@ -322,7 +325,11 @@ export default function InventoryItemSidePanel({
+         if (!detail) return;
+         revokePreviews(form);
+         setLocationPopoverStockId(null);
+-        setForm(detailToFormValues(detail, defaultLocationSite, locations));
++        const initial = detailToFormValues(detail, defaultLocationSite, locations);
++        // 기존 수량 입력란은 첫 행을 편집한다. 행에서 진입했다면 바로 그 재고로 고정한다.
++        const index = initial.stocks.findIndex((stock) => stock.id === focusStockId);
++        if (index > 0) initial.stocks.unshift(...initial.stocks.splice(index, 1));
++        setForm(initial);
+         setEditing(true);
+     };
+ 
+@@ -341,6 +348,16 @@ export default function InventoryItemSidePanel({
+         setForm(next);
+     };
+ 
++    const refreshAfterWrite = async (id: string) => {
++        onChanged();
++        try {
++            setDetail(await fetchInventoryItemDetail(id, categories.length ? { categories } : {}));
++        } catch {
++            onClose();
++            throw new Error("저장은 완료됐지만 상세 조회에 실패했습니다. 목록을 새로고침해 주세요.");
++        }
++    };
++
+     const save = async () => {
+         if (!form.name.trim()) {
+             showError("자재명을 입력해 주세요.");
+@@ -372,18 +389,19 @@ export default function InventoryItemSidePanel({
+                     categories
+                 )
+             );
++            const buttonsChanged = isCreate || !detail ||
++                JSON.stringify(form.activeButtonIds) !== JSON.stringify(detail.formData.activeButtonIds);
+             const formData = {
+                 fieldValues: form.fieldValues,
+-                activeButtonIds: orderedButtonIds,
++                activeButtonIds: buttonsChanged ? orderedButtonIds : form.activeButtonIds,
+                 modelName: form.modelName,
+                 manufacturer: form.manufacturer,
+             };
+-            const spec = buildInventoryItemSpecLabel(
+-                formData,
+-                selectedCategory,
+-                categories,
+-                form.spec
+-            );
++            const specChanged = buttonsChanged || !detail || detail.categoryId !== form.categoryId ||
++                JSON.stringify(form.fieldValues) !== JSON.stringify(detail.formData.fieldValues);
++            const spec = specChanged
++                ? buildInventoryItemSpecLabel(formData, selectedCategory, categories, form.spec)
++                : form.spec;
+ 
+             if (isCreate) {
+                 const createdId = await createInventoryItem({
+@@ -396,6 +414,7 @@ export default function InventoryItemSidePanel({
+                     note: form.note,
+                     formData,
+                     stocks: form.stocks.map((s) => ({
++                        site: s.site,
+                         locationId: s.locationId || null,
+                         slotCode: s.slotCode,
+                         quantity: Number(s.quantity.replace(/,/g, "")) || 0,
+@@ -431,33 +450,19 @@ export default function InventoryItemSidePanel({
+             }
+ 
+             if (!detail) return;
+-            await updateInventoryItem(detail.id, {
+-                name: form.name,
+-                spec,
+-                categoryId: form.categoryId || null,
+-                unit: form.unit,
+-                minQuantity: Number(form.minQuantity) || 0,
+-                note: form.note,
+-                formData,
+-                stocks: form.stocks.map((s) => ({
+-                    id: s.id,
+-                    locationId: s.locationId || null,
+-                    slotCode: s.slotCode,
+-                    quantity: Number(s.quantity.replace(/,/g, "")) || 0,
+-                })),
+-                newPhotos: form.newPhotos,
+-                removePhotoIds: form.removePhotoIds,
++            const changes = buildInventoryStockChanges(detail, form.stocks, form.removedStockIds);
++            const patch = buildInventoryInfoPatch(detail, {
++                name: form.name, spec, categoryId: form.categoryId || null,
++                minQuantity: Number(form.minQuantity) || 0, note: form.note, formData,
+             });
+-            const refreshed = await fetchInventoryItemDetail(
+-                detail.id,
+-                categories.length > 0 ? { categories } : {}
+-            );
++            if (form.removePhotoIds.length) patch.remove_photos = form.removePhotoIds;
++            const warning = await saveInventoryItemEdits(detail, patch, changes, form.newPhotos);
+             revokePreviews(form);
+-            setDetail(refreshed);
+             setForm(createEmptyInventoryItemFormValues());
+             setEditing(false);
+-            showSuccess("저장되었습니다.");
+-            onChanged();
++            await refreshAfterWrite(detail.id);
++            if (warning) showError(warning);
++            else showSuccess("저장되었습니다.");
+         } catch (error) {
+             showError(
+                 error instanceof Error
+@@ -481,30 +486,19 @@ export default function InventoryItemSidePanel({
+         if (!detail) return;
+         setDeleting(true);
+         try {
++            if (focusStockId && !detail.stocks.some((s) => s.id === focusStockId)) {
++                throw new Error("선택한 위치의 재고가 변경되었습니다. 목록을 새로고침해 주세요.");
++            }
+             // 목록에서 특정 위치 행으로 연 경우: 그 위치 재고만 제거하고 다른 위치는 유지
+             if (canDeleteOnlyFocusedStock && focusStockId) {
+-                const remaining = detail.stocks
+-                    .filter((s) => s.id !== focusStockId)
+-                    .map((s) => ({
+-                        id: s.id,
+-                        locationId: s.locationId,
+-                        slotCode: s.slotCode,
+-                        quantity: s.quantity,
+-                    }));
+-                await updateInventoryItem(detail.id, {
+-                    name: detail.name,
+-                    spec: detail.spec,
+-                    categoryId: detail.categoryId,
+-                    unit: detail.unit,
+-                    minQuantity: detail.minQuantity,
+-                    note: detail.note,
+-                    formData: detail.formData,
+-                    stocks: remaining,
+-                });
++                const stock = detail.stocks.find((s) => s.id === focusStockId);
++                if (!stock) throw new Error("재고를 다시 확인해 주세요.");
++                await editInventoryStocks(detail.id, [{ op: "remove", ...inventoryStockRef(stock) }]);
+                 showSuccess("해당 위치 재고가 삭제되었습니다.");
+             } else {
+-                await deleteInventoryItem(detail.id);
+-                showSuccess("삭제되었습니다.");
++                const warning = await deleteInventoryItem(detail.id, detail.revision);
++                if (warning) showError(warning);
++                else showSuccess("삭제되었습니다.");
+             }
+             setDeleteOpen(false);
+             onChanged();
+@@ -516,28 +510,14 @@ export default function InventoryItemSidePanel({
+         }
+     };
+ 
+-    const handleLocationMove = async (nextStocks: InventoryStockMoveDraft[]) => {
++    const handleLocationMove = async (change: InventoryStockChange) => {
+         if (!detail) return;
+         setLocationMoving(true);
+         try {
+-            await updateInventoryItem(detail.id, {
+-                name: detail.name,
+-                spec: detail.spec,
+-                categoryId: detail.categoryId,
+-                unit: detail.unit,
+-                minQuantity: detail.minQuantity,
+-                note: detail.note,
+-                formData: detail.formData,
+-                stocks: nextStocks,
+-            });
+-            const refreshed = await fetchInventoryItemDetail(
+-                detail.id,
+-                categories.length > 0 ? { categories } : {}
+-            );
+-            setDetail(refreshed);
++            await editInventoryStocks(detail.id, [change]);
+             setLocationPopoverStockId(null);
++            await refreshAfterWrite(detail.id);
+             showSuccess("위치가 변경되었습니다.");
+-            onChanged();
+         } catch (error) {
+             showError(
+                 error instanceof Error
+@@ -837,7 +817,6 @@ export default function InventoryItemSidePanel({
+                             onClose={() => setLocationPopoverStockId(null)}
+                             locations={locations}
+                             preferredSite={preferredLocationSite ?? site}
+-                            stocks={detail.stocks}
+                             sourceStock={moveStock}
+                             unit={detail.unit}
+                             disabled={locationMoving}
+@@ -852,6 +831,7 @@ export default function InventoryItemSidePanel({
+                         <div className="text-gray-400 py-10 text-center">불러오는 중...</div>
+                     ) : showForm ? (
+                         <InventoryItemForm
++                            editing={!isCreate}
+                             values={form}
+                             onChange={handleFormChange}
+                             categories={categories}
+@@ -908,9 +888,7 @@ export default function InventoryItemSidePanel({
+                                             const isQty =
+                                                 isInventoryQuantityFormField(field);
+                                             const raw = isQty
+-                                                ? detail.formData.fieldValues[field.id]
+-                                                      ?.trim() ||
+-                                                  String(detail.totalQuantity)
++                                                ? String(detail.totalQuantity)
+                                                 : detail.formData.fieldValues[
+                                                       field.id
+                                                   ]?.trim() || "";
+diff --git a/src/pages/Materials/inventory/InventoryLocationMovePopover.tsx b/src/pages/Materials/inventory/InventoryLocationMovePopover.tsx
+index e9d499e..915263d 100644
+--- a/src/pages/Materials/inventory/InventoryLocationMovePopover.tsx
++++ b/src/pages/Materials/inventory/InventoryLocationMovePopover.tsx
+@@ -2,107 +2,24 @@ import { useEffect, useMemo, useRef, useState } from "react";
+ import Button from "../../../components/common/Button";
+ import Input from "../../../components/common/Input";
+ import {
++    inventoryStockRef,
+     type InventoryLocation,
+     type InventorySite,
+     type InventoryStock,
++    type InventoryStockChange,
+ } from "../../../lib/inventoryApi";
+ import { LocationCascadePicker } from "./InventoryItemForm";
+ 
+-export type InventoryStockMoveDraft = {
+-    id?: string;
+-    locationId: string | null;
+-    slotCode: string;
+-    quantity: number;
+-};
+-
+-/** 일부 수량만 다른 위치로 옮길 때 재고 행 재구성 (잔량은 기존 위치 유지) */
+-export function buildSplitLocationStocks(
+-    stocks: InventoryStock[],
+-    sourceStockId: string,
+-    targetLocationId: string | null,
+-    moveQty: number
+-): InventoryStockMoveDraft[] {
+-    const source = stocks.find((s) => s.id === sourceStockId);
+-    if (!source) throw new Error("재고를 찾을 수 없습니다.");
+-    if (!Number.isFinite(moveQty) || moveQty <= 0) {
+-        throw new Error("옮길 수량을 확인해 주세요.");
+-    }
+-    if (moveQty > source.quantity) {
+-        throw new Error("옮길 수량이 현재 수량보다 많습니다.");
+-    }
+-
+-    const srcLoc = source.locationId || null;
+-    const tgtLoc = targetLocationId || null;
+-    if (srcLoc === tgtLoc) {
+-        throw new Error("다른 위치를 선택해 주세요.");
+-    }
+-
+-    const remaining = source.quantity - moveQty;
+-    const targetExisting = stocks.find(
+-        (s) => s.id !== sourceStockId && (s.locationId || null) === tgtLoc
+-    );
+-
+-    const next: InventoryStockMoveDraft[] = [];
+-
+-    for (const s of stocks) {
+-        if (s.id === sourceStockId) {
+-            if (remaining > 0) {
+-                next.push({
+-                    id: s.id,
+-                    locationId: srcLoc,
+-                    slotCode: s.slotCode,
+-                    quantity: remaining,
+-                });
+-            } else if (!targetExisting) {
+-                next.push({
+-                    id: s.id,
+-                    locationId: tgtLoc,
+-                    slotCode: "",
+-                    quantity: moveQty,
+-                });
+-            }
+-            continue;
+-        }
+-        if (targetExisting && s.id === targetExisting.id) {
+-            next.push({
+-                id: s.id,
+-                locationId: tgtLoc,
+-                slotCode: s.slotCode,
+-                quantity: s.quantity + moveQty,
+-            });
+-            continue;
+-        }
+-        next.push({
+-            id: s.id,
+-            locationId: s.locationId,
+-            slotCode: s.slotCode,
+-            quantity: s.quantity,
+-        });
+-    }
+-
+-    if (remaining > 0 && !targetExisting) {
+-        next.push({
+-            locationId: tgtLoc,
+-            slotCode: "",
+-            quantity: moveQty,
+-        });
+-    }
+-
+-    return next.filter((s) => s.quantity > 0);
+-}
+-
+ interface InventoryLocationMovePopoverProps {
+     open: boolean;
+     onClose: () => void;
+     locations: InventoryLocation[];
+     preferredSite: InventorySite;
+-    /** 아이템의 전체 재고 (분할·병합 계산용) */
+-    stocks: InventoryStock[];
+     sourceStock: InventoryStock;
+     unit: string;
+     disabled?: boolean;
+     saving?: boolean;
+-    onConfirm: (nextStocks: InventoryStockMoveDraft[]) => void | Promise<void>;
++    onConfirm: (change: InventoryStockChange) => void | Promise<void>;
+ }
+ 
+ export default function InventoryLocationMovePopover({
+@@ -110,7 +27,6 @@ export default function InventoryLocationMovePopover({
+     onClose,
+     locations,
+     preferredSite,
+-    stocks,
+     sourceStock,
+     unit,
+     disabled = false,
+@@ -277,19 +193,12 @@ export default function InventoryLocationMovePopover({
+                     loading={saving}
+                     onClick={() => {
+                         try {
+-                            const next = buildSplitLocationStocks(
+-                                stocks,
+-                                sourceStock.id,
+-                                locationId || null,
+-                                moveQty
+-                            );
+-                            void onConfirm(next);
++                            void onConfirm({
++                                op: "move", ...inventoryStockRef(sourceStock),
++                                site, location_id: locationId || null, slot_code: "", quantity: moveQty,
++                            });
+                         } catch (e) {
+-                            setError(
+-                                e instanceof Error
+-                                    ? e.message
+-                                    : "위치를 변경하지 못했습니다."
+-                            );
++                            setError(e instanceof Error ? e.message : "재고를 확인해 주세요.");
+                         }
+                     }}
+                 >
+diff --git a/supabase/phase2-1/inventory_item_writes.sql b/supabase/phase2-1/inventory_item_writes.sql
+new file mode 100644
+index 0000000..263aaed
+--- /dev/null
++++ b/supabase/phase2-1/inventory_item_writes.sql
+@@ -0,0 +1,340 @@
++-- 2-1 review only. Requires the 1.5 transfer schema. No transfer slips are issued here.
++BEGIN;
++
++ALTER TABLE public.inventory_items ADD COLUMN revision bigint NOT NULL DEFAULT 0;
++ALTER TABLE public.inventory_stocks ADD COLUMN revision bigint NOT NULL DEFAULT 0;
++
++CREATE FUNCTION inventory_transfer_internal.advance_revision() RETURNS trigger
++LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
++BEGIN
++    NEW.revision := OLD.revision + 1;
++    NEW.updated_at := clock_timestamp();
++    RETURN NEW;
++END;
++$$;
++CREATE TRIGGER inventory_item_revision BEFORE UPDATE ON public.inventory_items
++    FOR EACH ROW EXECUTE FUNCTION inventory_transfer_internal.advance_revision();
++CREATE TRIGGER inventory_stock_revision BEFORE UPDATE ON public.inventory_stocks
++    FOR EACH ROW EXECUTE FUNCTION inventory_transfer_internal.advance_revision();
++
++-- The ledger is not readable by API roles. Check outstanding dispatches as its owner.
++-- Conservatively retain every location touched by an open origin, including team roots.
++CREATE FUNCTION inventory_transfer_internal.guard_inventory_delete() RETURNS trigger
++LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
++DECLARE
++    item uuid;
++    locations uuid[];
++BEGIN
++    IF TG_RELID = 'public.inventory_items'::regclass THEN
++        item := OLD.id;
++    ELSIF TG_RELID = 'public.inventory_locations'::regclass THEN
++        WITH RECURSIVE subtree(id) AS (
++            SELECT OLD.id UNION
++            SELECT l.id FROM public.inventory_locations l JOIN subtree t ON l.parent_id = t.id
++        ) SELECT array_agg(id) INTO locations FROM subtree;
++    ELSIF TG_RELID = 'public.inventory_stocks'::regclass THEN
++        IF OLD.quantity <> 0 THEN
++            RAISE EXCEPTION '수량이 남은 재고는 삭제할 수 없습니다.' USING ERRCODE = '23514';
++        END IF;
++        RETURN OLD;
++    ELSE
++        RAISE EXCEPTION 'invalid delete context' USING ERRCODE = '42501';
++    END IF;
++
++    PERFORM 1 FROM public.inventory_stocks s
++    WHERE s.item_id = item OR s.location_id = ANY(locations) ORDER BY s.id FOR UPDATE;
++    IF EXISTS (SELECT 1 FROM public.inventory_stocks s
++               WHERE (s.item_id = item OR s.location_id = ANY(locations)) AND s.quantity <> 0) THEN
++        RAISE EXCEPTION '해당 품목 또는 하위 위치에 재고가 남아 있습니다.' USING ERRCODE = '23514';
++    END IF;
++    IF EXISTS (
++        WITH valid AS (
++            SELECT d.*, h.transfer_type, h.purpose
++            FROM public.inventory_transfer_items d
++            JOIN public.inventory_transfers h ON h.id = d.transfer_id
++            WHERE h.purpose <> 'reversal' AND NOT EXISTS (
++                SELECT 1 FROM public.inventory_transfers r WHERE r.reversed_transfer_id = h.id
++            )
++        )
++        SELECT 1 FROM valid origin
++        WHERE origin.transfer_type = 'dispatch' AND origin.purpose = 'move'
++          AND (origin.item_id = item OR EXISTS (
++              SELECT 1 FROM valid leg
++              WHERE (leg.id = origin.id OR leg.original_line_id = origin.id)
++                AND ARRAY[leg.from_location_id, leg.to_location_id, leg.from_team_id, leg.to_team_id] && locations
++          ))
++          AND origin.quantity > (SELECT coalesce(sum(ret.quantity), 0) FROM valid ret
++                                 WHERE ret.original_line_id = origin.id AND ret.purpose = 'return')
++    ) THEN
++        RAISE EXCEPTION '미반납 전표에 연결된 품목 또는 위치입니다.' USING ERRCODE = '23514';
++    END IF;
++    RETURN OLD;
++END;
++$$;
++CREATE TRIGGER inventory_guard_item BEFORE DELETE ON public.inventory_items
++    FOR EACH ROW EXECUTE FUNCTION inventory_transfer_internal.guard_inventory_delete();
++CREATE TRIGGER inventory_guard_location BEFORE DELETE ON public.inventory_locations
++    FOR EACH ROW EXECUTE FUNCTION inventory_transfer_internal.guard_inventory_delete();
++CREATE TRIGGER inventory_guard_stock BEFORE DELETE ON public.inventory_stocks
++    FOR EACH ROW EXECUTE FUNCTION inventory_transfer_internal.guard_inventory_delete();
++REVOKE ALL ON FUNCTION inventory_transfer_internal.advance_revision(),
++    inventory_transfer_internal.guard_inventory_delete() FROM PUBLIC, anon, authenticated, service_role;
++
++-- Versioned info/photo patch. No stock query, stock payload or stock DML.
++CREATE FUNCTION public.inventory_update_item_info(p_item_id uuid, p_revision bigint, p_patch jsonb)
++RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
++DECLARE
++    current_item public.inventory_items%ROWTYPE;
++    meta jsonb;
++    delta jsonb := coalesce(p_patch->'metadata', '{}'::jsonb);
++    photo jsonb;
++    removed text[] := '{}';
++    path text;
++BEGIN
++    IF auth.uid() IS NULL THEN RAISE insufficient_privilege; END IF;
++    IF p_patch IS NULL OR jsonb_typeof(p_patch) <> 'object'
++       OR p_patch - ARRAY['name','spec','note','category_id','min_quantity','metadata','add_photos','remove_photos'] <> '{}'
++       OR jsonb_typeof(delta) <> 'object'
++       OR delta - ARRAY['fieldValues','activeButtonIds','modelName','manufacturer'] <> '{}'
++       OR jsonb_typeof(delta->'fieldValues') <> 'object'
++       OR jsonb_typeof(delta->'activeButtonIds') <> 'array'
++       OR jsonb_typeof(delta->'manufacturer') <> 'string'
++       OR jsonb_typeof(delta->'modelName') <> 'string'
++       OR jsonb_typeof(p_patch->'name') <> 'string'
++       OR jsonb_typeof(p_patch->'spec') <> 'string'
++       OR jsonb_typeof(p_patch->'note') <> 'string'
++       OR jsonb_typeof(p_patch->'min_quantity') <> 'number'
++       OR jsonb_typeof(p_patch->'add_photos') <> 'array'
++       OR jsonb_typeof(p_patch->'remove_photos') <> 'array' THEN
++        RAISE EXCEPTION '허용되지 않은 기본정보 입력입니다.' USING ERRCODE = '22023';
++    END IF;
++    IF EXISTS (SELECT 1 FROM jsonb_each(delta->'fieldValues') WHERE jsonb_typeof(value) <> 'string')
++       OR EXISTS (SELECT 1 FROM jsonb_array_elements(delta->'activeButtonIds') WHERE jsonb_typeof(value) <> 'string') THEN
++        RAISE EXCEPTION '입력값과 버튼 ID는 문자열이어야 합니다.' USING ERRCODE = '22023';
++    END IF;
++    SELECT * INTO current_item FROM public.inventory_items WHERE id = p_item_id FOR UPDATE;
++    IF NOT FOUND THEN
++        IF EXISTS (SELECT 1 FROM public.inventory_items WHERE id = p_item_id) THEN
++            RAISE insufficient_privilege;
++        END IF;
++        RAISE EXCEPTION '삭제된 품목입니다.' USING ERRCODE = 'P0002';
++    END IF;
++    IF current_item.revision IS DISTINCT FROM p_revision THEN
++        RAISE EXCEPTION '다른 사용자가 품목 정보를 변경했습니다. 다시 열어 주세요.' USING ERRCODE = 'IV001';
++    END IF;
++    IF p_patch = '{}'::jsonb THEN
++        RETURN jsonb_build_object('id', p_item_id);
++    END IF;
++    meta := current_item.metadata || delta;
++    IF delta ? 'fieldValues' THEN
++        IF jsonb_typeof(current_item.metadata->'fieldValues') NOT IN ('object','null') THEN
++            RAISE EXCEPTION '기존 사용자 입력값 형식을 확인해 주세요.' USING ERRCODE = '22023';
++        END IF;
++        meta := jsonb_set(meta, '{fieldValues}',
++            coalesce(nullif(current_item.metadata->'fieldValues', 'null'::jsonb), '{}'::jsonb) || (delta->'fieldValues'));
++    END IF;
++    IF p_patch ? 'name' AND coalesce(btrim(p_patch->>'name'), '') = '' THEN
++        RAISE EXCEPTION '자재명을 입력해 주세요.' USING ERRCODE = '22023';
++    END IF;
++    UPDATE public.inventory_items SET
++        name = coalesce(btrim(p_patch->>'name'), name),
++        spec = coalesce(p_patch->>'spec', spec),
++        note = coalesce(p_patch->>'note', note),
++        category_id = CASE WHEN p_patch ? 'category_id' THEN (p_patch->>'category_id')::uuid ELSE category_id END,
++        min_quantity = coalesce((p_patch->>'min_quantity')::numeric, min_quantity),
++        metadata = meta
++    WHERE id = p_item_id AND revision = p_revision;
++    IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
++
++    FOR photo IN SELECT value FROM jsonb_array_elements(p_patch->'remove_photos') LOOP
++        DELETE FROM public.inventory_item_photos
++        WHERE item_id = p_item_id AND id = (photo #>> '{}')::uuid RETURNING storage_path INTO path;
++        IF NOT FOUND THEN
++            IF EXISTS (SELECT 1 FROM public.inventory_item_photos
++                       WHERE item_id = p_item_id AND id = (photo #>> '{}')::uuid) THEN
++                RAISE insufficient_privilege;
++            END IF;
++            RAISE EXCEPTION '삭제할 사진이 변경되었습니다.' USING ERRCODE = 'IV001';
++        END IF;
++        removed := array_append(removed, path);
++    END LOOP;
++    FOR photo IN SELECT value FROM jsonb_array_elements(p_patch->'add_photos') LOOP
++        path := photo->>'storage_path';
++        IF path IS NULL OR NOT starts_with(path, auth.uid()::text || '/' || p_item_id::text || '/') THEN
++            RAISE insufficient_privilege;
++        END IF;
++        INSERT INTO public.inventory_item_photos(item_id, storage_path, file_name, content_type, sort_order)
++        VALUES (p_item_id, path, photo->>'file_name', photo->>'content_type', (photo->>'sort_order')::integer);
++    END LOOP;
++    RETURN jsonb_build_object('id', p_item_id, 'removed', removed);
++END;
++$$;
++
++-- Transitional explicit edits only. Never reconcile a client's complete stock list.
++-- Stock lock order: item first, then touched rows. Stop using this entry point at 2-2 cutover.
++CREATE FUNCTION public.inventory_edit_stocks(p_item_id uuid, p_changes jsonb,
++    p_revision bigint DEFAULT NULL, p_patch jsonb DEFAULT NULL)
++RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
++DECLARE
++    result jsonb := jsonb_build_object('id', p_item_id);
++    cmd jsonb;
++    source public.inventory_stocks%ROWTYPE;
++    target uuid;
++    loc uuid;
++    slot text;
++    qty numeric;
++    item_site text;
++BEGIN
++    IF auth.uid() IS NULL THEN RAISE insufficient_privilege; END IF;
++    IF p_changes IS NULL OR jsonb_typeof(p_changes) <> 'array' OR jsonb_array_length(p_changes) = 0 THEN
++        RAISE EXCEPTION '재고 변경 내역이 없습니다.' USING ERRCODE = '22023';
++    END IF;
++    SELECT site INTO item_site FROM public.inventory_items WHERE id = p_item_id FOR UPDATE;
++    IF NOT FOUND THEN
++        IF EXISTS (SELECT 1 FROM public.inventory_items WHERE id = p_item_id) THEN RAISE insufficient_privilege; END IF;
++        RAISE EXCEPTION '삭제된 품목입니다.' USING ERRCODE = 'P0002';
++    END IF;
++    IF p_patch IS NOT NULL THEN
++        result := public.inventory_update_item_info(p_item_id, p_revision, p_patch);
++    END IF;
++    FOR cmd IN SELECT value FROM jsonb_array_elements(p_changes) LOOP
++        IF coalesce(cmd->>'op','') NOT IN ('add','set','remove','move') THEN
++            RAISE EXCEPTION '잘못된 재고 명령입니다.' USING ERRCODE = '22023';
++        END IF;
++        IF cmd->>'op' <> 'add' THEN
++            SELECT * INTO source FROM public.inventory_stocks
++            WHERE item_id = p_item_id AND id = (cmd->>'id')::uuid FOR UPDATE;
++            IF NOT FOUND THEN
++                IF EXISTS (SELECT 1 FROM public.inventory_stocks
++                           WHERE item_id = p_item_id AND id = (cmd->>'id')::uuid) THEN
++                    RAISE insufficient_privilege;
++                END IF;
++                RAISE EXCEPTION '재고 행이 변경되었습니다. 다시 열어 주세요.' USING ERRCODE = 'IV002';
++            END IF;
++            IF source.revision IS DISTINCT FROM (cmd->>'revision')::bigint THEN
++                RAISE EXCEPTION '재고가 변경되었습니다. 다시 열어 주세요.' USING ERRCODE = 'IV002';
++            END IF;
++        END IF;
++        IF cmd->>'op' = 'remove' THEN
++            IF source.quantity <> 0 THEN
++                RAISE EXCEPTION '수량이 남은 재고는 삭제할 수 없습니다.' USING ERRCODE = '23514';
++            END IF;
++            DELETE FROM public.inventory_stocks WHERE item_id = p_item_id AND id = source.id;
++            IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
++            CONTINUE;
++        END IF;
++        loc := (cmd->>'location_id')::uuid;
++        slot := btrim(coalesce(cmd->>'slot_code',''));
++        qty := (cmd->>'quantity')::numeric;
++        IF NOT (cmd ? 'location_id') OR qty IS NULL OR qty < 0 OR qty >= 'Infinity'::numeric THEN
++            RAISE EXCEPTION '재고 위치 또는 수량을 확인해 주세요.' USING ERRCODE = '22023';
++        END IF;
++        IF loc IS NULL AND cmd->>'site' IS DISTINCT FROM item_site THEN
++            RAISE EXCEPTION '다른 사이트는 실제 보관 위치를 선택해 주세요.' USING ERRCODE = '22023';
++        END IF;
++        IF loc IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.inventory_locations
++                                         WHERE id = loc AND site = cmd->>'site') THEN
++            RAISE EXCEPTION '보관 위치가 변경되었습니다.' USING ERRCODE = 'IV002';
++        END IF;
++        -- Never guess which of multiple pre-existing bins should receive the quantity.
++        target := (SELECT id FROM public.inventory_stocks WHERE item_id = p_item_id
++                   AND location_id IS NOT DISTINCT FROM loc AND slot_code = slot FOR UPDATE);
++        IF cmd->>'op' = 'move' THEN
++            IF qty <= 0 OR qty > source.quantity OR target = source.id THEN
++                RAISE EXCEPTION '이동 위치 또는 수량을 확인해 주세요.' USING ERRCODE = '22023';
++            END IF;
++            IF qty = source.quantity AND target IS NULL THEN
++                UPDATE public.inventory_stocks SET location_id = loc, slot_code = slot WHERE id = source.id;
++                IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
++                CONTINUE;
++            END IF;
++            UPDATE public.inventory_stocks SET quantity = quantity - qty WHERE id = source.id;
++            IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
++            -- Full merge leaves a zero source: staff may update, but cannot delete it.
++            IF target IS NOT NULL THEN
++                UPDATE public.inventory_stocks SET quantity = quantity + qty WHERE id = target;
++                IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
++                CONTINUE;
++            END IF;
++        ELSIF target IS NOT NULL AND (cmd->>'op' = 'add' OR target <> source.id) THEN
++            RAISE EXCEPTION '이미 같은 위치와 슬롯에 재고가 있습니다.' USING ERRCODE = 'IV002';
++        END IF;
++        IF cmd->>'op' = 'set' THEN
++            UPDATE public.inventory_stocks SET location_id = loc, slot_code = slot, quantity = qty
++            WHERE item_id = p_item_id AND id = source.id;
++            IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
++        ELSE
++            INSERT INTO public.inventory_stocks(item_id, location_id, slot_code, quantity)
++            VALUES (p_item_id, loc, slot, qty);
++        END IF;
++    END LOOP;
++    RETURN result;
++END;
++$$;
++
++-- Stage files before the request. All relational writes succeed or roll back together.
++CREATE FUNCTION public.inventory_create_item(p_item_id uuid, p_site text, p_unit text,
++    p_patch jsonb, p_initial jsonb)
++RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
++BEGIN
++    IF auth.uid() IS NULL THEN RAISE insufficient_privilege; END IF;
++    IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_initial) c WHERE c->>'op' IS DISTINCT FROM 'add') THEN
++        RAISE EXCEPTION '초기 재고만 등록할 수 있습니다.' USING ERRCODE = '22023';
++    END IF;
++    INSERT INTO public.inventory_items(id, name, site, unit, created_by)
++    VALUES (p_item_id, p_patch->>'name', p_site, p_unit, auth.uid());
++    RETURN public.inventory_edit_stocks(p_item_id, p_initial, 0, p_patch);
++END;
++$$;
++
++CREATE FUNCTION public.inventory_delete_item(p_item_id uuid, p_revision bigint)
++RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
++DECLARE
++    paths text[];
++    rev bigint;
++BEGIN
++    SELECT revision INTO rev FROM public.inventory_items WHERE id = p_item_id FOR UPDATE;
++    IF NOT FOUND THEN
++        IF EXISTS (SELECT 1 FROM public.inventory_items WHERE id = p_item_id) THEN RAISE insufficient_privilege; END IF;
++        RAISE EXCEPTION '이미 삭제된 품목입니다.' USING ERRCODE = 'P0002';
++    END IF;
++    IF rev IS DISTINCT FROM p_revision THEN
++        RAISE EXCEPTION '품목이 변경되었습니다. 다시 열어 주세요.' USING ERRCODE = 'IV001';
++    END IF;
++    SELECT array_agg(storage_path) INTO paths FROM public.inventory_item_photos WHERE item_id = p_item_id;
++    DELETE FROM public.inventory_items WHERE id = p_item_id;
++    IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
++    RETURN jsonb_build_object('id', p_item_id, 'removed', coalesce(paths, '{}'::text[]));
++END;
++$$;
++
++CREATE FUNCTION public.inventory_delete_location_tree(p_location_id uuid)
++RETURNS uuid LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
++DECLARE
++    ids uuid[];
++    affected integer;
++BEGIN
++    IF auth.uid() IS NULL THEN RAISE insufficient_privilege; END IF;
++    WITH RECURSIVE tree(id) AS (
++        SELECT id FROM public.inventory_locations WHERE id = p_location_id UNION
++        SELECT l.id FROM public.inventory_locations l JOIN tree t ON l.parent_id = t.id
++    ) SELECT array_agg(id) INTO ids FROM tree;
++    IF ids IS NULL THEN RAISE EXCEPTION '이미 삭제된 위치입니다.' USING ERRCODE = 'P0002'; END IF;
++    DELETE FROM public.inventory_locations WHERE id = ANY(ids);
++    GET DIAGNOSTICS affected = ROW_COUNT;
++    IF affected <> cardinality(ids) THEN RAISE insufficient_privilege; END IF;
++    RETURN p_location_id;
++END;
++$$;
++
++REVOKE ALL ON FUNCTION public.inventory_update_item_info(uuid,bigint,jsonb),
++    public.inventory_edit_stocks(uuid,jsonb,bigint,jsonb),
++    public.inventory_create_item(uuid,text,text,jsonb,jsonb),
++    public.inventory_delete_item(uuid,bigint), public.inventory_delete_location_tree(uuid)
++    FROM PUBLIC, anon, service_role;
++GRANT EXECUTE ON FUNCTION public.inventory_update_item_info(uuid,bigint,jsonb),
++    public.inventory_edit_stocks(uuid,jsonb,bigint,jsonb),
++    public.inventory_create_item(uuid,text,text,jsonb,jsonb),
++    public.inventory_delete_item(uuid,bigint), public.inventory_delete_location_tree(uuid)
++    TO authenticated;
++COMMIT;
+diff --git a/supabase/phase2-1/post_cutover_permissions.sql b/supabase/phase2-1/post_cutover_permissions.sql
+new file mode 100644
+index 0000000..88a26e6
+--- /dev/null
++++ b/supabase/phase2-1/post_cutover_permissions.sql
+@@ -0,0 +1,28 @@
++-- Review template ONLY. The 2-1 invoker functions still need these grants.
++-- In 2-2 replace all affected writes (including registration/adjustment), verify
++-- authenticated role tests and expire legacy clients before enabling this transaction.
++BEGIN;
++DO $$
++BEGIN
++    IF current_setting('rtb.inventory_cutover_verified', true) IS DISTINCT FROM 'yes'
++       OR NOT EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
++                      AND proname = 'confirm_inventory_transfer') THEN
++        RAISE EXCEPTION '2-2 전환 검증 전에는 실행할 수 없습니다.';
++    END IF;
++END;
++$$;
++REVOKE INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER, REFERENCES
++    ON public.inventory_stocks FROM PUBLIC, anon, authenticated;
++REVOKE TRUNCATE, TRIGGER, REFERENCES ON public.inventory_items,
++    public.inventory_locations, public.inventory_item_photos FROM PUBLIC, anon, authenticated;
++REVOKE EXECUTE ON FUNCTION public.inventory_edit_stocks(uuid,jsonb,bigint,jsonb)
++    FROM PUBLIC, anon, authenticated;
++DO $$
++BEGIN
++    IF has_any_column_privilege('authenticated', 'public.inventory_stocks', 'INSERT,UPDATE,REFERENCES')
++       OR has_table_privilege('authenticated', 'public.inventory_stocks', 'DELETE,TRIGGER,TRUNCATE') THEN
++        RAISE EXCEPTION '상속 또는 컬럼별 권한을 재검토하세요.';
++    END IF;
++END;
++$$;
++COMMIT;
+diff --git a/tests/inventory-phase2-1.test.cjs b/tests/inventory-phase2-1.test.cjs
+new file mode 100644
+index 0000000..a802367
+--- /dev/null
++++ b/tests/inventory-phase2-1.test.cjs
+@@ -0,0 +1,346 @@
++// npm exec --yes --package=@electric-sql/pglite@0.3.14 -- node --test tests/inventory-phase2-1.test.cjs
++// Never loads the application client, credentials, .env or a remote database.
++const { test, before, after } = require("node:test");
++const assert = require("node:assert/strict");
++const { readFileSync } = require("node:fs");
++const { delimiter } = require("node:path");
++const { randomUUID } = require("node:crypto");
++const { PGlite } = require(require.resolve("@electric-sql/pglite", { paths: process.env.PATH.split(delimiter) }));
++const { build } = require("esbuild");
++const db = new PGlite();
++const [author, staff, admin, factory, team, category] = Array.from({ length: 6 }, () => randomUUID());
++const rows = async (sql, params) => (await db.query(sql, params)).rows;
++const scalar = async (sql, params) => Object.values((await rows(sql, params))[0])[0];
++const as = async id => {
++    await db.exec(`SET ROLE authenticated; SET request.jwt.claim.sub = '${id}'`);
++    userId = id;
++};
++const stocks = id => rows("select * from inventory_stocks where item_id=$1 order by id", [id]);
++const detail = id => api.fetchInventoryItemDetail(id, { categories: [] });
++const file = name => new File(["test"], name, { type: "image/jpeg" });
++const files = new Set();
++const calls = [];
++const legacyTotals = [];
++let api, userId, failCleanup = false;
++
++// Replace only transport and external file services; the real inventoryApi.ts executes.
++const client = {
++    auth: { getUser: async () => ({ data: { user: { id: userId } } }) },
++    from(table) {
++        assert.equal(table, "inventory_items");
++        return { select(fields) {
++            assert.match(fields, /revision,[\s\S]+inventory_stocks\s*\(\s*revision,/);
++            return { eq(key, id) {
++                assert.equal(key, "id");
++                return { async single() {
++                    const data = (await rows(`select i.*,
++                        (select json_agg(s.*) from (select st.*,row_to_json(l) inventory_locations
++                         from inventory_stocks st left join inventory_locations l on l.id=st.location_id
++                         where st.item_id=i.id order by st.id) s) inventory_stocks,
++                        (select json_agg(p.*) from inventory_item_photos p where p.item_id=i.id) inventory_item_photos,
++                        (select row_to_json(c) from inventory_categories c where c.id=i.category_id) inventory_categories
++                        from inventory_items i where i.id=$1`, [id]))[0];
++                    return { data, error: null };
++                } };
++            } };
++        } };
++    },
++    async rpc(name, params) {
++        assert.match(name, /^inventory_[a-z_]+$/);
++        calls.push({ name, params });
++        const args = Object.keys(params).map((k, i) => `${k} => $${i + 1}`).join(",");
++        const values = Object.values(params).map(v => v && typeof v === "object" ? JSON.stringify(v) : v);
++        try {
++            return { data: await scalar(`select public.${name}(${args})`, values), error: null };
++        } catch (error) {
++            return { error, data: null };
++        }
++    },
++};
++
++before(async () => {
++    const result = await build({
++        entryPoints: ["src/lib/inventoryApi.ts"], bundle: true, platform: "node", format: "cjs", write: false,
++        plugins: [{ name: "isolate", setup(b) {
++            b.onResolve({ filter: /^\.\/(supabase|fileStorage|workLogApi)$/ }, a => ({ path: a.path, external: true }));
++        } }],
++    });
++    const mod = { exports: {} };
++    const adapters = {
++        "./supabase": { supabase: client },
++        "./workLogApi": { compressReceiptImage: async f => f },
++        "./fileStorage": {
++            createSignedUrls: async (_, paths) => paths.map(p => `mock:${p}`),
++            uploadFile: async (_, path, f) => {
++                if (f.name === "bad.jpg") throw Error("upload failed");
++                files.add(path);
++            },
++            removeFiles: async (_, paths) => {
++                if (failCleanup) throw Error("cleanup failed");
++                paths.forEach(p => files.delete(p));
++            },
++        },
++    };
++    new Function("module", "exports", "require", result.outputFiles[0].text)(mod, mod.exports, id => adapters[id]);
++    api = mod.exports;
++    await db.exec(`create role anon; create role authenticated nologin nosuperuser noinherit nobypassrls;
++        create role service_role; create schema auth; create table auth.users(id uuid primary key);
++        create function auth.uid() returns uuid stable language sql as $$
++          select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
++        create table public.profiles(id uuid primary key,role text);
++        grant usage on schema auth to authenticated; grant select on profiles to authenticated;
++        insert into profiles values ('${author}','staff'),('${staff}','staff'),('${admin}','admin');
++        insert into auth.users select id from profiles;`);
++    const migration = f => readFileSync(`supabase/migrations/${f}.sql`, "utf8");
++    await db.exec(migration("20261026013818_inventory_status_phase1").split("-- Storage bucket")[0]);
++    for (const f of ["20261026015413_inventory_masters_write_authenticated",
++        "20261026042121_inventory_categories_hierarchy", "20261027010728_inventory_tool_categories_phase4_schema",
++        "20261029014500_inventory_items_form_metadata", "20261203090000_inventory_site_scope",
++        "20261209020000_inventory_site_ulsan_to_workteam", "20261217113942_inventory_transfers_phase1"]) {
++        await db.exec(migration(f));
++    }
++    await db.exec(`insert into inventory_locations(id,name,site) values
++        ('${factory}','factory A','factory'),('${team}','test team','workteam');
++        insert into inventory_categories(id,name) values ('${category}','test category');`);
++    // SQL-only baseline, before installing 2-1. Reproduce the old keepIds deletion and stale update.
++    for (const editor of [author, staff, admin]) {
++        const id = randomUUID(), original = randomUUID();
++        await as(author);
++        await db.exec(`insert into inventory_items(id, name, created_by) values ('${id}', 'legacy', auth.uid());
++            insert into inventory_stocks(id,item_id,location_id,quantity) values ('${original}','${id}','${factory}',10);
++            update inventory_stocks set quantity=7 where id='${original}';
++            insert into inventory_stocks(item_id,location_id,quantity) values ('${id}','${team}',3);`);
++        await as(editor);
++        await db.exec(`delete from inventory_stocks where item_id='${id}' and id<>'${original}';
++            update inventory_stocks set quantity=10 where id='${original}';`);
++        legacyTotals.push((await stocks(id)).map(s => Number(s.quantity)).sort((a,b) => b-a));
++    }
++    await db.exec("reset role");
++    await db.exec(readFileSync("supabase/phase2-1/inventory_item_writes.sql", "utf8"));
++    console.log("Isolated PostgreSQL", await scalar("show server_version"));
++    await as(author);
++});
++after(async () => db.close());
++
++async function create(quantity = 10, extra = {}) {
++    await as(author);
++    return api.createInventoryItem({ name: "렌치", site: "factory", locationId: factory, quantity, ...extra });
++}
++const drafts = d => d.stocks.map(s => ({ id: s.id, quantity: String(s.quantity),
++    site: s.locationSite ?? d.site, locationId: s.locationId ?? "", slotCode: s.slotCode }));
++const save = (d, fields, form = drafts(d), removed = []) => api.saveInventoryItemEdits(d,
++    api.buildInventoryInfoPatch(d, { ...d, ...fields }), api.buildInventoryStockChanges(d, form, removed), []);
++const move = (d, qty) => api.editInventoryStocks(d.id, [{
++    op: "move", ...api.inventoryStockRef(d.stocks[0]), location_id: team, site: "workteam", slot_code: "", quantity: qty,
++}]);
++
++test("SQL baseline: stale full-list sync loses move for author/admin and inflates staff total to 13", () => {
++    assert.deepEqual(legacyTotals, [[10], [10, 3], [10]]);
++});
++
++for (const [role, id] of Object.entries({ author, staff, admin })) {
++    test(`API: ${role} stale note preserves 7/3, no stock payload or DML`, async () => {
++        const item = await create();
++        await as(id);
++        const old = await detail(item);
++        assert.equal(old.totalQuantity, 10);
++        await as(id === staff ? author : staff);
++        await move(await detail(item), 3);
++        const split = await stocks(item);
++        assert.equal(split.length, 2);
++        assert.equal(Number(split.find(r => r.location_id === team).quantity), 3);
++        assert.equal(Number(split.find(r => r.location_id === factory).quantity), 7);
++        await as(id);
++        const start = calls.length;
++        await save(old, { note: role });
++        assert.deepEqual(calls.slice(start), [{ name: "inventory_update_item_info",
++            params: { p_item_id: item, p_revision: old.revision, p_patch: { note: role } } }]);
++        assert.deepEqual(await stocks(item), split);
++        assert.equal((await detail(item)).note, role);
++    });
++}
++
++test("API: registration, unlocated stock, per-field patches and metadata preservation", async () => {
++    const id = await create(10, { locationId: null });
++    const before = await stocks(id);
++    assert.equal(before[0].location_id, null);
++    await db.query(`update inventory_items set metadata='{"custom":{"keep":1},"fieldValues":{"hidden":42}}' where id=$1`, [id]);
++    for (const [key, value] of Object.entries({ name: "스패너", spec: "17 mm", note: "test", minQuantity: 3, categoryId: category })) {
++        await save(await detail(id), { [key]: value });
++        assert.equal((await detail(id))[key], value);
++        assert.deepEqual(await stocks(id), before);
++    }
++    const d = await detail(id);
++    await save(d, { formData: { ...d.formData, manufacturer: "RTB", modelName: "Z",
++        fieldValues: { date: "2026-12-17" }, activeButtonIds: ["button"] } });
++    const meta = await scalar("select metadata from inventory_items where id=$1", [id]);
++    assert.deepEqual(meta, { custom: { keep: 1 }, fieldValues: { hidden: 42, date: "2026-12-17" },
++        manufacturer: "RTB", modelName: "Z", activeButtonIds: ["button"] });
++    for (const field of ["site", "unit", "created_by", "created_at", "stocks", "revision"]) {
++        await assert.rejects(api.updateInventoryItemInfo(id, (await detail(id)).revision, { [field]: "x" }), /허용되지/);
++    }
++    assert.deepEqual(await stocks(id), before);
++});
++
++test("API + SQL: existing rows start at 0; legacy item update invalidates open info version", async () => {
++    const id = await scalar("select id from inventory_items where name='legacy' limit 1");
++    const d = await detail(id);
++    assert.equal(d.revision, 0);
++    const before = await stocks(id);
++    await as(staff);
++    await db.query("update inventory_items set note='new', updated_at='2000-01-01', revision=0 where id=$1", [id]);
++    await as(author);
++    await assert.rejects(save(d, { note: "old" }), /정보가 변경/);
++    assert.equal((await detail(id)).note, "new");
++    assert.deepEqual(await stocks(id), before);
++});
++
++test("API: distinct slots, single edit, full relocation, merge and stale mixed rollback", async () => {
++    const id = await create(0, { stocks: ["A", "B"].map(slotCode => ({ locationId: factory, slotCode, quantity: 5 })) });
++    let d = await detail(id);
++    const before = await stocks(id);
++    await save(d, { note: "two slots" });
++    assert.deepEqual(await stocks(id), before);
++    d = await detail(id);
++    const form = drafts(d);
++    form[0].quantity = "6";
++    await save(d, {}, form);
++    assert.equal(calls.at(-1).params.p_changes.length, 1);
++    assert.equal((await detail(id)).totalQuantity, 11);
++    d = await detail(id);
++    await as(staff);
++    await move(d, 6);
++    const afterMove = await stocks(id);
++    await as(author);
++    await save(d, { note: "moved" });
++    assert.deepEqual(await stocks(id), afterMove);
++    const stale = await detail(id);
++    const source = stale.stocks.find(s => s.locationId === factory);
++    await as(staff);
++    await move({ ...stale, stocks: [source] }, 5);
++    await as(author);
++    const edited = drafts(stale);
++    edited.find(s => s.id === source.id).quantity = "9";
++    await assert.rejects(save(stale, { note: "must roll back" }, edited), /재고 상태/);
++    const now = await detail(id);
++    assert.equal(now.note, "moved");
++    assert.equal(now.totalQuantity, 11);
++    assert.equal(now.stocks.find(s => s.locationId === team).quantity, 11);
++});
++
++test("API: full 10 move, stale info CAS, positive deletion guard and deleted item", async () => {
++    const id = await create();
++    const old = await detail(id);
++    await as(staff);
++    await move(old, 10);
++    const before = await stocks(id);
++    await as(author);
++    await save(old, { note: "full" });
++    assert.deepEqual(await stocks(id), before);
++    assert.equal(before[0].location_id, team);
++    await as(staff);
++    await assert.rejects(save(old, { note: "lost" }), /정보가 변경/);
++    assert.equal((await detail(id)).note, "full");
++    await as(author);
++    await assert.rejects(api.deleteInventoryItem(id, (await detail(id)).revision), /재고가 남아/);
++    await assert.rejects(api.editInventoryStocks(id, [{ op: "remove", ...api.inventoryStockRef((await detail(id)).stocks[0]) }]), /수량이 남/);
++    const zero = await create(0);
++    const opened = await detail(zero);
++    await as(admin);
++    await api.deleteInventoryItem(zero, opened.revision);
++    await as(author);
++    await assert.rejects(save(opened, { name: "gone" }), /삭제된/);
++});
++
++test("API: RLS zero-row delete and missing table grant, info works without stock DML grants", async () => {
++    const id = await create(0);
++    const d = await detail(id);
++    await as(staff);
++    await assert.rejects(api.deleteInventoryItem(id, d.revision), /권한/);
++    await assert.rejects(api.editInventoryStocks(id, [{ op: "remove", ...api.inventoryStockRef(d.stocks[0]) }]), /권한/);
++    await db.exec("reset role; revoke insert, update, delete on inventory_stocks from authenticated; set role authenticated");
++    try {
++        const form = drafts(d);
++        form[0].quantity = "3";
++        await assert.rejects(save(d, {}, form), /권한/);
++        await save(d, { note: "info only" });
++    } finally {
++        await db.exec("reset role; grant insert, update, delete on inventory_stocks to authenticated; set role authenticated");
++    }
++    assert.equal((await detail(id)).totalQuantity, 0);
++});
++
++test("API: photo only, staged file failures, rollback, cleanup warning and atomic creation", async () => {
++    const id = await create();
++    const d = await detail(id);
++    const before = await stocks(id);
++    await assert.rejects(api.updateInventoryItemInfo(id, d.revision, { note: "failed" },
++        [file("a.jpg"), file("bad.jpg")]), /upload failed/);
++    assert.equal(files.size, 0);
++    assert.equal((await detail(id)).note, "");
++    await api.updateInventoryItemInfo(id, d.revision, {}, [file("ok.jpg")]);
++    await assert.rejects(api.updateInventoryItemInfo(id, d.revision, {}, [file("stale.jpg")]), /정보가 변경/);
++    assert.equal(files.size, 1);
++    const photo = await detail(id);
++    const patch = { remove_photos: [photo.photos[0].id] };
++    await as(staff);
++    await assert.rejects(api.updateInventoryItemInfo(id, photo.revision, patch), /권한/);
++    assert.equal(files.size, 1);
++    await as(author);
++    failCleanup = true;
++    try {
++        assert.match(await api.updateInventoryItemInfo(id, photo.revision, patch), /DB 반영은 완료/);
++    } finally { failCleanup = false; }
++    assert.equal((await detail(id)).photos.length, 0);
++    assert.deepEqual(await stocks(id), before);
++    const count = await scalar("select count(*) from inventory_items");
++    await assert.rejects(create(-1, { photos: [file("new.jpg")] }), /수량/);
++    await assert.rejects(create(1, { photos: [file("bad.jpg")] }), /upload failed/);
++    assert.equal(await scalar("select count(*) from inventory_items"), count);
++    assert.equal(files.size, 1);
++});
++
++test("API + SQL: subtree guard, stock row removal and location delete", async () => {
++    const parent = randomUUID(), child = randomUUID();
++    await db.exec(`insert into inventory_locations(id,parent_id,name,site) values
++        ('${parent}',null,'parent','factory'),('${child}','${parent}','child','factory')`);
++    const id = await create(1, { locationId: child });
++    await assert.rejects(api.deleteInventoryLocation(parent), /재고가 남아/);
++    assert.equal(Number(await scalar("select count(*) from inventory_locations where id in ($1,$2)", [parent, child])), 2);
++    await assert.rejects(db.query("delete from inventory_locations where id=$1", [parent]), /재고가 남아/);
++    const d = await detail(id);
++    await save(d, { note: "adjust" }, [{ ...drafts(d)[0], quantity: "0" },
++        { locationId: "", site: "factory", slotCode: "", quantity: "2" }]);
++    const updated = await detail(id);
++    const kept = drafts(updated).filter(s => !s.locationId);
++    assert.throws(() => save(updated, {}, kept), /누락/);
++    await save(updated, {}, kept, [updated.stocks.find(s => s.locationId === child).id]);
++    await api.deleteInventoryLocation(parent);
++    assert.equal((await detail(id)).totalQuantity, 2);
++    assert.equal((await stocks(id)).length, 1);
++});
++
++test("SQL fixture + API: outstanding dispatch protects item and team with zero stock", async () => {
++    const location = randomUUID();
++    const id = await create(1);
++    const stock = (await stocks(id))[0];
++    await db.exec(`reset role;
++        insert into inventory_locations(id,name,site) values ('${location}','open team','workteam');
++        with h as (insert into inventory_transfers(request_id,request_hash,transfer_type,from_site,to_site,
++          from_scope,to_scope,from_label,to_label,line_count,created_by_name)
++          values(gen_random_uuid(),decode(repeat('01',32),'hex'),'dispatch','factory','workteam',
++          'site','site','factory','team',1,'tester') returning id)
++        insert into inventory_transfer_items(transfer_id,line_no,item_id,from_stock_id,from_location_id,
++          to_location_id,to_team_id,from_path,to_path,quantity,item_name,item_spec,unit,item_snapshot)
++          select id,1,'${id}','${stock.id}','${factory}','${location}','${location}','A','B',1,'tool','','EA',
++          '{"raw_spec":"","metadata":{},"fields":[],"button_groups":[]}' from h;
++        update inventory_stocks set quantity=0 where item_id='${id}'; set role authenticated;`);
++    await assert.rejects(api.deleteInventoryItem(id, (await detail(id)).revision), /미반납/);
++    await assert.rejects(api.deleteInventoryLocation(location), /미반납/);
++});
++
++test("SQL: permission template refuses premature cutover", async () => {
++    await db.exec("reset role");
++    await assert.rejects(db.exec(readFileSync("supabase/phase2-1/post_cutover_permissions.sql", "utf8")), /2-2 전환/);
++    await db.exec("rollback");
++});

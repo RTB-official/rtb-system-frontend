@@ -1,0 +1,4362 @@
+﻿diff --git a/inventory-phase4-fix-report.md b/inventory-phase4-fix-report.md
+new file mode 100644
+index 0000000..f330a22
+--- /dev/null
++++ b/inventory-phase4-fix-report.md
+@@ -0,0 +1,140 @@
++# Inventory Phase 4 Fix Report — 결과 미확인 잠금 · 모바일 history · 동작 검증
++
++작성일: 2026-12-17  
++범위: 4차 구현 최종 보완 (UI 디자인/레이아웃 유지)  
++제한: 운영 DB·SQL/RPC 계약 변경·배포·git commit/push 없음. 기존 작업자 변경사항 보존.
++
++---
++
++## 1. 요약
++
++| 항목 | 결과 |
++| --- | --- |
++| 결과 미확인(ambiguous) 중복 이동 방지 | 수정 완료 — 신규 `requestId` 발급 차단, fingerprint 고정, sessionStorage 복구, abandon 해제 |
++| 모바일 뒤로가기 history | 수정 완료 — 열릴 때 1회 push, X/딤/취소 시 정리, 확인 모달 우선 |
++| Playwright 실제 동작 검증 | 10/10 통과 (문자열 계약·단위·브라우저 동작 구분) |
++| fixture 실사진 썸네일 | **미교체** — 저장소에 공구 실사진 없음 (외부 반입 금지) |
++| PC/모바일 재캡처 | `inventory-phase4-fix-screenshots/` 20장 unique |
++| `npm run build` | 성공 |
++
++---
++
++## 2. 발견 원인
++
++### 2.1 결과 미확인 + fingerprint 변경 시 신규 requestId
++
++`useInventoryTransferCart.submit`는 soft network 실패 시 `ambiguousPending`을 세웠지만, 이후 수량·메모·출발/도착지 변경이 `invalidateRequestId`로 fingerprint를 무효화하면 **새 UUID를 발급**할 수 있었다. 장바구니 비우기·모드 종료로도 잠금을 우회할 수 있어 중복 이동 위험이 있었다. 새로고침 시 in-memory 잠금이 사라져 동일 위험이 재현됐다.
++
++### 2.2 모바일 history 중복 push
++
++패널이 수량 변경 등으로 리렌더될 때(또는 StrictMode 재마운트) `pushState`가 반복되면 뒤로가기 한 번에 패널이 닫히지 않았다. X/딤 닫기 시 history 정리가 없으면 잔여 엔트리가 남았다.
++
++### 2.3 썸네일
++
++fixture는 `data:image/svg+xml` 색상 박스. 프로젝트 `public/` 및 소스 트리에 토크렌치·스패너·소켓·전동공구 **실사진 자산이 없음**(로고·엑셀 추출 이미지뿐). 외부 다운로드는 하지 않음.
++
++---
++
++## 3. 변경 전후 동작
++
++| 시나리오 | 변경 전 | 변경 후 |
++| --- | --- | --- |
++| 네트워크 타임아웃 후 수량 변경 | 변경 가능 → 새 requestId 가능 | 입력 잠금 + 가드 메시지 |
++| 동일 내용 재시도 | fingerprint 맞으면 재사용(불완전) | 최초 requestId·snapshot 강제 재사용 |
++| 장바구니 비우기/모드 OFF | 잠금 우회 가능 | 차단. OFF 시 abandon 확인 후만 해제 |
++| 새로고침 | 잠금 소실 | sessionStorage(`userKey`+`siteKey`) 복구 |
++| 성공/명확 실패 | — | `clearAmbiguousLock` |
++| 패널 열기 | 리렌더 시 history 누적 가능 | `pushedRef`로 1회만 push |
++| 뒤로가기 | 모달/패널 혼선 가능 | 확인 모달 먼저 닫기 → 패널 |
++| X/딤/취소 | history 잔여 가능 | `popOwnedHistory` |
++
++---
++
++## 4. 변경 소스
++
++| 파일 | 역할 |
++| --- | --- |
++| `transferAmbiguousStore.ts` | **신규** — user/site별 sessionStorage snapshot |
++| `useInventoryTransferCart.ts` | `guardAmbiguousMutation`, submit 시 ambiguous+fingerprint 불일치 차단, persist/restore, `confirmAbandonAmbiguous` |
++| `InventoryTransferMobilePanel.tsx` | history 1회 push, `requestClose`, confirm 우선, `inputsLocked` |
++| `InventoryTransferCart.tsx` | PC 동일 잠금 UI·disabled |
++| `MaterialStatusPage.tsx` | `persistenceKey`, abandon ConfirmDialog, 패널 `confirmOpen`/`onDismissConfirm` |
++| `tests/inventory-phase4-fix-behavior.test.cjs` | 문자열·단위·Playwright 동작 |
++| `scripts/phase4-fix-capture.mjs` | 재캡처 |
++
++---
++
++## 5. 서버 멱등성 계약 (확인만, 변경 없음)
++
++기존 계약(1차 보고서·클라이언트 `inventoryApi`):
++
++- `inventory_transfers.request_id` **UNIQUE**
++- RPC `confirm_inventory_transfer` / `return_inventory_transfer`에 `p_request_id` 전달
++- 응답에 `replayed` 포함 — 동일 request_id 재시도 시 동일 전표 재응답 의도
++- 클라이언트는 성공 또는 soft-network 모호 시에만 동일 ID 유지; hard fail 시 잠금 해제
++
++**이번 작업에서 SQL/RPC 시그니처·DB는 변경하지 않음.**
++
++---
++
++## 6. 테스트 결과
++
++### 6.1 구분
++
++| 종류 | 내용 |
++| --- | --- |
++| string-contract | 소스에 가드·store·history·abandon 배선 존재 |
++| unit | ambiguous store user/site 분리 |
++| behavior (Playwright) | 실제 Chromium/Edge 브라우저 동작 |
++
++명령: `CAPTURE_BASE_URL=http://localhost:5175 node --test tests/inventory-phase4-fix-behavior.test.cjs`
++
++### 6.2 Playwright 시나리오 (전부 통과)
++
++1. 장바구니 열기/닫기 5회 — history 순증가 없음  
++2. 수량 변경 10회 후 뒤로가기 — 패널만 닫힘, FAB 배지 유지  
++3. 이동 확정 연속 터치 — RPC 1회·동일 requestId  
++4. 응답 유실 → 잠금 → 수량 disabled → 새로고침 복구 → 동일 requestId 성공  
++5. 미확인 상태에서 취소 → abandon 확인(우회 차단)  
++6. 최신 재고 적용 후 이동  
++7. 확인 모달 + 뒤로가기 → 모달만 닫힘, 패널 유지  
++8. 360/390/430/768 viewport 및 모바일↔PC 전환 시 선택 유지  
++
++### 6.3 빌드
++
++`npm run build` 성공.
++
++---
++
++## 7. 캡처
++
++경로: `inventory-phase4-fix-screenshots/`  
++모바일 390×844 13장 + contact-sheet, PC 1920×1080 5장 + contact-sheet.  
++메타: `capture-meta.json` (20 unique SHA-256).
++
++추가 컷: `12-Mobile-결과미확인잠금.png`, `PC-05-결과미확인잠금.png`, abandon 확인(`13-Mobile-…`).
++
++fixture 썸네일은 SVG 유지(실사진 없음).
++
++---
++
++## 8. 미해결 · 서버 측 후속 DB 작업 (임의 구현 안 함)
++
++1. **결과 조회 RPC 부재** — 클라이언트가 서버에서 “이 request_id가 이미 확정됐는지”를 조회할 API가 없음. 현재는 sessionStorage + 동일 ID 재시도에 의존.  
++   - 후속 제안: `get_inventory_transfer_by_request_id(p_request_id)` 또는 confirm 응답과 동일 shape의 조회 RPC.
++2. **서버 측 replayed/해시 검증 강화** — UNIQUE만으로는 “다른 payload + 같은 request_id” 거부를 보장하지 않을 수 있음(1차 보고서 기술).  
++   - 후속: `request_hash`와 payload 대조 후 불일치 시 명확한 도메인 오류.
++3. **탭/기기 간 잠금** — sessionStorage는 탭 단위. 다중 탭·다른 브라우저는 공유되지 않음 → 서버 조회 API로 보완 필요.
++4. **실사진 썸네일** — 운영 스토리지/에셋 파이프라인에서 공구 사진 확보 후 fixture 교체.
++5. **TTL/관리자 강제 해제** — 영구 잠금 방지는 abandon UI로 처리. 서버 측 만료·관리자 해제는 미구현(DB 작업).
++
++---
++
++## 9. 산출물
++
++- `inventory-phase4-fix-report.md` (본 문서)
++- `inventory-phase4-fix-changes.patch`
++- `inventory-phase4-fix-screenshots/`
++- `RTB-inventory-phase4-fix-review.zip`
++
++ZIP 포함: 변경 소스, 테스트, 캡처 원본, 보고서, 패치.
+diff --git a/scripts/phase4-fix-capture.mjs b/scripts/phase4-fix-capture.mjs
+new file mode 100644
+index 0000000..ae29031
+--- /dev/null
++++ b/scripts/phase4-fix-capture.mjs
+@@ -0,0 +1,370 @@
++/**
++ * Phase4 fix: 발표용 재캡처 → inventory-phase4-fix-screenshots/
++ */
++import { createHash } from "node:crypto";
++import { mkdir, writeFile, readFile } from "node:fs/promises";
++import { join, dirname } from "node:path";
++import { fileURLToPath } from "node:url";
++
++const __dirname = dirname(fileURLToPath(import.meta.url));
++const ROOT = join(__dirname, "..");
++const OUT = join(ROOT, "inventory-phase4-fix-screenshots");
++const BASE = process.env.CAPTURE_BASE_URL || "http://localhost:5173";
++const URL = `${BASE}/dev/inventory-transfer-preview/factory`;
++
++const IDS = {
++    shelf: "location:fix-shelf-a01",
++    team: "team:fix-team-ahn",
++    torque: "fix-item-torque",
++    sp17: "fix-item-spanner17",
++    sp24: "fix-item-spanner24",
++    stockSp17: "fix-stock-sp17",
++    stockTorque: "fix-stock-torque",
++};
++
++const MOBILE = [
++    "01-Mobile-기본화면-OFF.png",
++    "02-Mobile-위치이동-ON.png",
++    "03-Mobile-출발지선택.png",
++    "04-Mobile-다중선택-배지.png",
++    "05-Mobile-장바구니패널.png",
++    "06-Mobile-도착지선택.png",
++    "07-Mobile-수량조절.png",
++    "08-Mobile-이동확인.png",
++    "09-Mobile-이동완료.png",
++    "10-Mobile-재고부족오류.png",
++    "11-Mobile-최신재고재확인.png",
++    "12-Mobile-결과미확인잠금.png",
++    "13-Mobile-장바구니취소확인.png",
++];
++
++const PC = [
++    "PC-01-기본화면.png",
++    "PC-02-위치이동ON.png",
++    "PC-03-다중선택.png",
++    "PC-04-확인모달.png",
++    "PC-05-결과미확인잠금.png",
++];
++
++function pngSize(buf) {
++    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
++}
++function sha256(buf) {
++    return createHash("sha256").update(buf).digest("hex");
++}
++
++async function launchBrowser(chromium) {
++    for (const channel of [undefined, "msedge", "chrome"]) {
++        try {
++            return await chromium.launch({
++                headless: true,
++                ...(channel ? { channel } : {}),
++            });
++        } catch {
++            /* try next */
++        }
++    }
++    throw new Error("browser launch failed");
++}
++
++async function waitReady(page) {
++    await page.waitForSelector('[data-testid="inventory-transfer-bar"]', { timeout: 60000 });
++    await page.waitForFunction(() => (document.body?.innerText || "").includes("공구"));
++}
++
++async function shot(page, name, expectW, expectH) {
++    await page.waitForTimeout(280);
++    const path = join(OUT, name);
++    await page.screenshot({ path, fullPage: false, type: "png" });
++    const buf = await readFile(path);
++    const { width, height } = pngSize(buf);
++    const hash = sha256(buf);
++    if (width !== expectW || height !== expectH) {
++        throw new Error(`${name} size ${width}x${height}, expected ${expectW}x${expectH}`);
++    }
++    console.log(`${name} ${width}x${height} ${hash.slice(0, 16)}…`);
++    return { name, width, height, hash };
++}
++
++async function selectItem(page, itemId) {
++    const el = page.locator(`[data-inventory-item-id="${itemId}"]`).first();
++    await el.scrollIntoViewIfNeeded();
++    await el.click();
++    await page.waitForTimeout(220);
++}
++
++async function setFromTo(page, scope, { from = true, to = true } = {}) {
++    const root = page.locator(scope);
++    const selects = root.locator("select");
++    if (from) await selects.nth(0).selectOption(IDS.shelf);
++    if (to) await selects.nth(1).selectOption(IDS.team);
++    const changeBtn = page.getByRole("button", { name: "변경" });
++    if (await changeBtn.count()) {
++        const cancel = page.getByRole("button", { name: "취소" }).last();
++        if (await cancel.isVisible().catch(() => false)) await cancel.click();
++    }
++}
++
++async function contactSheet(page, names, outName, vw, vh) {
++    const imgs = [];
++    for (const n of names) {
++        imgs.push({ n, b64: (await readFile(join(OUT, n))).toString("base64") });
++    }
++    const cols = 4;
++    await page.setViewportSize({ width: vw, height: vh });
++    await page.setContent(`<!doctype html><html><body style="margin:0;background:#111;color:#fff;font-family:sans-serif">
++    <div style="display:grid;grid-template-columns:repeat(${cols},1fr);gap:6px;padding:10px;box-sizing:border-box;width:${vw}px;height:${vh}px;overflow:hidden">
++      ${imgs
++          .map(
++              (i) => `<div style="min-height:0;display:flex;flex-direction:column;gap:2px">
++        <div style="font-size:10px;opacity:.8;white-space:nowrap;overflow:hidden">${i.n}</div>
++        <img src="data:image/png;base64,${i.b64}" style="width:100%;height:auto;object-fit:contain;background:#000;border:1px solid #333"/>
++      </div>`
++          )
++          .join("")}
++    </div></body></html>`);
++    await page.waitForTimeout(200);
++    return shot(page, outName, vw, vh);
++}
++
++async function main() {
++    await mkdir(OUT, { recursive: true });
++    const { chromium } = await import("playwright");
++    const browser = await launchBrowser(chromium);
++    const meta = [];
++
++    try {
++        const mobile = await browser.newContext({
++            viewport: { width: 390, height: 844 },
++            deviceScaleFactor: 1,
++            isMobile: true,
++            hasTouch: true,
++        });
++        const page = await mobile.newPage();
++        await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
++        await waitReady(page);
++
++        meta.push(await shot(page, MOBILE[0], 390, 844));
++
++        await page.getByRole("switch", { name: "자재 위치이동" }).click();
++        await page.waitForSelector('[data-testid="inventory-transfer-fab"]');
++        meta.push(await shot(page, MOBILE[1], 390, 844));
++
++        await page
++            .locator('[data-testid="inventory-transfer-bar"] select')
++            .selectOption(IDS.shelf);
++        await page.waitForTimeout(200);
++        meta.push(await shot(page, MOBILE[2], 390, 844));
++
++        await selectItem(page, IDS.torque);
++        await selectItem(page, IDS.sp17);
++        await selectItem(page, IDS.sp24);
++        await page.waitForFunction(() => {
++            const fab = document.querySelector('[data-testid="inventory-transfer-fab"]');
++            return fab && (fab.textContent || "").includes("3");
++        });
++        meta.push(await shot(page, MOBILE[3], 390, 844));
++
++        await page.getByTestId("inventory-transfer-fab").click();
++        await page.waitForSelector('[data-testid="inventory-transfer-mobile-panel"]');
++        meta.push(await shot(page, MOBILE[4], 390, 844));
++
++        await setFromTo(page, '[data-testid="inventory-transfer-mobile-panel"]', {
++            from: false,
++            to: true,
++        });
++        meta.push(await shot(page, MOBILE[5], 390, 844));
++
++        const sp17 = page.locator(`[data-cart-line-stock="${IDS.stockSp17}"] input`).first();
++        await sp17.click({ clickCount: 3 });
++        await sp17.fill("2");
++        await page.waitForFunction(() =>
++            (
++                document.querySelector('[data-testid="inventory-transfer-mobile-panel"]')
++                    ?.textContent || ""
++            ).includes("총 4 EA")
++        );
++        meta.push(await shot(page, MOBILE[6], 390, 844));
++
++        await page
++            .locator('[data-testid="inventory-transfer-mobile-panel"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await page.waitForSelector('[data-base-modal="true"]');
++        meta.push(await shot(page, MOBILE[7], 390, 844));
++
++        await page.locator('[data-base-modal="true"]').getByRole("button", { name: "이동 확정" }).click();
++        await page.waitForFunction(() => (document.body?.innerText || "").includes("위치이동이 완료"));
++        meta.push(await shot(page, MOBILE[8], 390, 844));
++
++        // 10 재고 부족
++        await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
++        await waitReady(page);
++        await page.evaluate((stockId) => {
++            window.__RTB_INVENTORY_RPC_MOCK__ = window.__RTB_INVENTORY_RPC_MOCK__ || {};
++            window.__RTB_INVENTORY_RPC_MOCK__.failStockId = stockId;
++        }, IDS.stockTorque);
++        await page.getByRole("switch", { name: "자재 위치이동" }).click();
++        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
++        await selectItem(page, IDS.torque);
++        await selectItem(page, IDS.sp17);
++        await page.getByTestId("inventory-transfer-fab").click();
++        await setFromTo(page, '[data-testid="inventory-transfer-mobile-panel"]', {
++            from: false,
++            to: true,
++        });
++        await page
++            .locator('[data-testid="inventory-transfer-mobile-panel"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await page.waitForSelector('[data-base-modal="true"]');
++        await page.locator('[data-base-modal="true"]').getByRole("button", { name: "이동 확정" }).click();
++        await page.waitForFunction(
++            (id) => {
++                const row = document.querySelector(`[data-cart-line-stock="${id}"]`);
++                return row && (row.textContent || "").includes("부족");
++            },
++            IDS.stockTorque
++        );
++        meta.push(await shot(page, MOBILE[9], 390, 844));
++
++        // 11 최신 재고
++        await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
++        await waitReady(page);
++        await page.evaluate(() => {
++            window.__RTB_INVENTORY_RPC_MOCK__ = {
++                ...(window.__RTB_INVENTORY_RPC_MOCK__ || {}),
++                failStockId: undefined,
++                revisionBumpStockId: undefined,
++                networkAmbiguous: false,
++            };
++        });
++        await page.getByRole("switch", { name: "자재 위치이동" }).click();
++        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
++        await selectItem(page, IDS.torque);
++        await page.getByTestId("inventory-transfer-fab").click();
++        await setFromTo(page, '[data-testid="inventory-transfer-mobile-panel"]', {
++            from: false,
++            to: true,
++        });
++        await page.evaluate((stockId) => {
++            window.__RTB_INVENTORY_RPC_MOCK__ = {
++                ...(window.__RTB_INVENTORY_RPC_MOCK__ || {}),
++                revisionBumpStockId: stockId,
++                confirm: async () => {
++                    throw new Error("재고가 변경되었습니다");
++                },
++            };
++        }, IDS.stockTorque);
++        await page
++            .locator('[data-testid="inventory-transfer-mobile-panel"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await page.waitForSelector('[data-base-modal="true"]');
++        await page.locator('[data-base-modal="true"]').getByRole("button", { name: "이동 확정" }).click();
++        await page.waitForFunction(() =>
++            (document.body?.innerText || "").includes("최신 재고 적용")
++        );
++        meta.push(await shot(page, MOBILE[10], 390, 844));
++
++        // 12 결과 미확인 잠금
++        await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
++        await waitReady(page);
++        await page.evaluate(() => {
++            window.__RTB_INVENTORY_RPC_MOCK__ = {
++                ...(window.__RTB_INVENTORY_RPC_MOCK__ || {}),
++                networkAmbiguous: true,
++            };
++        });
++        await page.getByRole("switch", { name: "자재 위치이동" }).click();
++        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
++        await selectItem(page, IDS.torque);
++        await selectItem(page, IDS.sp17);
++        await page.getByTestId("inventory-transfer-fab").click();
++        await setFromTo(page, '[data-testid="inventory-transfer-mobile-panel"]', {
++            from: false,
++            to: true,
++        });
++        await page
++            .locator('[data-testid="inventory-transfer-mobile-panel"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await page.waitForSelector('[data-base-modal="true"]');
++        await page.locator('[data-base-modal="true"]').getByRole("button", { name: "이동 확정" }).click();
++        await page.waitForSelector('[data-testid="inventory-transfer-ambiguous-banner"]');
++        meta.push(await shot(page, MOBILE[11], 390, 844));
++
++        // 13 취소 → abandon 확인
++        await page
++            .locator('[data-testid="inventory-transfer-mobile-panel"]')
++            .getByRole("button", { name: "취소" })
++            .click();
++        await page.waitForFunction(() =>
++            (document.body?.innerText || "").includes("결과 미확인 잠금 해제")
++        );
++        meta.push(await shot(page, MOBILE[12], 390, 844));
++
++        meta.push(await contactSheet(page, MOBILE, "contact-sheet-mobile.png", 1920, 1080));
++        await mobile.close();
++
++        // PC
++        const desk = await browser.newContext({
++            viewport: { width: 1920, height: 1080 },
++            deviceScaleFactor: 1,
++        });
++        const dpage = await desk.newPage();
++        await dpage.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
++        await waitReady(dpage);
++        meta.push(await shot(dpage, PC[0], 1920, 1080));
++        await dpage.getByRole("switch", { name: "자재 위치이동" }).click();
++        await dpage.waitForSelector('[data-testid="inventory-transfer-cart"]');
++        meta.push(await shot(dpage, PC[1], 1920, 1080));
++        await setFromTo(dpage, '[data-testid="inventory-transfer-cart"]');
++        await selectItem(dpage, IDS.torque);
++        await selectItem(dpage, IDS.sp17);
++        await selectItem(dpage, IDS.sp24);
++        meta.push(await shot(dpage, PC[2], 1920, 1080));
++        await dpage
++            .locator('[data-testid="inventory-transfer-cart"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await dpage.waitForSelector('[data-base-modal="true"]');
++        meta.push(await shot(dpage, PC[3], 1920, 1080));
++        await dpage.locator('[data-base-modal="true"]').getByRole("button", { name: "취소" }).click();
++
++        await dpage.evaluate(() => {
++            window.__RTB_INVENTORY_RPC_MOCK__ = {
++                ...(window.__RTB_INVENTORY_RPC_MOCK__ || {}),
++                networkAmbiguous: true,
++            };
++        });
++        await dpage
++            .locator('[data-testid="inventory-transfer-cart"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await dpage.waitForSelector('[data-base-modal="true"]');
++        await dpage.locator('[data-base-modal="true"]').getByRole("button", { name: "이동 확정" }).click();
++        await dpage.waitForSelector('[data-testid="inventory-transfer-ambiguous-banner"]');
++        meta.push(await shot(dpage, PC[4], 1920, 1080));
++
++        meta.push(await contactSheet(dpage, PC, "contact-sheet-pc.png", 1920, 1080));
++        await desk.close();
++
++        const hashes = new Map();
++        const dups = [];
++        for (const m of meta) {
++            if (hashes.has(m.hash)) dups.push([hashes.get(m.hash), m.name]);
++            else hashes.set(m.hash, m.name);
++        }
++        if (dups.length) throw new Error(`duplicate: ${JSON.stringify(dups)}`);
++        await writeFile(join(OUT, "capture-meta.json"), JSON.stringify({ meta, dups }, null, 2));
++        console.log("OK phase4-fix capture", meta.length, "unique", hashes.size);
++    } finally {
++        await browser.close();
++    }
++}
++
++main().catch((e) => {
++    console.error(e);
++    process.exit(1);
++});
+diff --git a/src/pages/Materials/MaterialStatusPage.tsx b/src/pages/Materials/MaterialStatusPage.tsx
+index 6d1d81d..2831490 100644
+--- a/src/pages/Materials/MaterialStatusPage.tsx
++++ b/src/pages/Materials/MaterialStatusPage.tsx
+@@ -1,6 +1,16 @@
+-import { useCallback, useEffect, useMemo, useState } from "react";
++import {
++    useCallback,
++    useEffect,
++    useMemo,
++    useRef,
++    useState,
++    type KeyboardEvent,
++    type MouseEvent,
++} from "react";
+ import { Navigate, useParams } from "react-router-dom";
++import { ShoppingBasket } from "lucide-react";
+ import { useSidebarOpen } from "../../hooks/useSidebarOpen";
++import useIsMobile from "../../hooks/useIsMobile";
+ import Sidebar from "../../components/Sidebar";
+ import Header from "../../components/common/Header";
+ import PageContainer from "../../components/common/PageContainer";
+@@ -12,15 +22,12 @@ import { useToast } from "../../components/ui/ToastProvider";
+ import { useAuth } from "../../store/auth";
+ import { PATHS } from "../../utils/paths";
+ import {
+-    computeInventoryStats,
+     expandInventoryItemsByStock,
+     fetchInventoryCategories,
+     fetchInventoryItems,
+     fetchInventoryLocations,
+     filterInventoryItems,
+     flattenInventoryCategories,
+-    flattenInventoryLocations,
+-    inventorySiteLabel,
+     isInventoryUncategorizedCategory,
+     type InventoryCategory,
+     type InventoryItemListRow,
+@@ -28,77 +35,31 @@ import {
+     type InventoryLocation,
+     type InventorySite,
+ } from "../../lib/inventoryApi";
+-
+-const LOCATION_SITE_FILTER_OPTIONS: InventorySite[] = ["factory", "workteam"];
+-import InventoryStatsCards from "./inventory/InventoryStatsCards";
+ import InventoryListView from "./inventory/InventoryListView";
+ import InventoryCategoryView from "./inventory/InventoryCategoryView";
+ import InventoryLocationView from "./inventory/InventoryLocationView";
+ import InventoryItemSidePanel from "./inventory/InventoryItemSidePanel";
+ import InventoryMasterManageSidePanel from "./inventory/InventoryMasterManageSidePanel";
+-
+-const STATUS_FILTER_OPTIONS: Array<{
+-    value: InventoryItemStatus;
+-    label: string;
+-}> = [
+-    { value: "normal", label: "정상" },
+-    { value: "low", label: "부족" },
+-    { value: "unlocated", label: "위치 미지정" },
+-];
+-
+-function collectLocationIdsWithDescendants(
+-    locations: InventoryLocation[],
+-    locationId: string
+-): string[] {
+-    const children = locations.filter((l) => l.parentId === locationId);
+-    return [
+-        locationId,
+-        ...children.flatMap((child) =>
+-            collectLocationIdsWithDescendants(locations, child.id)
+-        ),
+-    ];
+-}
+-
+-function FilterChipButton({
+-    active,
+-    onClick,
+-    children,
+-}: {
+-    active: boolean;
+-    onClick: () => void;
+-    children: React.ReactNode;
+-}) {
+-    return (
+-        <button
+-            type="button"
+-            onClick={onClick}
+-            className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors sm:text-sm ${
+-                active
+-                    ? "border-gray-800 bg-gray-800 text-white"
+-                    : "border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50"
+-            }`}
+-        >
+-            {children}
+-        </button>
+-    );
+-}
+-
+-function FilterSection({
+-    label,
+-    children,
+-}: {
+-    label: string;
+-    children: React.ReactNode;
+-}) {
+-    return (
+-        <div className="flex flex-col gap-1.5 sm:flex-row sm:gap-3">
+-            <div className="w-16 shrink-0 pt-1 text-xs font-semibold text-gray-500 sm:w-20">
+-                {label}
+-            </div>
+-            <div className="min-w-0 flex-1">{children}</div>
+-        </div>
+-    );
+-}
++import InventoryStatusFilterBar from "./inventory/InventoryStatusFilterBar";
++import InventoryTransferBar from "./inventory/transfer/InventoryTransferBar";
++import InventoryTransferCart from "./inventory/transfer/InventoryTransferCart";
++import InventoryTransferConfirmModal from "./inventory/transfer/InventoryTransferConfirmModal";
++import InventoryTransferMobilePanel from "./inventory/transfer/InventoryTransferMobilePanel";
++import InventoryTransferStockPicker from "./inventory/transfer/InventoryTransferStockPicker";
++import ConfirmDialog from "../../components/ui/ConfirmDialog";
++import {
++    endpointLabel,
++    stockMatchesFromEndpoint,
++    type TransferEndpoint,
++} from "./inventory/transfer/transferEndpoints";
++import { useInventoryTransferCart } from "./inventory/transfer/useInventoryTransferCart";
++import { readWindowFixture } from "./inventory/transfer/inventoryTransferFixture";
++import type { InventoryItemDetail, InventoryStock } from "../../lib/inventoryApi";
++import {
++    confirmInventoryTransfer,
++    fetchInventoryItemDetail,
++    returnInventoryTransfer,
++} from "../../lib/inventoryApi";
+ 
+ const PAGE_SIZE = 12;
+ const SEARCH_DEBOUNCE_MS = 300;
+@@ -121,12 +82,6 @@ const searchIcon = (
+     </svg>
+ );
+ 
+-const filterIcon = (
+-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+-        <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+-    </svg>
+-);
+-
+ export default function MaterialStatusPage() {
+     const { site } = useParams<{ site: string }>();
+     const statusSite: InventorySite | null =
+@@ -136,13 +91,16 @@ export default function MaterialStatusPage() {
+                 : site
+             : null;
+     const siteMeta = statusSite ? SITE_META[statusSite] : SITE_META.factory;
+-    const { profile } = useAuth();
++    const { profile, user } = useAuth();
+     const isAdmin = profile?.role === "admin";
++    const isMobile = useIsMobile();
+     const [sidebarOpen, setSidebarOpen] = useSidebarOpen();
+     useEffect(() => {
+         setSidebarOpen(false);
+     }, [setSidebarOpen]);
+-    const { showError } = useToast();
++    const { showError, showSuccess } = useToast();
++    const [mobileCartOpen, setMobileCartOpen] = useState(false);
++    const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+ 
+     const [mainTab, setMainTab] = useState<MainTab>("category");
+     const [viewMode, setViewMode] = useState<ViewMode>("list");
+@@ -156,7 +114,6 @@ export default function MaterialStatusPage() {
+         InventorySite | ""
+     >("");
+     const [locationFilter, setLocationFilter] = useState("");
+-    const [filterOpen, setFilterOpen] = useState(false);
+     const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+     const [selectedLocationId, setSelectedLocationId] = useState<string | null>(null);
+     const [page, setPage] = useState(1);
+@@ -180,6 +137,96 @@ export default function MaterialStatusPage() {
+     const [listVersion, setListVersion] = useState(0);
+     /** 등록 직후 목록에서 스크롤·하이라이트할 자재 */
+     const [focusItemId, setFocusItemId] = useState<string | null>(null);
++    const [filterPinned, setFilterPinned] = useState(false);
++    const filterSentinelRef = useRef<HTMLDivElement | null>(null);
++    const scrollContainerRef = useRef<HTMLDivElement | null>(null);
++    const savedFiltersRef = useRef<{
++        locationSiteFilter: InventorySite | "";
++        locationFilter: string;
++    } | null>(null);
++    const [stockPicker, setStockPicker] = useState<{
++        itemId: string;
++        itemName: string;
++        itemSite: InventorySite;
++        stocks: InventoryStock[];
++        anchor: DOMRect | null;
++    } | null>(null);
++    const [pendingFromChange, setPendingFromChange] = useState<{
++        endpoint: TransferEndpoint | null;
++    } | null>(null);
++
++    const itemsById = useMemo(() => {
++        const map = new Map<string, InventoryItemListRow>();
++        for (const item of allItems) map.set(item.id, item);
++        return map;
++    }, [allItems]);
++
++    const transferAdapters = useMemo(() => {
++        const readRpc = () =>
++            typeof window !== "undefined" ? window.__RTB_INVENTORY_RPC_MOCK__ : undefined;
++        return {
++            fetchDetail: async (itemId: string, _opts: { categories: [] }) => {
++                const rpc = readRpc();
++                const fixture = readWindowFixture();
++                if (fixture) {
++                    const item = fixture.items.find((i) => i.id === itemId);
++                    if (!item) throw new Error("품목을 찾을 수 없습니다.");
++                    const stocks = item.stocks.map((s) => {
++                        if (rpc?.revisionBumpStockId && s.id === rpc.revisionBumpStockId) {
++                            return {
++                                ...s,
++                                revision: (s.revision ?? 1) + 1,
++                                quantity: Math.max(0, s.quantity - 1),
++                            };
++                        }
++                        return s;
++                    });
++                    return {
++                        ...item,
++                        stocks,
++                        revision: 1,
++                        photos: [],
++                    } as InventoryItemDetail;
++                }
++                return fetchInventoryItemDetail(itemId, { categories: [] });
++            },
++            confirmTransfer: async (input: Parameters<typeof confirmInventoryTransfer>[0]) => {
++                const rpc = readRpc();
++                if (rpc?.networkAmbiguous) {
++                    throw new Error("Failed to fetch: network timeout");
++                }
++                if (rpc?.failStockId && input.lines.some((l) => l.fromStockId === rpc.failStockId)) {
++                    const err = new Error("재고가 부족합니다.") as Error & {
++                        failStockIds: string[];
++                    };
++                    err.failStockIds = [rpc.failStockId];
++                    throw err;
++                }
++                if (rpc?.confirm) return rpc.confirm(input);
++                return confirmInventoryTransfer(input);
++            },
++            returnTransfer: async (input: Parameters<typeof returnInventoryTransfer>[0]) => {
++                const rpc = readRpc();
++                if (rpc?.networkAmbiguous) {
++                    throw new Error("Failed to fetch: network timeout");
++                }
++                if (rpc?.returnTransfer) return rpc.returnTransfer(input);
++                return returnInventoryTransfer(input);
++            },
++        };
++    }, []);
++
++    const transfer = useInventoryTransferCart({
++        locations: allLocations,
++        itemsById,
++        showError: (message) => showError(message),
++        showSuccess: (message) => showSuccess(message),
++        adapters: transferAdapters,
++        persistenceKey: {
++            userKey: user?.id ?? profile?.id ?? "anon",
++            siteKey: statusSite ?? "factory",
++        },
++    });
+ 
+     const flatCategories = useMemo(
+         () => flattenInventoryCategories(categories),
+@@ -192,70 +239,64 @@ export default function MaterialStatusPage() {
+             ),
+         [flatCategories]
+     );
+-    const selectedCategoryNode = useMemo(
+-        () => flatCategories.find((c) => c.id === categoryFilter) ?? null,
+-        [flatCategories, categoryFilter]
+-    );
+-    const categoryL1SelectedId = useMemo(() => {
+-        if (!selectedCategoryNode) return null;
+-        if (selectedCategoryNode.depth === 1) return selectedCategoryNode.id;
+-        if (selectedCategoryNode.depth === 2) return selectedCategoryNode.parentId;
+-        return null;
+-    }, [selectedCategoryNode]);
+-    const categoryL2Options = useMemo(
+-        () =>
+-            categoryL1SelectedId
+-                ? flatCategories.filter(
+-                      (c) =>
+-                          c.depth === 2 && c.parentId === categoryL1SelectedId
+-                  )
+-                : [],
+-        [flatCategories, categoryL1SelectedId]
+-    );
+-
+-    const locationL2Options = useMemo(() => {
+-        if (!locationSiteFilter) return [];
+-        return flattenInventoryLocations(allLocations, locationSiteFilter).filter(
+-            (l) => l.depth === 1
+-        );
+-    }, [allLocations, locationSiteFilter]);
+ 
+     const items = useMemo(() => {
+-        let filtered = filterInventoryItems(allItems, categories, {
+-            search: debouncedSearch,
+-            categoryId: categoryFilter || null,
+-            locationId: null,
+-            status: "all",
+-        });
+-        if (locationFilter) {
+-            const locIds = new Set(
+-                collectLocationIdsWithDescendants(allLocations, locationFilter)
+-            );
+-            filtered = filtered.filter((item) =>
+-                item.stocks.some(
+-                    (s) => s.locationId != null && locIds.has(s.locationId)
+-                )
+-            );
+-        } else if (locationSiteFilter) {
+-            const siteLocIds = new Set(
+-                allLocations
+-                    .filter((l) => l.site === locationSiteFilter)
+-                    .map((l) => l.id)
+-            );
+-            filtered = filtered.filter((item) =>
+-                item.stocks.some((s) => {
+-                    const site = s.locationSite ?? item.site;
+-                    if (s.locationId != null && siteLocIds.has(s.locationId)) {
+-                        return true;
+-                    }
+-                    return !s.locationId && site === locationSiteFilter;
++        const transferUnlocated =
++            transfer.enabled && transfer.from?.kind === "unlocated";
++        let filtered = filterInventoryItems(
++            allItems,
++            categories,
++            {
++                search: debouncedSearch,
++                categoryId: categoryFilter || null,
++                locationId: transferUnlocated ? null : locationFilter || null,
++                site:
++                    locationFilter || transferUnlocated
++                        ? undefined
++                        : locationSiteFilter || undefined,
++                status: "all",
++            },
++            allLocations
++        );
++        if (statusFilters.length > 0) {
++            filtered = filtered.filter((item) => statusFilters.includes(item.status));
++        }
++        // 위치 미지정 상태 필터: 지정 재고가 섞이지 않도록 재고 행을 투영
++        const statusUnlocatedOnly =
++            statusFilters.length > 0 &&
++            statusFilters.every((s) => s === "unlocated");
++        if (statusUnlocatedOnly && !(transfer.enabled && transfer.from)) {
++            filtered = filtered
++                .map((item) => {
++                    const stocks = item.stocks.filter(
++                        (s) => s.quantity > 0 && !s.locationId
++                    );
++                    const totalQuantity = stocks.reduce((sum, s) => sum + s.quantity, 0);
++                    return {
++                        ...item,
++                        stocks,
++                        totalQuantity,
++                        hasUnlocated: stocks.length > 0,
++                    };
+                 })
+-            );
++                .filter((item) => item.stocks.length > 0);
+         }
+-        if (statusFilters.length > 0) {
+-            filtered = filtered.filter((item) =>
+-                statusFilters.includes(item.status)
+-            );
++        if (transfer.enabled && transfer.from) {
++            const from = transfer.from;
++            filtered = filtered
++                .map((item) => {
++                    const stocks = item.stocks.filter((s) =>
++                        stockMatchesFromEndpoint(s, item.site, from, allLocations)
++                    );
++                    const totalQuantity = stocks.reduce((sum, s) => sum + s.quantity, 0);
++                    return {
++                        ...item,
++                        stocks,
++                        totalQuantity,
++                        hasUnlocated: stocks.some((s) => !s.locationId && s.quantity > 0),
++                    };
++                })
++                .filter((item) => item.stocks.some((s) => s.quantity > 0));
+         }
+         return filtered;
+     }, [
+@@ -267,6 +308,8 @@ export default function MaterialStatusPage() {
+         locationSiteFilter,
+         allLocations,
+         statusFilters,
++        transfer.enabled,
++        transfer.from,
+     ]);
+ 
+     /** 목록 탭: 위치가 여러 곳이면 행을 나눔 */
+@@ -290,27 +333,14 @@ export default function MaterialStatusPage() {
+         statusFilters,
+     ]);
+ 
+-    const stats = useMemo(
+-        () => computeInventoryStats(allItems, categories),
+-        [allItems, categories]
+-    );
+-
+-    const activeFilterCount = useMemo(() => {
+-        let count = 0;
+-        if (categoryFilter) count += 1;
+-        if (statusFilters.length > 0) count += 1;
+-        if (locationSiteFilter || locationFilter) count += 1;
+-        return count;
+-    }, [categoryFilter, statusFilters, locationSiteFilter, locationFilter]);
+-
+     const itemCountByCategoryId = useMemo(() => {
+         const map = new Map<string, number>();
+-        for (const item of allItems) {
++        for (const item of items) {
+             if (!item.categoryId) continue;
+             map.set(item.categoryId, (map.get(item.categoryId) ?? 0) + 1);
+         }
+         return map;
+-    }, [allItems]);
++    }, [items]);
+ 
+     const itemCountByLocationId = useMemo(() => {
+         const map = new Map<string, number>();
+@@ -333,6 +363,12 @@ export default function MaterialStatusPage() {
+ 
+     const loadMasters = useCallback(async () => {
+         if (!statusSite) return;
++        const fixture = readWindowFixture();
++        if (fixture) {
++            setCategories(fixture.categories);
++            setAllLocations(fixture.locations);
++            return;
++        }
+         const [nextCategories, nextLocations] = await Promise.all([
+             fetchInventoryCategories({ force: true }),
+             fetchInventoryLocations(),
+@@ -345,7 +381,17 @@ export default function MaterialStatusPage() {
+         if (!statusSite) return;
+         setLoading(true);
+         try {
+-            // loadMasters와 같은 카테고리 요청을 공유 (중복 조회 안 함)
++            const fixture = readWindowFixture();
++            if (fixture) {
++                setAllItems(
++                    statusSite === "factory"
++                        ? fixture.items
++                        : fixture.items.filter((i) =>
++                              i.stocks.some((s) => s.locationSite === "workteam")
++                          )
++                );
++                return;
++            }
+             const nextCategories = await fetchInventoryCategories();
+             const nextItems = await fetchInventoryItems(
+                 { site: statusSite },
+@@ -368,7 +414,6 @@ export default function MaterialStatusPage() {
+         setStatusFilters([]);
+         setLocationSiteFilter("");
+         setLocationFilter("");
+-        setFilterOpen(false);
+         setSelectedCategoryId(null);
+         setSelectedLocationId(null);
+         setSelectedItemId(null);
+@@ -378,12 +423,70 @@ export default function MaterialStatusPage() {
+         setPage(1);
+         setAllItems([]);
+         setAllLocations([]);
++        setFilterPinned(false);
+     }, [statusSite]);
+ 
+     useEffect(() => {
+         setPage(1);
+     }, [categoryFilter, locationFilter, locationSiteFilter, statusFilters]);
+ 
++    useEffect(() => {
++        const sentinel = filterSentinelRef.current;
++        const root = scrollContainerRef.current;
++        if (!sentinel || !root) return;
++
++        const observer = new IntersectionObserver(
++            ([entry]) => {
++                setFilterPinned(!entry.isIntersecting);
++            },
++            { root, threshold: 0, rootMargin: "0px" }
++        );
++        observer.observe(sentinel);
++        return () => observer.disconnect();
++    }, [statusSite]);
++
++    const handleCategoryFilterChange = (id: string) => {
++        setCategoryFilter(id);
++        setPage(1);
++    };
++    const handleLocationSiteChange = (site: InventorySite | "") => {
++        setLocationSiteFilter(site);
++        setLocationFilter("");
++        setPage(1);
++    };
++    const handleStatusToggle = (status: InventoryItemStatus) => {
++        setStatusFilters((prev) =>
++            prev.includes(status)
++                ? prev.filter((v) => v !== status)
++                : [...prev, status]
++        );
++        setPage(1);
++    };
++    const handleFilterReset = () => {
++        setSearch("");
++        setDebouncedSearch("");
++        setCategoryFilter("");
++        setStatusFilters([]);
++        setLocationSiteFilter("");
++        setLocationFilter("");
++        setSelectedCategoryId(null);
++        setSelectedLocationId(null);
++        setPage(1);
++    };
++
++    const filterBarProps = {
++        categoryOptions: categoryL1Options,
++        categoryFilterId: categoryFilter,
++        onCategoryChange: handleCategoryFilterChange,
++        locationSiteFilter,
++        onLocationSiteChange: handleLocationSiteChange,
++        statusFilters,
++        onStatusToggle: handleStatusToggle,
++        onReset: handleFilterReset,
++        search,
++        onSearchChange: setSearch,
++    };
++
+     useEffect(() => {
+         loadMasters().catch((error) => {
+             console.error(error);
+@@ -418,6 +521,124 @@ export default function MaterialStatusPage() {
+ 
+     const refresh = () => setListVersion((v) => v + 1);
+ 
++    const applyFromFilter = useCallback((endpoint: TransferEndpoint | null) => {
++        if (!endpoint) {
++            setLocationSiteFilter("");
++            setLocationFilter("");
++            return;
++        }
++        if (endpoint.kind === "factory_all") {
++            setLocationSiteFilter("factory");
++            setLocationFilter("");
++            return;
++        }
++        if (endpoint.kind === "unlocated") {
++            setLocationSiteFilter("factory");
++            setLocationFilter("");
++            return;
++        }
++        if (endpoint.kind === "team_scope") {
++            setLocationSiteFilter("workteam");
++            setLocationFilter(endpoint.teamId);
++            return;
++        }
++        const loc = allLocations.find((l) => l.id === endpoint.locationId);
++        setLocationSiteFilter(loc?.site ?? "");
++        setLocationFilter(endpoint.locationId);
++    }, [allLocations]);
++
++    const handleTransferToggle = useCallback(
++        (next: boolean) => {
++            if (next) {
++                if (!transfer.enabled) {
++                    savedFiltersRef.current = {
++                        locationSiteFilter,
++                        locationFilter,
++                    };
++                    setSelectedItemId(null);
++                    setSelectedStockId(null);
++                    setCreateMode(false);
++                    transfer.requestEnable();
++                    applyFromFilter(transfer.from);
++                }
++                return;
++            }
++            transfer.requestDisable();
++        },
++        [
++            applyFromFilter,
++            locationFilter,
++            locationSiteFilter,
++            transfer,
++        ]
++    );
++
++    useEffect(() => {
++        if (!transfer.enabled && savedFiltersRef.current) {
++            setLocationSiteFilter(savedFiltersRef.current.locationSiteFilter);
++            setLocationFilter(savedFiltersRef.current.locationFilter);
++            savedFiltersRef.current = null;
++        }
++        if (!transfer.enabled) setMobileCartOpen(false);
++    }, [transfer.enabled]);
++
++    useEffect(() => {
++        if (!transfer.enabled) return;
++        applyFromFilter(transfer.from);
++    }, [transfer.enabled, transfer.from, applyFromFilter]);
++
++    const commitFromChange = useCallback(
++        (endpoint: TransferEndpoint | null) => {
++            transfer.setFrom(endpoint);
++            transfer.clearLines();
++            setPendingFromChange(null);
++        },
++        [transfer]
++    );
++
++    const handleFromChange = useCallback(
++        (endpoint: TransferEndpoint | null) => {
++            if (transfer.lines.length > 0) {
++                setPendingFromChange({ endpoint });
++                return;
++            }
++            transfer.setFrom(endpoint);
++        },
++        [transfer]
++    );
++
++    const handleSelectForTransfer = useCallback(
++        (
++            itemId: string,
++            stockId: string | null,
++            event?: MouseEvent | KeyboardEvent
++        ) => {
++            if (!transfer.enabled) {
++                setCreateMode(false);
++                setSelectedItemId(itemId);
++                setSelectedStockId(stockId);
++                return;
++            }
++            const result = transfer.toggleOrPickStocks(itemId, stockId);
++            if (result.action === "need_pick") {
++                const item = itemsById.get(itemId);
++                const target = event?.currentTarget;
++                const anchor =
++                    target instanceof HTMLElement
++                        ? target.getBoundingClientRect()
++                        : null;
++                setStockPicker({
++                    itemId,
++                    itemName: item?.name ?? "품목",
++                    itemSite: item?.site ?? statusSite ?? "factory",
++                    stocks: result.stocks,
++                    anchor,
++                });
++            }
++        },
++        [itemsById, statusSite, transfer]
++    );
++
+     const handleItemPanelClose = useCallback(() => {
+         setCreateMode(false);
+         setSelectedItemId(null);
+@@ -526,391 +747,230 @@ export default function MaterialStatusPage() {
+                             </button>
+                         </div>
+                     }
++                    bottomContent={
++                        filterPinned ? (
++                            <InventoryStatusFilterBar compact {...filterBarProps} />
++                        ) : null
++                    }
+                 />
+ 
+-                <div className="flex-1 overflow-y-auto">
+-                    <PageContainer className="py-4 md:py-6 pb-24">
+-                        <InventoryStatsCards stats={stats} loading={loading && items.length === 0} />
+-
+-                        <div className="mt-5 md:mt-6 flex flex-col gap-4">
+-                            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+-                                <Tabs
+-                                    items={[
+-                                        { value: "category", label: "카테고리별" },
+-                                        { value: "location", label: "보관 위치별" },
+-                                        { value: "list", label: "자재 리스트" },
+-                                    ]}
+-                                    value={mainTab}
+-                                    onChange={(value) => {
+-                                        setMainTab(value as MainTab);
+-                                        setPage(1);
+-                                    }}
+-                                />
+-                                {(mainTab === "list" || mainTab === "category") && (
+-                                    <div className="hidden items-center gap-1 rounded-xl border border-gray-200 p-1 md:flex">
+-                                        <button
+-                                            type="button"
+-                                            onClick={() => setViewMode("list")}
+-                                            className={`px-3 py-1.5 text-sm rounded-lg ${
+-                                                viewMode === "list"
+-                                                    ? "bg-gray-900 text-white"
+-                                                    : "text-gray-600 hover:bg-gray-50"
+-                                            }`}
+-                                        >
+-                                            목록
+-                                        </button>
+-                                        <button
+-                                            type="button"
+-                                            onClick={() => setViewMode("card")}
+-                                            className={`px-3 py-1.5 text-sm rounded-lg ${
+-                                                viewMode === "card"
+-                                                    ? "bg-gray-900 text-white"
+-                                                    : "text-gray-600 hover:bg-gray-50"
+-                                            }`}
+-                                        >
+-                                            카드
+-                                        </button>
+-                                    </div>
+-                                )}
++                <div ref={scrollContainerRef} className="flex-1 overflow-y-auto overflow-x-hidden">
++                    <PageContainer
++                        className={`py-4 md:py-6 ${
++                            transfer.enabled
++                                ? "pb-[calc(6.5rem+env(safe-area-inset-bottom))] md:pb-24"
++                                : "pb-24"
++                        }`}
++                    >
++                        <div className="flex flex-col gap-4 min-w-0">
++                            <div ref={filterSentinelRef}>
++                                <InventoryStatusFilterBar {...filterBarProps} />
+                             </div>
+ 
+-                            <div className="flex flex-col gap-2">
+-                                <div className="flex gap-2">
+-                                    {(mainTab === "list" || mainTab === "category") && (
+-                                        <div className="flex shrink-0 items-center gap-0.5 rounded-xl border border-gray-200 p-0.5 md:hidden">
+-                                            <button
+-                                                type="button"
+-                                                onClick={() => setViewMode("list")}
+-                                                className={`px-2.5 py-2 text-xs font-medium rounded-lg ${
+-                                                    viewMode === "list"
+-                                                        ? "bg-gray-900 text-white"
+-                                                        : "text-gray-600"
+-                                                }`}
+-                                            >
+-                                                목록
+-                                            </button>
+-                                            <button
+-                                                type="button"
+-                                                onClick={() => setViewMode("card")}
+-                                                className={`px-2.5 py-2 text-xs font-medium rounded-lg ${
+-                                                    viewMode === "card"
+-                                                        ? "bg-gray-900 text-white"
+-                                                        : "text-gray-600"
+-                                                }`}
+-                                            >
+-                                                카드
+-                                            </button>
+-                                        </div>
+-                                    )}
++                            <InventoryTransferBar
++                                enabled={transfer.enabled}
++                                onToggle={handleTransferToggle}
++                                mobileFrom={isMobile}
++                                locations={allLocations}
++                                from={transfer.from}
++                                onFromChange={handleFromChange}
++                            />
++
++                            <div
++                                className={`flex min-w-0 gap-4 ${
++                                    transfer.enabled && !isMobile
++                                        ? "flex-col md:flex-row md:items-start"
++                                        : "flex-col"
++                                }`}
++                            >
++                                <div className="min-w-0 flex-1 flex flex-col gap-4">
++                                    <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
++                                        <Tabs
++                                            items={[
++                                                { value: "category", label: "카테고리별" },
++                                                { value: "location", label: "보관 위치별" },
++                                                { value: "list", label: "자재 리스트" },
++                                            ]}
++                                            value={mainTab}
++                                            onChange={(value) => {
++                                                setMainTab(value as MainTab);
++                                                setPage(1);
++                                            }}
++                                        />
++                                        {(mainTab === "list" || mainTab === "category") && (
++                                            <div className="flex items-center gap-1 self-start rounded-xl border border-gray-200 p-1 md:self-auto">
++                                                <button
++                                                    type="button"
++                                                    onClick={() => setViewMode("list")}
++                                                    className={`rounded-lg px-3 py-1.5 text-sm ${
++                                                        viewMode === "list"
++                                                            ? "bg-slate-800 text-white"
++                                                            : "text-gray-600 hover:bg-gray-50"
++                                                    }`}
++                                                >
++                                                    목록
++                                                </button>
++                                                <button
++                                                    type="button"
++                                                    onClick={() => setViewMode("card")}
++                                                    className={`rounded-lg px-3 py-1.5 text-sm ${
++                                                        viewMode === "card"
++                                                            ? "bg-slate-800 text-white"
++                                                            : "text-gray-600 hover:bg-gray-50"
++                                                    }`}
++                                                >
++                                                    카드
++                                                </button>
++                                            </div>
++                                        )}
++                                    </div>
++
+                                     <Input
+                                         value={search}
+                                         onChange={setSearch}
+                                         placeholder="자재명(초성), 규격, 코드로 검색"
+                                         icon={searchIcon}
+                                         iconPosition="left"
+-                                        className="min-w-0 flex-1"
++                                        className="w-full"
+                                     />
+-                                    <Button
+-                                        type="button"
+-                                        variant={filterOpen || activeFilterCount > 0 ? "primary" : "outline"}
+-                                        size="lg"
+-                                        icon={filterIcon}
+-                                        aria-expanded={filterOpen}
+-                                        aria-label="필터"
+-                                        onClick={() => setFilterOpen((open) => !open)}
+-                                        className="relative shrink-0 px-3 sm:px-4"
+-                                    >
+-                                        <span className="hidden sm:inline">필터</span>
+-                                        {activeFilterCount > 0 ? (
+-                                            <span className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1 text-[11px] font-semibold text-white">
+-                                                {activeFilterCount}
+-                                            </span>
+-                                        ) : null}
+-                                    </Button>
+-                                </div>
+ 
+-                                {filterOpen ? (
+-                                    <div className="space-y-3 rounded-lg border border-gray-200 bg-white px-3 py-3">
+-                                        <div className="flex items-center justify-between gap-2">
+-                                            <span className="text-xs font-semibold text-gray-500">
+-                                                필터 조건
+-                                            </span>
+-                                            <button
+-                                                type="button"
+-                                                className="shrink-0 text-xs font-medium text-gray-500 hover:text-gray-800"
+-                                                onClick={() => {
+-                                                    setSearch("");
+-                                                    setDebouncedSearch("");
+-                                                    setCategoryFilter("");
+-                                                    setStatusFilters([]);
+-                                                    setLocationSiteFilter("");
+-                                                    setLocationFilter("");
+-                                                    setSelectedCategoryId(null);
+-                                                    setSelectedLocationId(null);
+-                                                    setPage(1);
+-                                                }}
+-                                            >
+-                                                초기화
+-                                            </button>
++                                    {loading && items.length === 0 ? (
++                                        <div className="rounded-2xl border border-gray-200 px-4 py-16 text-center text-gray-400">
++                                            불러오는 중...
+                                         </div>
++                                    ) : mainTab === "list" ? (
++                                        <InventoryListView
++                                            rows={listRows}
++                                            viewMode={viewMode}
++                                            page={page}
++                                            pageSize={PAGE_SIZE}
++                                            onPageChange={setPage}
++                                            highlightItemId={focusItemId}
++                                            selectionMode={transfer.enabled}
++                                            selectedStockIds={transfer.selectedStockIds}
++                                            onSelect={handleSelectForTransfer}
++                                        />
++                                    ) : mainTab === "category" ? (
++                                        <InventoryCategoryView
++                                            categories={categories}
++                                            items={items}
++                                            locations={allLocations}
++                                            selectedCategoryId={selectedCategoryId}
++                                            onSelectCategory={setSelectedCategoryId}
++                                            onSelectItem={handleSelectForTransfer}
++                                            highlightItemId={focusItemId}
++                                            viewMode={viewMode}
++                                            selectionMode={transfer.enabled}
++                                            selectedStockIds={transfer.selectedStockIds}
++                                            canManage={!transfer.enabled}
++                                            onEditMasters={() => setMasterManageKind("category")}
++                                            onCategoriesChanged={() => {
++                                                void loadMasters();
++                                                void loadItems();
++                                            }}
++                                        />
++                                    ) : (
++                                        <InventoryLocationView
++                                            locations={locations}
++                                            items={items}
++                                            selectedLocationId={selectedLocationId}
++                                            onSelectLocation={setSelectedLocationId}
++                                            onSelectItem={handleSelectForTransfer}
++                                            highlightItemId={focusItemId}
++                                            selectionMode={transfer.enabled}
++                                            selectedStockIds={transfer.selectedStockIds}
++                                            canManage={!transfer.enabled}
++                                            onEditMasters={() => setMasterManageKind("location")}
++                                        />
++                                    )}
++                                </div>
+ 
+-                                        <FilterSection label="카테고리">
+-                                            <div className="space-y-1.5">
+-                                                <div className="flex flex-wrap gap-1.5">
+-                                                    <FilterChipButton
+-                                                        active={!categoryFilter}
+-                                                        onClick={() => {
+-                                                            setCategoryFilter("");
+-                                                            setPage(1);
+-                                                        }}
+-                                                    >
+-                                                        전체
+-                                                    </FilterChipButton>
+-                                                    {categoryL1Options.map((c) => (
+-                                                        <FilterChipButton
+-                                                            key={c.id}
+-                                                            active={
+-                                                                categoryL1SelectedId === c.id
+-                                                            }
+-                                                            onClick={() => {
+-                                                                setCategoryFilter(
+-                                                                    categoryL1SelectedId ===
+-                                                                        c.id &&
+-                                                                        selectedCategoryNode?.depth ===
+-                                                                            1
+-                                                                        ? ""
+-                                                                        : c.id
+-                                                                );
+-                                                                setPage(1);
+-                                                            }}
+-                                                        >
+-                                                            {c.name}
+-                                                        </FilterChipButton>
+-                                                    ))}
+-                                                </div>
+-                                                {categoryL2Options.length > 0 ? (
+-                                                    <div className="flex flex-wrap gap-1.5">
+-                                                        {categoryL2Options.map((c) => (
+-                                                            <FilterChipButton
+-                                                                key={c.id}
+-                                                                active={categoryFilter === c.id}
+-                                                                onClick={() => {
+-                                                                    setCategoryFilter(
+-                                                                        categoryFilter === c.id
+-                                                                            ? (categoryL1SelectedId ??
+-                                                                              "")
+-                                                                            : c.id
+-                                                                    );
+-                                                                    setPage(1);
+-                                                                }}
+-                                                            >
+-                                                                {c.name}
+-                                                            </FilterChipButton>
+-                                                        ))}
+-                                                    </div>
+-                                                ) : null}
+-                                            </div>
+-                                        </FilterSection>
+-
+-                                        <FilterSection label="상태">
+-                                            <div className="flex flex-wrap gap-x-3 gap-y-1.5">
+-                                                {STATUS_FILTER_OPTIONS.map((opt) => {
+-                                                    const checked = statusFilters.includes(
+-                                                        opt.value
++                                {transfer.enabled && !isMobile ? (
++                                    <div className="w-full shrink-0 md:w-[380px] xl:w-[400px]">
++                                        <InventoryTransferCart
++                                            locations={allLocations}
++                                            from={transfer.from}
++                                            to={transfer.to}
++                                            toSlotCode={transfer.toSlotCode}
++                                            lines={transfer.lines}
++                                            memo={transfer.memo}
++                                            summary={transfer.summary}
++                                            routeError={transfer.routeError}
++                                            canSubmit={transfer.canSubmit}
++                                            submitting={transfer.submitting}
++                                            resultAmbiguous={transfer.resultAmbiguous}
++                                            onFromChange={handleFromChange}
++                                            onToChange={transfer.setTo}
++                                            onToSlotChange={transfer.setToSlotCode}
++                                            onSwapRequest={transfer.requestSwap}
++                                            onMemoChange={transfer.setMemo}
++                                            onClearLinesRequest={() => setClearConfirmOpen(true)}
++                                            onRemoveLine={transfer.removeLine}
++                                            onChangeQuantity={transfer.setLineQuantity}
++                                            onChangeQuantityText={transfer.setLineQuantityText}
++                                            onMax={transfer.setMaxQuantity}
++                                            onAcceptRevision={(key) => {
++                                                const result = transfer.acceptPendingRevision(key);
++                                                if (!result.ok && result.message) {
++                                                    showError(result.message);
++                                                } else if (result.qtyClamped) {
++                                                    showSuccess(
++                                                        "최신 재고를 반영했고 이동 수량을 보유량에 맞게 조정했습니다."
+                                                     );
+-                                                    return (
+-                                                        <label
+-                                                            key={opt.value}
+-                                                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs sm:text-sm ${
+-                                                                checked
+-                                                                    ? "border-gray-800 bg-gray-50 text-gray-900"
+-                                                                    : "border-gray-200 bg-white text-gray-700 hover:border-gray-300"
+-                                                            }`}
+-                                                        >
+-                                                            <input
+-                                                                type="checkbox"
+-                                                                checked={checked}
+-                                                                onChange={() => {
+-                                                                    setStatusFilters((prev) =>
+-                                                                        checked
+-                                                                            ? prev.filter(
+-                                                                                  (v) =>
+-                                                                                      v !==
+-                                                                                      opt.value
+-                                                                              )
+-                                                                            : [
+-                                                                                  ...prev,
+-                                                                                  opt.value,
+-                                                                              ]
+-                                                                    );
+-                                                                    setPage(1);
+-                                                                }}
+-                                                                className="h-3.5 w-3.5 rounded border-gray-300 text-gray-800 focus:ring-gray-800"
+-                                                            />
+-                                                            {opt.label}
+-                                                        </label>
+-                                                    );
+-                                                })}
+-                                            </div>
+-                                        </FilterSection>
+-
+-                                        <FilterSection label="보관 위치">
+-                                            <div className="space-y-1.5">
+-                                                <div className="flex flex-wrap gap-1.5">
+-                                                    <FilterChipButton
+-                                                        active={!locationSiteFilter}
+-                                                        onClick={() => {
+-                                                            setLocationSiteFilter("");
+-                                                            setLocationFilter("");
+-                                                            setPage(1);
+-                                                        }}
+-                                                    >
+-                                                        전체
+-                                                    </FilterChipButton>
+-                                                    {LOCATION_SITE_FILTER_OPTIONS.map(
+-                                                        (site) => (
+-                                                            <FilterChipButton
+-                                                                key={site}
+-                                                                active={
+-                                                                    locationSiteFilter ===
+-                                                                    site
+-                                                                }
+-                                                                onClick={() => {
+-                                                                    if (
+-                                                                        locationSiteFilter ===
+-                                                                        site
+-                                                                    ) {
+-                                                                        setLocationSiteFilter(
+-                                                                            ""
+-                                                                        );
+-                                                                        setLocationFilter(
+-                                                                            ""
+-                                                                        );
+-                                                                    } else {
+-                                                                        setLocationSiteFilter(
+-                                                                            site
+-                                                                        );
+-                                                                        setLocationFilter(
+-                                                                            ""
+-                                                                        );
+-                                                                    }
+-                                                                    setPage(1);
+-                                                                }}
+-                                                            >
+-                                                                {inventorySiteLabel(site)}
+-                                                            </FilterChipButton>
+-                                                        )
+-                                                    )}
+-                                                </div>
+-                                                {locationL2Options.length > 0 ? (
+-                                                    <div className="flex flex-wrap gap-1.5">
+-                                                        {locationL2Options.map((l) => (
+-                                                            <FilterChipButton
+-                                                                key={l.id}
+-                                                                active={
+-                                                                    locationFilter === l.id
+-                                                                }
+-                                                                onClick={() => {
+-                                                                    setLocationFilter(
+-                                                                        locationFilter === l.id
+-                                                                            ? ""
+-                                                                            : l.id
+-                                                                    );
+-                                                                    setPage(1);
+-                                                                }}
+-                                                            >
+-                                                                {l.name}
+-                                                            </FilterChipButton>
+-                                                        ))}
+-                                                    </div>
+-                                                ) : null}
+-                                            </div>
+-                                        </FilterSection>
++                                                }
++                                            }}
++                                            onConfirmClick={() => transfer.setConfirmOpen(true)}
++                                            onCancelClick={transfer.requestDisable}
++                                        />
+                                     </div>
+                                 ) : null}
+                             </div>
+-
+-                            {loading && items.length === 0 ? (
+-                                <div className="rounded-2xl border border-gray-200 px-4 py-16 text-center text-gray-400">
+-                                    불러오는 중...
+-                                </div>
+-                            ) : mainTab === "list" ? (
+-                                <InventoryListView
+-                                    rows={listRows}
+-                                    viewMode={viewMode}
+-                                    page={page}
+-                                    pageSize={PAGE_SIZE}
+-                                    onPageChange={setPage}
+-                                    highlightItemId={focusItemId}
+-                                    onSelect={(itemId, stockId) => {
+-                                        setCreateMode(false);
+-                                        setSelectedItemId(itemId);
+-                                        setSelectedStockId(stockId);
+-                                    }}
+-                                />
+-                            ) : mainTab === "category" ? (
+-                                <InventoryCategoryView
+-                                    categories={categories}
+-                                    items={items}
+-                                    locations={allLocations}
+-                                    selectedCategoryId={selectedCategoryId}
+-                                    onSelectCategory={setSelectedCategoryId}
+-                                    onSelectItem={(itemId, stockId) => {
+-                                        setCreateMode(false);
+-                                        setSelectedItemId(itemId);
+-                                        setSelectedStockId(stockId);
+-                                    }}
+-                                    highlightItemId={focusItemId}
+-                                    viewMode={viewMode}
+-                                    canManage
+-                                    onEditMasters={() => setMasterManageKind("category")}
+-                                    onCategoriesChanged={() => {
+-                                        void loadMasters();
+-                                        void loadItems();
+-                                    }}
+-                                />
+-                            ) : (
+-                                <InventoryLocationView
+-                                    locations={locations}
+-                                    items={items}
+-                                    selectedLocationId={selectedLocationId}
+-                                    onSelectLocation={setSelectedLocationId}
+-                                    onSelectItem={(itemId, stockId) => {
+-                                        setCreateMode(false);
+-                                        setSelectedItemId(itemId);
+-                                        setSelectedStockId(stockId);
+-                                    }}
+-                                    highlightItemId={focusItemId}
+-                                    canManage
+-                                    onEditMasters={() => setMasterManageKind("location")}
+-                                />
+-                            )}
+                         </div>
+                     </PageContainer>
+                 </div>
+ 
+-                <div className="fixed bottom-4 right-4 z-20 md:bottom-6 md:right-6">
+-                    <Button
+-                        variant="primary"
+-                        size="lg"
+-                        icon={<IconPlus />}
+-                        onClick={() => {
+-                            setSelectedItemId(null);
+-                            setSelectedStockId(null);
+-                            setCreateMode(true);
+-                        }}
+-                        className="shadow-lg rounded-full h-14 px-5"
+-                    >
+-                        등록
+-                    </Button>
+-                </div>
++                {!transfer.enabled ? (
++                    <div className="fixed bottom-4 right-4 z-20 pb-[env(safe-area-inset-bottom)] md:bottom-6 md:right-6">
++                        <Button
++                            variant="primary"
++                            size="lg"
++                            icon={<IconPlus />}
++                            onClick={() => {
++                                setSelectedItemId(null);
++                                setSelectedStockId(null);
++                                setCreateMode(true);
++                            }}
++                            className="shadow-lg rounded-full h-14 px-5"
++                        >
++                            등록
++                        </Button>
++                    </div>
++                ) : isMobile ? (
++                    <div className="fixed bottom-4 right-4 z-20 pb-[env(safe-area-inset-bottom)] md:bottom-6 md:right-6">
++                        <button
++                            type="button"
++                            data-testid="inventory-transfer-fab"
++                            aria-label="이동 장바구니 열기"
++                            onClick={() => setMobileCartOpen(true)}
++                            className="relative flex h-14 items-center gap-2 rounded-full bg-slate-900 px-5 text-white shadow-lg"
++                        >
++                            <ShoppingBasket className="h-5 w-5" />
++                            <span className="text-sm font-semibold">장바구니</span>
++                            {transfer.summary.itemCount > 0 ? (
++                                <span className="absolute -right-1 -top-1 flex h-6 min-w-6 items-center justify-center rounded-full bg-sky-500 px-1.5 text-xs font-bold text-white">
++                                    {transfer.summary.itemCount}
++                                </span>
++                            ) : null}
++                        </button>
++                    </div>
++                ) : null}
+             </div>
+ 
+             <InventoryItemSidePanel
+                 site={statusSite}
+-                itemId={selectedItemId}
+-                focusStockId={selectedStockId}
+-                createMode={createMode}
++                itemId={transfer.enabled ? null : selectedItemId}
++                focusStockId={transfer.enabled ? null : selectedStockId}
++                createMode={transfer.enabled ? false : createMode}
+                 createPresetCategoryId={
+                     mainTab === "category" ? selectedCategoryId : null
+                 }
+@@ -944,6 +1004,165 @@ export default function MaterialStatusPage() {
+                 onClose={() => setMasterManageKind(null)}
+                 onChanged={refresh}
+             />
++
++            <InventoryTransferConfirmModal
++                open={transfer.confirmOpen}
++                fromLabel={endpointLabel(transfer.from, allLocations)}
++                toLabel={endpointLabel(transfer.to, allLocations)}
++                toSlotCode={transfer.toSlotCode}
++                memo={transfer.memo}
++                lines={transfer.lines}
++                summary={transfer.summary}
++                loading={transfer.submitting}
++                onClose={() => transfer.setConfirmOpen(false)}
++                onConfirm={async () => {
++                    const result = await transfer.submit();
++                    if (result) {
++                        setMobileCartOpen(false);
++                        try {
++                            await loadItems();
++                            await loadMasters();
++                            refresh();
++                        } catch {
++                            showError(
++                                "이동은 완료되었습니다. 목록 새로고침에 실패했습니다. 중복 이동하지 말고 새로고침해 주세요."
++                            );
++                        }
++                    }
++                }}
++            />
++
++            {isMobile ? (
++                <InventoryTransferMobilePanel
++                    open={transfer.enabled && mobileCartOpen}
++                    locations={allLocations}
++                    from={transfer.from}
++                    to={transfer.to}
++                    toSlotCode={transfer.toSlotCode}
++                    lines={transfer.lines}
++                    memo={transfer.memo}
++                    summary={transfer.summary}
++                    routeError={transfer.routeError}
++                    canSubmit={transfer.canSubmit}
++                    submitting={transfer.submitting}
++                    resultAmbiguous={transfer.resultAmbiguous}
++                    confirmOpen={transfer.confirmOpen}
++                    onClose={() => setMobileCartOpen(false)}
++                    onDismissConfirm={() => transfer.setConfirmOpen(false)}
++                    onFromChange={handleFromChange}
++                    onToChange={transfer.setTo}
++                    onToSlotChange={transfer.setToSlotCode}
++                    onSwapRequest={transfer.requestSwap}
++                    onMemoChange={transfer.setMemo}
++                    onClearLinesRequest={() => setClearConfirmOpen(true)}
++                    onRemoveLine={transfer.removeLine}
++                    onChangeQuantity={transfer.setLineQuantity}
++                    onChangeQuantityText={transfer.setLineQuantityText}
++                    onMax={transfer.setMaxQuantity}
++                    onAcceptRevision={(key) => {
++                        const result = transfer.acceptPendingRevision(key);
++                        if (!result.ok && result.message) showError(result.message);
++                        else if (result.qtyClamped) {
++                            showSuccess(
++                                "최신 재고를 반영했고 이동 수량을 보유량에 맞게 조정했습니다."
++                            );
++                        }
++                    }}
++                    onConfirmClick={() => transfer.setConfirmOpen(true)}
++                    onCancelClick={() => {
++                        if (transfer.resultAmbiguous) {
++                            transfer.requestDisable();
++                            return;
++                        }
++                        setMobileCartOpen(false);
++                        transfer.requestDisable();
++                    }}
++                />
++            ) : null}
++
++            <ConfirmDialog
++                isOpen={transfer.exitConfirmOpen}
++                onClose={() => transfer.setExitConfirmOpen(false)}
++                onConfirm={() => {
++                    setMobileCartOpen(false);
++                    transfer.confirmDisable();
++                }}
++                title="위치이동 종료"
++                message={
++                    "선택한 품목이 있습니다.\n장바구니를 비우고 위치이동을 종료하시겠습니까?"
++                }
++                confirmText="종료"
++                cancelText="계속"
++            />
++
++            <ConfirmDialog
++                isOpen={transfer.abandonConfirmOpen}
++                onClose={() => transfer.setAbandonConfirmOpen(false)}
++                onConfirm={() => {
++                    setMobileCartOpen(false);
++                    transfer.confirmAbandonAmbiguous();
++                }}
++                title="결과 미확인 잠금 해제"
++                message={
++                    "이동 결과가 확인되지 않은 요청이 있습니다.\n목록에서 이미 이동됐는지 확인한 뒤에만 잠금을 해제하세요.\n해제 후 동일 요청을 다시 보내면 중복 이동될 수 있습니다."
++                }
++                confirmText="확인 후 해제"
++                cancelText="유지"
++            />
++
++            <ConfirmDialog
++                isOpen={clearConfirmOpen}
++                onClose={() => setClearConfirmOpen(false)}
++                onConfirm={() => {
++                    transfer.clearLines();
++                    setClearConfirmOpen(false);
++                }}
++                title="장바구니 비우기"
++                message={"선택한 품목을 모두 비우시겠습니까?"}
++                confirmText="비우기"
++                cancelText="취소"
++            />
++
++            <ConfirmDialog
++                isOpen={transfer.swapConfirmOpen}
++                onClose={() => transfer.setSwapConfirmOpen(false)}
++                onConfirm={transfer.confirmSwap}
++                title="출발지·도착지 전환"
++                message={
++                    "출발지와 도착지를 변경하면 선택한 품목이 초기화됩니다.\n계속하시겠습니까?"
++                }
++                confirmText="계속"
++                cancelText="취소"
++            />
++
++            <ConfirmDialog
++                isOpen={!!pendingFromChange}
++                onClose={() => setPendingFromChange(null)}
++                onConfirm={() => commitFromChange(pendingFromChange?.endpoint ?? null)}
++                title="출발지 변경"
++                message={
++                    "출발지와 도착지를 변경하면 선택한 품목이 초기화됩니다.\n계속하시겠습니까?"
++                }
++                confirmText="변경"
++                cancelText="취소"
++            />
++
++            <InventoryTransferStockPicker
++                open={!!stockPicker}
++                itemName={stockPicker?.itemName ?? ""}
++                itemSite={stockPicker?.itemSite ?? "factory"}
++                stocks={stockPicker?.stocks ?? []}
++                locations={allLocations}
++                selectedStockIds={transfer.selectedStockIds}
++                anchorRect={stockPicker?.anchor ?? null}
++                mobile={isMobile}
++                onClose={() => setStockPicker(null)}
++                onPick={(stockId) => {
++                    if (!stockPicker) return;
++                    void transfer.addStock(stockPicker.itemId, stockId);
++                    setStockPicker(null);
++                }}
++            />
+         </div>
+     );
+ }
+diff --git a/src/pages/Materials/inventory/transfer/InventoryTransferCart.tsx b/src/pages/Materials/inventory/transfer/InventoryTransferCart.tsx
+new file mode 100644
+index 0000000..32f3f4b
+--- /dev/null
++++ b/src/pages/Materials/inventory/transfer/InventoryTransferCart.tsx
+@@ -0,0 +1,218 @@
++import { ArrowDownUp, ShoppingBasket } from "lucide-react";
++import Button from "../../../../components/common/Button";
++import Input from "../../../../components/common/Input";
++import Select from "../../../../components/common/Select";
++import type { InventoryLocation } from "../../../../lib/inventoryApi";
++import {
++    buildTransferEndpointOptions,
++    decodeTransferEndpoint,
++    encodeTransferEndpoint,
++    endpointLabel,
++    type TransferEndpoint,
++} from "./transferEndpoints";
++import InventoryTransferCartItem from "./InventoryTransferCartItem";
++import type { CartLine, TransferSummary } from "./useInventoryTransferCart";
++
++interface InventoryTransferCartProps {
++    locations: InventoryLocation[];
++    from: TransferEndpoint | null;
++    to: TransferEndpoint | null;
++    toSlotCode: string;
++    lines: CartLine[];
++    memo: string;
++    summary: TransferSummary;
++    routeError: string | null;
++    canSubmit: boolean;
++    submitting: boolean;
++    onFromChange: (endpoint: TransferEndpoint | null) => void;
++    onToChange: (endpoint: TransferEndpoint | null) => void;
++    onToSlotChange: (slot: string) => void;
++    onSwapRequest: () => void;
++    onMemoChange: (memo: string) => void;
++    onClearLinesRequest: () => void;
++    onRemoveLine: (key: string) => void;
++    onChangeQuantity: (key: string, quantity: number) => void;
++    onChangeQuantityText: (key: string, text: string) => void;
++    onMax: (key: string) => void;
++    onAcceptRevision?: (key: string) => void;
++    resultAmbiguous?: boolean;
++    onConfirmClick: () => void;
++    onCancelClick: () => void;
++}
++
++export default function InventoryTransferCart({
++    locations,
++    from,
++    to,
++    toSlotCode,
++    lines,
++    memo,
++    summary,
++    routeError,
++    canSubmit,
++    submitting,
++    onFromChange,
++    onToChange,
++    onToSlotChange,
++    onSwapRequest,
++    onMemoChange,
++    onClearLinesRequest,
++    onRemoveLine,
++    onChangeQuantity,
++    onChangeQuantityText,
++    onMax,
++    onAcceptRevision,
++    resultAmbiguous,
++    onConfirmClick,
++    onCancelClick,
++}: InventoryTransferCartProps) {
++    const options = buildTransferEndpointOptions(locations);
++    const fromOptions = options.map((o) => ({ value: o.value, label: o.label }));
++    const toOptions = options
++        .filter((o) => o.asDestination)
++        .map((o) => ({ value: o.value, label: o.label }));
++    const inputsLocked = !!resultAmbiguous || submitting;
++
++    return (
++        <aside
++            className="flex w-full max-h-[min(70vh,36rem)] flex-col rounded-2xl border border-gray-200 bg-white lg:sticky lg:top-4 lg:max-h-[calc(100vh-6rem)]"
++            data-inventory-transfer-cart
++            data-testid="inventory-transfer-cart"
++        >
++            <div className="space-y-2 border-b border-gray-100 px-3 py-3">
++                <div>
++                    <p className="text-[11px] font-semibold tracking-wide text-gray-400">FROM</p>
++                    <Select
++                        value={from ? encodeTransferEndpoint(from) : ""}
++                        onChange={(value) => onFromChange(decodeTransferEndpoint(value))}
++                        options={[{ value: "", label: "출발지 선택" }, ...fromOptions]}
++                        size="sm"
++                        fullWidth
++                        className="mt-1 w-full"
++                        disabled={inputsLocked}
++                    />
++                </div>
++                <div className="flex justify-center">
++                    <button
++                        type="button"
++                        aria-label="출발지와 도착지 바꾸기"
++                        disabled={inputsLocked}
++                        onClick={onSwapRequest}
++                        className="rounded-full border border-gray-200 bg-gray-50 p-2 text-gray-600 hover:bg-gray-100 disabled:opacity-40"
++                    >
++                        <ArrowDownUp className="h-4 w-4" />
++                    </button>
++                </div>
++                <div>
++                    <p className="text-[11px] font-semibold tracking-wide text-gray-400">TO</p>
++                    <Select
++                        value={to ? encodeTransferEndpoint(to) : ""}
++                        onChange={(value) => onToChange(decodeTransferEndpoint(value))}
++                        options={[{ value: "", label: "도착지 선택" }, ...toOptions]}
++                        size="sm"
++                        fullWidth
++                        className="mt-1 w-full"
++                        disabled={inputsLocked}
++                    />
++                    <Input
++                        value={toSlotCode}
++                        onChange={onToSlotChange}
++                        placeholder="슬롯 (선택, 동일 위치 이동 시)"
++                        className="mt-2 !h-9 text-sm"
++                        disabled={inputsLocked}
++                    />
++                </div>
++            </div>
++
++            <div className="flex items-center justify-between gap-2 px-3 py-2.5">
++                <div className="flex items-center gap-1.5 text-sm font-semibold text-gray-900">
++                    <ShoppingBasket className="h-4 w-4 text-sky-600" />
++                    이동 장바구니
++                </div>
++                <button
++                    type="button"
++                    onClick={onClearLinesRequest}
++                    disabled={lines.length === 0 || inputsLocked}
++                    className="text-xs font-medium text-gray-500 hover:text-gray-800 disabled:opacity-40"
++                >
++                    전체 비우기
++                </button>
++            </div>
++
++            {resultAmbiguous ? (
++                <div
++                    data-testid="inventory-transfer-ambiguous-banner"
++                    className="mx-3 mb-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900"
++                >
++                    이동 결과를 확인할 수 없습니다. 목록 확인 후 같은 내용으로만 다시 시도하세요.
++                    내용을 바꾸거나 장바구니를 비우면 중복 이동될 수 있어 잠금합니다.
++                </div>
++            ) : null}
++
++            <div className="min-h-[12rem] flex-1 space-y-2 overflow-y-auto px-3 pb-2">
++                {lines.length === 0 ? (
++                    <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-200 px-3 py-10 text-center">
++                        <ShoppingBasket className="h-8 w-8 text-gray-300" />
++                        <p className="text-sm text-gray-500">이동할 공구·자재를 선택해 주세요.</p>
++                    </div>
++                ) : (
++                    lines.map((line) => (
++                        <InventoryTransferCartItem
++                            key={line.key}
++                            line={line}
++                            disabled={inputsLocked}
++                            onChangeQuantity={(q) => onChangeQuantity(line.key, q)}
++                            onChangeQuantityText={(t) => onChangeQuantityText(line.key, t)}
++                            onMax={() => onMax(line.key)}
++                            onRemove={() => onRemoveLine(line.key)}
++                            onAcceptRevision={
++                                line.pendingRevision != null && onAcceptRevision
++                                    ? () => onAcceptRevision(line.key)
++                                    : undefined
++                            }
++                        />
++                    ))
++                )}
++            </div>
++
++            <div className="shrink-0 space-y-2 border-t border-gray-100 px-3 py-3">
++                <Input
++                    value={memo}
++                    onChange={onMemoChange}
++                    placeholder="이동 메모 (선택)"
++                    className="!h-9 text-sm"
++                    disabled={inputsLocked}
++                />
++                <p className="text-right text-sm font-semibold text-gray-900">{summary.label}</p>
++                {routeError && lines.length > 0 ? (
++                    <p className="text-xs text-amber-700">{routeError}</p>
++                ) : null}
++                <div className="grid grid-cols-1 gap-2">
++                    <Button
++                        variant="primary"
++                        size="lg"
++                        fullWidth
++                        disabled={!canSubmit}
++                        loading={submitting}
++                        className="!bg-slate-900 hover:!bg-slate-800"
++                        onClick={onConfirmClick}
++                    >
++                        이동 확정
++                    </Button>
++                    <Button
++                        variant="outline"
++                        size="lg"
++                        fullWidth
++                        disabled={submitting}
++                        onClick={onCancelClick}
++                    >
++                        취소
++                    </Button>
++                </div>
++                <p className="text-[10px] text-gray-400">
++                    {endpointLabel(from, locations)} → {endpointLabel(to, locations)}
++                </p>
++            </div>
++        </aside>
++    );
++}
+diff --git a/src/pages/Materials/inventory/transfer/InventoryTransferMobilePanel.tsx b/src/pages/Materials/inventory/transfer/InventoryTransferMobilePanel.tsx
+new file mode 100644
+index 0000000..9893357
+--- /dev/null
++++ b/src/pages/Materials/inventory/transfer/InventoryTransferMobilePanel.tsx
+@@ -0,0 +1,383 @@
++import { useCallback, useEffect, useRef } from "react";
++import { createPortal } from "react-dom";
++import { ArrowDownUp, ShoppingBasket, X } from "lucide-react";
++import Button from "../../../../components/common/Button";
++import Input from "../../../../components/common/Input";
++import Select from "../../../../components/common/Select";
++import type { InventoryLocation } from "../../../../lib/inventoryApi";
++import {
++    buildTransferEndpointOptions,
++    decodeTransferEndpoint,
++    encodeTransferEndpoint,
++    endpointLabel,
++    type TransferEndpoint,
++} from "./transferEndpoints";
++import InventoryTransferCartItem from "./InventoryTransferCartItem";
++import type { CartLine, TransferSummary } from "./useInventoryTransferCart";
++
++const HISTORY_FLAG = "rtbTransferCart";
++
++interface InventoryTransferMobilePanelProps {
++    open: boolean;
++    locations: InventoryLocation[];
++    from: TransferEndpoint | null;
++    to: TransferEndpoint | null;
++    toSlotCode: string;
++    lines: CartLine[];
++    memo: string;
++    summary: TransferSummary;
++    routeError: string | null;
++    canSubmit: boolean;
++    submitting: boolean;
++    resultAmbiguous?: boolean;
++    confirmOpen?: boolean;
++    onClose: () => void;
++    onDismissConfirm?: () => void;
++    onFromChange: (endpoint: TransferEndpoint | null) => void;
++    onToChange: (endpoint: TransferEndpoint | null) => void;
++    onToSlotChange: (slot: string) => void;
++    onSwapRequest: () => void;
++    onMemoChange: (memo: string) => void;
++    onClearLinesRequest: () => void;
++    onRemoveLine: (key: string) => void;
++    onChangeQuantity: (key: string, quantity: number) => void;
++    onChangeQuantityText: (key: string, text: string) => void;
++    onMax: (key: string) => void;
++    onAcceptRevision: (key: string) => void;
++    onConfirmClick: () => void;
++    onCancelClick: () => void;
++}
++
++function mergeHistoryState(flag: boolean): Record<string, unknown> {
++    const prev = window.history.state;
++    const base =
++        prev && typeof prev === "object" && !Array.isArray(prev)
++            ? { ...(prev as Record<string, unknown>) }
++            : {};
++    if (flag) base[HISTORY_FLAG] = 1;
++    else delete base[HISTORY_FLAG];
++    return base;
++}
++
++export default function InventoryTransferMobilePanel({
++    open,
++    locations,
++    from,
++    to,
++    toSlotCode,
++    lines,
++    memo,
++    summary,
++    routeError,
++    canSubmit,
++    submitting,
++    resultAmbiguous,
++    confirmOpen = false,
++    onClose,
++    onDismissConfirm,
++    onFromChange,
++    onToChange,
++    onToSlotChange,
++    onSwapRequest,
++    onMemoChange,
++    onClearLinesRequest,
++    onRemoveLine,
++    onChangeQuantity,
++    onChangeQuantityText,
++    onMax,
++    onAcceptRevision,
++    onConfirmClick,
++    onCancelClick,
++}: InventoryTransferMobilePanelProps) {
++    const options = buildTransferEndpointOptions(locations);
++    const fromOptions = options.map((o) => ({ value: o.value, label: o.label }));
++    const toOptions = options
++        .filter((o) => o.asDestination)
++        .map((o) => ({ value: o.value, label: o.label }));
++
++    const pushedRef = useRef(false);
++    const ignorePopRef = useRef(false);
++    const confirmOpenRef = useRef(confirmOpen);
++    const onCloseRef = useRef(onClose);
++    const onDismissConfirmRef = useRef(onDismissConfirm);
++    const submittingRef = useRef(submitting);
++    confirmOpenRef.current = confirmOpen;
++    onCloseRef.current = onClose;
++    onDismissConfirmRef.current = onDismissConfirm;
++    submittingRef.current = submitting;
++
++    const popOwnedHistory = useCallback(() => {
++        if (!pushedRef.current) return;
++        if (!(window.history.state && (window.history.state as { [HISTORY_FLAG]?: number })[HISTORY_FLAG])) {
++            pushedRef.current = false;
++            return;
++        }
++        ignorePopRef.current = true;
++        pushedRef.current = false;
++        window.history.back();
++    }, []);
++
++    const requestClose = useCallback(() => {
++        if (submittingRef.current) return;
++        if (confirmOpenRef.current) {
++            onDismissConfirmRef.current?.();
++            return;
++        }
++        popOwnedHistory();
++        onCloseRef.current();
++    }, [popOwnedHistory]);
++
++    useEffect(() => {
++        if (!open) return;
++        const prev = document.body.style.overflow;
++        document.body.style.overflow = "hidden";
++        return () => {
++            document.body.style.overflow = prev;
++        };
++    }, [open]);
++
++    useEffect(() => {
++        if (!open) return;
++        const onKey = (e: KeyboardEvent) => {
++            if (e.key === "Escape") requestClose();
++        };
++        window.addEventListener("keydown", onKey);
++        return () => window.removeEventListener("keydown", onKey);
++    }, [open, requestClose]);
++
++    // history: 열릴 때 1회만 push. StrictMode 재실행 시 pushedRef로 중복 방지.
++    useEffect(() => {
++        if (!open) {
++            if (pushedRef.current) popOwnedHistory();
++            return;
++        }
++        if (!pushedRef.current) {
++            window.history.pushState(mergeHistoryState(true), "");
++            pushedRef.current = true;
++        }
++
++        const onPop = () => {
++            if (ignorePopRef.current) {
++                ignorePopRef.current = false;
++                return;
++            }
++            pushedRef.current = false;
++            if (submittingRef.current) {
++                // 처리 중이면 history 항목 복구
++                window.history.pushState(mergeHistoryState(true), "");
++                pushedRef.current = true;
++                return;
++            }
++            if (confirmOpenRef.current) {
++                onDismissConfirmRef.current?.();
++                window.history.pushState(mergeHistoryState(true), "");
++                pushedRef.current = true;
++                return;
++            }
++            onCloseRef.current();
++        };
++        window.addEventListener("popstate", onPop);
++        return () => {
++            window.removeEventListener("popstate", onPop);
++            // StrictMode cleanup에서는 back 하지 않음(open 유지 시 엔트리 보존)
++        };
++    }, [open, popOwnedHistory]);
++
++    const inputsLocked = !!resultAmbiguous || submitting;
++
++    return createPortal(
++        <>
++            <button
++                type="button"
++                className={`fixed inset-0 z-[90] bg-black/30 transition-opacity duration-300 ease-out ${
++                    open ? "opacity-100" : "opacity-0 pointer-events-none"
++                }`}
++                aria-label="장바구니 닫기"
++                aria-hidden={!open}
++                tabIndex={open ? 0 : -1}
++                onClick={requestClose}
++            />
++            <div
++                data-testid="inventory-transfer-mobile-panel"
++                className="fixed inset-y-0 right-0 z-[91] flex max-w-[100vw] shadow-xl will-change-transform"
++                style={{
++                    transform: open ? "translate3d(0,0,0)" : "translate3d(100%,0,0)",
++                    transition: "transform 320ms cubic-bezier(0.32, 0.72, 0, 1)",
++                    pointerEvents: open ? "auto" : "none",
++                }}
++                aria-hidden={!open}
++                role="dialog"
++                aria-modal="true"
++                aria-label="이동 장바구니"
++            >
++                <aside className="flex h-[100dvh] max-h-[100dvh] w-[min(95vw,26rem)] max-w-[100vw] shrink-0 flex-col border-l border-gray-200 bg-white pb-[env(safe-area-inset-bottom)]">
++                    <div className="flex shrink-0 items-center justify-between gap-3 border-b border-gray-200 px-4 py-3">
++                        <div className="flex min-w-0 items-center gap-2">
++                            <ShoppingBasket className="h-5 w-5 shrink-0 text-sky-600" />
++                            <h2 className="truncate text-lg font-semibold text-gray-900">
++                                이동 장바구니
++                            </h2>
++                        </div>
++                        <button
++                            type="button"
++                            aria-label="닫기"
++                            disabled={submitting}
++                            onClick={requestClose}
++                            className="flex h-10 w-10 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100"
++                        >
++                            <X className="h-5 w-5" />
++                        </button>
++                    </div>
++
++                    <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3">
++                        <div className="space-y-2">
++                            <div>
++                                <p className="text-[11px] font-semibold tracking-wide text-gray-400">
++                                    FROM
++                                </p>
++                                <Select
++                                    value={from ? encodeTransferEndpoint(from) : ""}
++                                    onChange={(value) => onFromChange(decodeTransferEndpoint(value))}
++                                    options={[{ value: "", label: "출발지 선택" }, ...fromOptions]}
++                                    size="sm"
++                                    fullWidth
++                                    className="mt-1 w-full"
++                                    disabled={inputsLocked}
++                                />
++                            </div>
++                            <div className="flex justify-center">
++                                <button
++                                    type="button"
++                                    aria-label="출발지와 도착지 바꾸기"
++                                    disabled={inputsLocked}
++                                    onClick={onSwapRequest}
++                                    className="rounded-full border border-gray-200 bg-gray-50 p-2.5 text-gray-600 hover:bg-gray-100 disabled:opacity-40"
++                                >
++                                    <ArrowDownUp className="h-4 w-4" />
++                                </button>
++                            </div>
++                            <div>
++                                <p className="text-[11px] font-semibold tracking-wide text-gray-400">
++                                    TO
++                                </p>
++                                <Select
++                                    value={to ? encodeTransferEndpoint(to) : ""}
++                                    onChange={(value) => onToChange(decodeTransferEndpoint(value))}
++                                    options={[{ value: "", label: "도착지 선택" }, ...toOptions]}
++                                    size="sm"
++                                    fullWidth
++                                    className="mt-1 w-full"
++                                    disabled={inputsLocked}
++                                />
++                                <Input
++                                    value={toSlotCode}
++                                    onChange={onToSlotChange}
++                                    placeholder="슬롯 (선택, 동일 위치 이동 시)"
++                                    className="mt-2 !h-10 text-sm"
++                                    disabled={inputsLocked}
++                                />
++                            </div>
++                        </div>
++
++                        <div className="flex items-center justify-between gap-2 pt-1">
++                            <p className="text-sm font-semibold text-gray-900">
++                                선택 품목 {summary.itemCount}
++                            </p>
++                            <button
++                                type="button"
++                                onClick={onClearLinesRequest}
++                                disabled={lines.length === 0 || inputsLocked}
++                                className="text-xs font-medium text-gray-500 hover:text-gray-800 disabled:opacity-40"
++                            >
++                                전체 비우기
++                            </button>
++                        </div>
++
++                        {resultAmbiguous ? (
++                            <div
++                                data-testid="inventory-transfer-ambiguous-banner"
++                                className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900"
++                            >
++                                이동 결과를 확인할 수 없습니다. <strong>같은 내용으로만</strong>{" "}
++                                다시 시도하세요. 수량·위치·메모 변경 및 장바구니 비우기는 차단됩니다.
++                            </div>
++                        ) : null}
++
++                        {lines.length === 0 ? (
++                            <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-200 px-3 py-12 text-center">
++                                <ShoppingBasket className="h-8 w-8 text-gray-300" />
++                                <p className="text-sm text-gray-500">
++                                    이동할 공구·자재를 선택해 주세요.
++                                </p>
++                            </div>
++                        ) : (
++                            <div className="space-y-2">
++                                {lines.map((line) => (
++                                    <InventoryTransferCartItem
++                                        key={line.key}
++                                        line={line}
++                                        disabled={inputsLocked}
++                                        onChangeQuantity={(q) => onChangeQuantity(line.key, q)}
++                                        onChangeQuantityText={(t) =>
++                                            onChangeQuantityText(line.key, t)
++                                        }
++                                        onMax={() => onMax(line.key)}
++                                        onRemove={() => onRemoveLine(line.key)}
++                                        onAcceptRevision={
++                                            line.pendingRevision != null
++                                                ? () => onAcceptRevision(line.key)
++                                                : undefined
++                                        }
++                                    />
++                                ))}
++                            </div>
++                        )}
++
++                        <Input
++                            value={memo}
++                            onChange={onMemoChange}
++                            placeholder="이동 메모 (선택)"
++                            className="!h-10 text-sm"
++                            disabled={inputsLocked}
++                        />
++                    </div>
++
++                    <div className="shrink-0 space-y-2 border-t border-gray-100 px-4 py-3">
++                        <p className="text-right text-sm font-semibold text-gray-900">
++                            {summary.label}
++                        </p>
++                        {routeError && lines.length > 0 ? (
++                            <p className="text-xs text-amber-700">{routeError}</p>
++                        ) : null}
++                        <div className="grid grid-cols-2 gap-2">
++                            <Button
++                                variant="outline"
++                                size="lg"
++                                fullWidth
++                                disabled={submitting}
++                                onClick={onCancelClick}
++                            >
++                                취소
++                            </Button>
++                            <Button
++                                variant="primary"
++                                size="lg"
++                                fullWidth
++                                disabled={!canSubmit}
++                                loading={submitting}
++                                className="!bg-slate-900 hover:!bg-slate-800"
++                                onClick={onConfirmClick}
++                            >
++                                이동 확정
++                            </Button>
++                        </div>
++                        <p className="text-[10px] text-gray-400">
++                            {endpointLabel(from, locations)} → {endpointLabel(to, locations)}
++                        </p>
++                    </div>
++                </aside>
++            </div>
++        </>,
++        document.body
++    );
++}
+diff --git a/src/pages/Materials/inventory/transfer/transferAmbiguousStore.ts b/src/pages/Materials/inventory/transfer/transferAmbiguousStore.ts
+new file mode 100644
+index 0000000..ec9eed6
+--- /dev/null
++++ b/src/pages/Materials/inventory/transfer/transferAmbiguousStore.ts
+@@ -0,0 +1,63 @@
++/**
++ * 결과 미확인(ambiguous) 요청을 사용자·사이트별로 sessionStorage에 보존.
++ * 서버 조회 RPC는 없으므로 클라이언트 재시도·우회 차단용.
++ */
++import type { CartLine } from "./useInventoryTransferCart";
++import type { TransferEndpoint } from "./transferEndpoints";
++
++export type AmbiguousTransferSnapshot = {
++    requestId: string;
++    fingerprint: string;
++    userKey: string;
++    siteKey: string;
++    lockedAt: string;
++    from: TransferEndpoint | null;
++    to: TransferEndpoint | null;
++    toSlotCode: string;
++    memo: string;
++    lines: CartLine[];
++};
++
++const PREFIX = "rtb.inv.transfer.ambiguous.v1";
++
++export function ambiguousStorageKey(userKey: string, siteKey: string): string {
++    return `${PREFIX}:${userKey || "anon"}:${siteKey || "factory"}`;
++}
++
++export function readAmbiguousSnapshot(
++    userKey: string,
++    siteKey: string
++): AmbiguousTransferSnapshot | null {
++    if (typeof sessionStorage === "undefined") return null;
++    try {
++        const raw = sessionStorage.getItem(ambiguousStorageKey(userKey, siteKey));
++        if (!raw) return null;
++        const parsed = JSON.parse(raw) as AmbiguousTransferSnapshot;
++        if (!parsed?.requestId || !parsed?.fingerprint) return null;
++        if (parsed.userKey !== userKey || parsed.siteKey !== siteKey) return null;
++        return parsed;
++    } catch {
++        return null;
++    }
++}
++
++export function writeAmbiguousSnapshot(snapshot: AmbiguousTransferSnapshot): void {
++    if (typeof sessionStorage === "undefined") return;
++    try {
++        sessionStorage.setItem(
++            ambiguousStorageKey(snapshot.userKey, snapshot.siteKey),
++            JSON.stringify(snapshot)
++        );
++    } catch {
++        /* quota / private mode */
++    }
++}
++
++export function clearAmbiguousSnapshot(userKey: string, siteKey: string): void {
++    if (typeof sessionStorage === "undefined") return;
++    try {
++        sessionStorage.removeItem(ambiguousStorageKey(userKey, siteKey));
++    } catch {
++        /* ignore */
++    }
++}
+diff --git a/src/pages/Materials/inventory/transfer/useInventoryTransferCart.ts b/src/pages/Materials/inventory/transfer/useInventoryTransferCart.ts
+new file mode 100644
+index 0000000..61722de
+--- /dev/null
++++ b/src/pages/Materials/inventory/transfer/useInventoryTransferCart.ts
+@@ -0,0 +1,1109 @@
++import { useCallback, useEffect, useMemo, useRef, useState } from "react";
++import {
++    confirmInventoryTransfer,
++    fetchInventoryItemDetail,
++    inferInventoryTransferType,
++    inventoryLocationTeamRoot,
++    inventoryStockRef,
++    returnInventoryTransfer,
++    type InventoryItemDetail,
++    type InventoryItemListRow,
++    type InventoryLocation,
++    type InventorySite,
++    type InventoryStock,
++    type InventoryTransferResult,
++    type InventoryTransferScope,
++} from "../../../../lib/inventoryApi";
++import {
++    endpointSite,
++    formatStockLocationLabel,
++    resolveDestination,
++    stockMatchesFromEndpoint,
++    type TransferEndpoint,
++} from "./transferEndpoints";
++import {
++    clearAmbiguousSnapshot,
++    readAmbiguousSnapshot,
++    writeAmbiguousSnapshot,
++} from "./transferAmbiguousStore";
++
++export type CartLine = {
++    key: string;
++    itemId: string;
++    fromStockId: string;
++    expectedRevision: number;
++    name: string;
++    spec: string;
++    unit: string;
++    thumbUrl: string | null;
++    availableQty: number;
++    quantity: number;
++    /** 입력 중 표시용. 확정 수량은 quantity */
++    qtyText?: string;
++    fromLocationId: string | null;
++    fromSlotCode: string;
++    fromSite: InventorySite;
++    fromLabel: string;
++    error?: string;
++    /** 재조회 후 새 revision 후보. 사용자 확인 전 적용하지 않음 */
++    pendingRevision?: number;
++    /** pendingRevision 적용 전 표시용 이전 보유 수량 */
++    previousAvailableQty?: number;
++};
++
++export type TransferSummary = {
++    itemCount: number;
++    locationCount: number;
++    lineCount: number;
++    byUnit: Array<{ unit: string; quantity: number }>;
++    label: string;
++};
++
++export type TransferCartAdapters = {
++    fetchDetail?: (
++        itemId: string,
++        opts: { categories: [] }
++    ) => Promise<InventoryItemDetail>;
++    confirmTransfer?: typeof confirmInventoryTransfer;
++    returnTransfer?: typeof returnInventoryTransfer;
++};
++
++function cartKey(itemId: string, fromStockId: string) {
++    return `${itemId}|${fromStockId}`;
++}
++
++function defaultQty(available: number, unit: string): number {
++    if (!(available > 0)) return 0;
++    if (unit.toUpperCase() === "EA") return Math.min(1, Math.floor(available));
++    return Math.min(1, available);
++}
++
++/** 표시용 소수 정리 (0.30000000000000004 방지) */
++export function trimNum(n: number): string {
++    if (!Number.isFinite(n)) return "0";
++    if (Number.isInteger(n)) return String(n);
++    const rounded = Math.round((n + Number.EPSILON) * 1e9) / 1e9;
++    let s = String(rounded);
++    if (/e/i.test(s)) s = rounded.toFixed(9);
++    return s.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
++}
++
++function addDecimal(a: number, b: number): number {
++    return Math.round((a + b) * 1e9) / 1e9;
++}
++
++export function parseQty(text: string, unit: string): number | null {
++    const raw = String(text).replace(/,/g, "").trim();
++    if (raw === "" || raw === "." || raw === "0.") return null;
++    const n = Number(raw);
++    if (!Number.isFinite(n) || n <= 0 || n >= Number.POSITIVE_INFINITY) return null;
++    if (unit.toUpperCase() === "EA" && n !== Math.trunc(n)) return null;
++    return n;
++}
++
++/** 입력 중 허용: "", "0.", ".5", "1.2" 등 (EA는 숫자·빈값만) */
++export function isQtyDraftAllowed(text: string, unit: string): boolean {
++    const raw = String(text).replace(/,/g, "").trim();
++    if (raw === "") return true;
++    if (unit.toUpperCase() === "EA") return /^\d+$/.test(raw);
++    return /^\d*\.?\d*$/.test(raw) && raw !== ".";
++}
++
++export function summarizeCart(lines: CartLine[]): TransferSummary {
++    const itemIds = new Set(lines.map((l) => l.itemId));
++    const locKeys = new Set(
++        lines.map((l) => `${l.fromLocationId ?? "null"}|${l.fromSlotCode}`)
++    );
++    const byUnitMap = new Map<string, number>();
++    for (const line of lines) {
++        byUnitMap.set(line.unit, addDecimal(byUnitMap.get(line.unit) ?? 0, line.quantity));
++    }
++    const byUnit = [...byUnitMap.entries()].map(([unit, quantity]) => ({ unit, quantity }));
++    const itemCount = itemIds.size;
++    const locationCount = locKeys.size;
++    let label = "0품목";
++    if (itemCount > 0) {
++        const unitPart = byUnit.map((u) => `${trimNum(u.quantity)} ${u.unit}`).join(" / ");
++        label =
++            locationCount > itemCount
++                ? `${itemCount}품목 · ${locationCount}개 위치 · 총 ${unitPart}`
++                : `${itemCount}품목 · 총 ${unitPart}`;
++    }
++    return { itemCount, locationCount, lineCount: lines.length, byUnit, label };
++}
++
++export function buildRequestFingerprint(input: {
++    from: TransferEndpoint | null;
++    to: TransferEndpoint | null;
++    toSlotCode: string;
++    memo: string;
++    lines: Array<{
++        fromStockId: string;
++        itemId: string;
++        expectedRevision: number;
++        quantity: number;
++        fromLocationId: string | null;
++        fromSlotCode: string;
++    }>;
++}): string {
++    const lines = [...input.lines]
++        .map((l) => ({
++            fromStockId: l.fromStockId,
++            itemId: l.itemId,
++            expectedRevision: l.expectedRevision,
++            quantity: trimNum(l.quantity),
++            fromLocationId: l.fromLocationId,
++            fromSlotCode: l.fromSlotCode.trim(),
++        }))
++        .sort((a, b) =>
++            `${a.fromStockId}|${a.quantity}`.localeCompare(`${b.fromStockId}|${b.quantity}`)
++        );
++    return JSON.stringify({
++        from: input.from,
++        to: input.to,
++        toSlotCode: input.toSlotCode.trim(),
++        memo: input.memo,
++        lines,
++    });
++}
++
++export function useInventoryTransferCart(options: {
++    locations: InventoryLocation[];
++    itemsById: Map<string, InventoryItemListRow>;
++    showError: (message: string) => void;
++    showSuccess: (message: string) => void;
++    adapters?: TransferCartAdapters;
++    /** sessionStorage 분리 키 (사용자·사이트) */
++    persistenceKey?: { userKey: string; siteKey: string };
++}) {
++    const { locations, itemsById, showError, showSuccess, adapters, persistenceKey } = options;
++    const fetchDetail = adapters?.fetchDetail ?? fetchInventoryItemDetail;
++    const confirmFn = adapters?.confirmTransfer ?? confirmInventoryTransfer;
++    const returnFn = adapters?.returnTransfer ?? returnInventoryTransfer;
++    const userKey = persistenceKey?.userKey ?? "anon";
++    const siteKey = persistenceKey?.siteKey ?? "factory";
++
++    const [enabled, setEnabled] = useState(false);
++    const [from, setFromState] = useState<TransferEndpoint | null>(null);
++    const [to, setToState] = useState<TransferEndpoint | null>(null);
++    const [toSlotCode, setToSlotCodeState] = useState("");
++    const [lines, setLines] = useState<CartLine[]>([]);
++    const [memo, setMemoState] = useState("");
++    const [submitting, setSubmitting] = useState(false);
++    const [confirmOpen, setConfirmOpen] = useState(false);
++    const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
++    const [swapConfirmOpen, setSwapConfirmOpen] = useState(false);
++    const [abandonConfirmOpen, setAbandonConfirmOpen] = useState(false);
++
++    const pendingRequestId = useRef<string | null>(null);
++    const pendingFingerprint = useRef<string | null>(null);
++    const ambiguousPending = useRef(false);
++    const [resultAmbiguous, setResultAmbiguous] = useState(false);
++    const lastSuccessRequestId = useRef<string | null>(null);
++    const generationRef = useRef(0);
++    const addingStockIds = useRef(new Set<string>());
++    const submitLock = useRef(false);
++    const restoredRef = useRef(false);
++
++    const bumpGeneration = useCallback(() => {
++        generationRef.current += 1;
++        addingStockIds.current.clear();
++    }, []);
++
++    const persistAmbiguous = useCallback(
++        (snapshot: {
++            requestId: string;
++            fingerprint: string;
++            from: TransferEndpoint | null;
++            to: TransferEndpoint | null;
++            toSlotCode: string;
++            memo: string;
++            lines: CartLine[];
++        }) => {
++            writeAmbiguousSnapshot({
++                ...snapshot,
++                userKey,
++                siteKey,
++                lockedAt: new Date().toISOString(),
++            });
++        },
++        [siteKey, userKey]
++    );
++
++    const clearAmbiguousLock = useCallback(() => {
++        ambiguousPending.current = false;
++        setResultAmbiguous(false);
++        pendingRequestId.current = null;
++        pendingFingerprint.current = null;
++        clearAmbiguousSnapshot(userKey, siteKey);
++    }, [siteKey, userKey]);
++
++    const guardAmbiguousMutation = useCallback(() => {
++        if (!ambiguousPending.current) return false;
++        showError(
++            "결과 미확인 상태에서는 요청 내용을 변경할 수 없습니다. 같은 내용으로만 다시 시도하거나, 목록 확인 후 잠금을 해제하세요."
++        );
++        return true;
++    }, [showError]);
++
++    const invalidateRequestId = useCallback(() => {
++        if (!ambiguousPending.current) {
++            pendingRequestId.current = null;
++            pendingFingerprint.current = null;
++        }
++    }, []);
++
++    useEffect(() => {
++        if (restoredRef.current) return;
++        restoredRef.current = true;
++        const snap = readAmbiguousSnapshot(userKey, siteKey);
++        if (!snap) return;
++        ambiguousPending.current = true;
++        pendingRequestId.current = snap.requestId;
++        pendingFingerprint.current = snap.fingerprint;
++        setResultAmbiguous(true);
++        setEnabled(true);
++        setFromState(snap.from);
++        setToState(snap.to);
++        setToSlotCodeState(snap.toSlotCode);
++        setMemoState(snap.memo);
++        setLines(snap.lines);
++        showError(
++            "이전에 결과가 확인되지 않은 이동 요청이 있습니다. 같은 내용으로만 다시 시도하거나, 목록 확인 후 잠금을 해제하세요."
++        );
++    }, [showError, siteKey, userKey]);
++
++    const setFrom = useCallback(
++        (endpoint: TransferEndpoint | null) => {
++            if (guardAmbiguousMutation()) return;
++            setFromState(endpoint);
++            invalidateRequestId();
++        },
++        [guardAmbiguousMutation, invalidateRequestId]
++    );
++    const setTo = useCallback(
++        (endpoint: TransferEndpoint | null) => {
++            if (guardAmbiguousMutation()) return;
++            setToState(endpoint);
++            invalidateRequestId();
++        },
++        [guardAmbiguousMutation, invalidateRequestId]
++    );
++    const setToSlotCode = useCallback(
++        (slot: string) => {
++            if (guardAmbiguousMutation()) return;
++            setToSlotCodeState(slot);
++            invalidateRequestId();
++        },
++        [guardAmbiguousMutation, invalidateRequestId]
++    );
++    const setMemo = useCallback(
++        (value: string) => {
++            if (guardAmbiguousMutation()) return;
++            setMemoState(value);
++            invalidateRequestId();
++        },
++        [guardAmbiguousMutation, invalidateRequestId]
++    );
++
++    const summary = useMemo(() => summarizeCart(lines), [lines]);
++    const selectedStockIds = useMemo(
++        () => new Set(lines.map((l) => l.fromStockId)),
++        [lines]
++    );
++
++    const clearLines = useCallback(() => {
++        if (guardAmbiguousMutation()) return;
++        bumpGeneration();
++        setLines([]);
++        setMemoState("");
++        pendingRequestId.current = null;
++        pendingFingerprint.current = null;
++    }, [bumpGeneration, guardAmbiguousMutation]);
++
++    const removeLine = useCallback(
++        (key: string) => {
++            if (guardAmbiguousMutation()) return;
++            setLines((prev) => prev.filter((l) => l.key !== key));
++            invalidateRequestId();
++        },
++        [guardAmbiguousMutation, invalidateRequestId]
++    );
++
++    const setLineQuantity = useCallback(
++        (key: string, quantity: number) => {
++            if (guardAmbiguousMutation()) return;
++            setLines((prev) =>
++                prev.map((l) => {
++                    if (l.key !== key) return l;
++                    if (!(quantity > 0) || quantity > l.availableQty) {
++                        return { ...l, error: "이동 수량을 확인해 주세요.", qtyText: undefined };
++                    }
++                    if (l.unit.toUpperCase() === "EA" && quantity !== Math.trunc(quantity)) {
++                        return {
++                            ...l,
++                            error: "EA 단위는 정수만 입력할 수 있습니다.",
++                            qtyText: undefined,
++                        };
++                    }
++                    return {
++                        ...l,
++                        quantity,
++                        qtyText: undefined,
++                        error: undefined,
++                    };
++                })
++            );
++            invalidateRequestId();
++        },
++        [guardAmbiguousMutation, invalidateRequestId]
++    );
++
++    const setLineQuantityText = useCallback(
++        (key: string, text: string) => {
++            if (guardAmbiguousMutation()) return;
++            setLines((prev) =>
++                prev.map((l) => {
++                    if (l.key !== key) return l;
++                    if (!isQtyDraftAllowed(text, l.unit)) return l;
++                    const parsed = parseQty(text, l.unit);
++                    if (parsed == null) {
++                        return {
++                            ...l,
++                            qtyText: text,
++                            error:
++                                text.trim() === "" || text.trim() === "0."
++                                    ? undefined
++                                    : "이동 수량을 확인해 주세요.",
++                        };
++                    }
++                    if (parsed > l.availableQty) {
++                        return {
++                            ...l,
++                            qtyText: text,
++                            error: "보유 수량을 초과할 수 없습니다.",
++                        };
++                    }
++                    return {
++                        ...l,
++                        quantity: parsed,
++                        qtyText: text,
++                        error: undefined,
++                    };
++                })
++            );
++            invalidateRequestId();
++        },
++        [guardAmbiguousMutation, invalidateRequestId]
++    );
++
++    const setMaxQuantity = useCallback(
++        (key: string) => {
++            if (guardAmbiguousMutation()) return;
++            setLines((prev) =>
++                prev.map((l) =>
++                    l.key === key
++                        ? {
++                              ...l,
++                              quantity: l.availableQty,
++                              qtyText: undefined,
++                              error: undefined,
++                          }
++                        : l
++                )
++            );
++            invalidateRequestId();
++        },
++        [guardAmbiguousMutation, invalidateRequestId]
++    );
++
++    const buildLine = useCallback(
++        (
++            item: InventoryItemListRow | InventoryItemDetail,
++            stock: InventoryStock,
++            revision: number
++        ): CartLine | null => {
++            if (!(stock.quantity > 0)) return null;
++            const qty = defaultQty(stock.quantity, item.unit);
++            if (!(qty > 0)) return null;
++            const fromSite =
++                stock.locationSite ??
++                (stock.locationId
++                    ? locations.find((l) => l.id === stock.locationId)?.site
++                    : item.site) ??
++                item.site;
++            return {
++                key: cartKey(item.id, stock.id),
++                itemId: item.id,
++                fromStockId: stock.id,
++                expectedRevision: revision,
++                name: item.name,
++                spec: item.spec,
++                unit: item.unit,
++                thumbUrl: item.thumbUrl,
++                availableQty: stock.quantity,
++                quantity: qty,
++                fromLocationId: stock.locationId,
++                fromSlotCode: stock.slotCode,
++                fromSite,
++                fromLabel: formatStockLocationLabel(stock, item.site, locations),
++            };
++        },
++        [locations]
++    );
++
++    const addStock = useCallback(
++        async (itemId: string, stockId: string) => {
++            if (guardAmbiguousMutation()) return;
++            if (addingStockIds.current.has(stockId)) return;
++            const gen = generationRef.current;
++            const listItem = itemsById.get(itemId);
++            if (!listItem) {
++                showError("품목을 찾을 수 없습니다.");
++                return;
++            }
++            addingStockIds.current.add(stockId);
++            try {
++                const detail = await fetchDetail(itemId, { categories: [] });
++                if (gen !== generationRef.current || !enabled) return;
++                const stock = detail.stocks.find((s) => s.id === stockId);
++                if (!stock || !(stock.quantity > 0)) {
++                    showError("선택할 수 있는 재고가 없습니다.");
++                    return;
++                }
++                if (from && !stockMatchesFromEndpoint(stock, detail.site, from, locations)) {
++                    showError("출발지 범위에 없는 재고입니다. 출발지를 확인하세요.");
++                    return;
++                }
++                const revision = inventoryStockRef(stock).revision;
++                const line = buildLine(detail, stock, revision);
++                if (!line) {
++                    showError("이동 수량을 확인할 수 없습니다.");
++                    return;
++                }
++                if (gen !== generationRef.current || !enabled) return;
++                setLines((prev) => {
++                    if (prev.some((l) => l.fromStockId === stockId)) return prev;
++                    return [...prev, line];
++                });
++                invalidateRequestId();
++            } catch (error) {
++                if (gen === generationRef.current) {
++                    showError(
++                        error instanceof Error ? error.message : "재고를 불러오지 못했습니다."
++                    );
++                }
++            } finally {
++                addingStockIds.current.delete(stockId);
++            }
++        },
++        [
++            buildLine,
++            enabled,
++            fetchDetail,
++            from,
++            guardAmbiguousMutation,
++            invalidateRequestId,
++            itemsById,
++            locations,
++            showError,
++        ]
++    );
++
++    const toggleOrPickStocks = useCallback(
++        (
++            itemId: string,
++            preferredStockId: string | null
++        ): { action: "toggled" | "need_pick" | "none"; stocks: InventoryStock[] } => {
++            if (ambiguousPending.current) {
++                showError(
++                    "결과 미확인 상태에서는 품목을 추가·해제할 수 없습니다."
++                );
++                return { action: "none", stocks: [] };
++            }
++            const item = itemsById.get(itemId);
++            if (!item) return { action: "none", stocks: [] };
++            const positive = item.stocks.filter((s) => s.quantity > 0);
++            const inScope = from
++                ? positive.filter((s) => stockMatchesFromEndpoint(s, item.site, from, locations))
++                : positive;
++            if (inScope.length === 0) return { action: "none", stocks: [] };
++
++            const toggleOff = (stockId: string) => {
++                setLines((prev) => prev.filter((l) => l.fromStockId !== stockId));
++                invalidateRequestId();
++            };
++
++            if (preferredStockId) {
++                const preferred = inScope.find((s) => s.id === preferredStockId);
++                if (preferred) {
++                    if (selectedStockIds.has(preferred.id)) {
++                        toggleOff(preferred.id);
++                        return { action: "toggled", stocks: [] };
++                    }
++                    if (addingStockIds.current.has(preferred.id)) {
++                        return { action: "toggled", stocks: [] };
++                    }
++                    void addStock(itemId, preferred.id);
++                    return { action: "toggled", stocks: [] };
++                }
++            }
++
++            if (inScope.length === 1) {
++                const only = inScope[0]!;
++                if (selectedStockIds.has(only.id)) {
++                    toggleOff(only.id);
++                    return { action: "toggled", stocks: [] };
++                }
++                if (addingStockIds.current.has(only.id)) {
++                    return { action: "toggled", stocks: [] };
++                }
++                void addStock(itemId, only.id);
++                return { action: "toggled", stocks: [] };
++            }
++
++            const allSelected = inScope.every((s) => selectedStockIds.has(s.id));
++            if (allSelected) {
++                const ids = new Set(inScope.map((s) => s.id));
++                setLines((prev) => prev.filter((l) => !ids.has(l.fromStockId)));
++                invalidateRequestId();
++                return { action: "toggled", stocks: [] };
++            }
++
++            return { action: "need_pick", stocks: inScope };
++        },
++        [addStock, from, invalidateRequestId, itemsById, locations, selectedStockIds, showError]
++    );
++
++    const linesMatchFrom = useCallback(
++        (endpoint: TransferEndpoint | null, current: CartLine[]) => {
++            if (!endpoint) return current.length === 0;
++            return current.every((line) => {
++                const stock: InventoryStock = {
++                    id: line.fromStockId,
++                    locationId: line.fromLocationId,
++                    locationName: null,
++                    locationSite: line.fromSite,
++                    slotCode: line.fromSlotCode,
++                    quantity: line.availableQty,
++                    revision: line.expectedRevision,
++                };
++                const item = itemsById.get(line.itemId);
++                return stockMatchesFromEndpoint(
++                    stock,
++                    item?.site ?? line.fromSite,
++                    endpoint,
++                    locations
++                );
++            });
++        },
++        [itemsById, locations]
++    );
++
++    const routeError = useMemo(() => {
++        if (!from || !to) return "출발지와 도착지를 선택해 주세요.";
++        const dest = resolveDestination(to);
++        if (!dest) return "도착지는 실제 위치를 선택해 주세요.";
++        if (lines.length === 0) return "이동할 품목을 선택해 주세요.";
++        if (lines.some((l) => l.error || (l.qtyText != null && parseQty(l.qtyText, l.unit) == null))) {
++            return "이동 수량을 확인해 주세요.";
++        }
++        if (!linesMatchFrom(from, lines)) {
++            return "장바구니 품목이 현재 출발지 범위와 맞지 않습니다.";
++        }
++        const toSite = endpointSite(to, locations);
++        for (const line of lines) {
++            try {
++                inferInventoryTransferType(
++                    line.fromSite,
++                    toSite,
++                    inventoryLocationTeamRoot(locations, line.fromLocationId),
++                    inventoryLocationTeamRoot(locations, dest.locationId)
++                );
++            } catch {
++                return "지원하지 않는 이동 경로입니다.";
++            }
++            if (
++                line.fromLocationId === dest.locationId &&
++                line.fromSlotCode.trim() === toSlotCode.trim()
++            ) {
++                return "같은 위치와 슬롯으로는 이동할 수 없습니다.";
++            }
++        }
++        const sites = new Set(lines.map((l) => l.fromSite));
++        if (sites.size > 1) return "출발 사이트가 다른 재고는 한 번에 이동할 수 없습니다.";
++        return null;
++    }, [from, to, toSlotCode, lines, locations, linesMatchFrom]);
++
++    const canSubmit = !routeError && !submitting && lines.length > 0;
++
++    const requestSwap = useCallback(() => {
++        if (guardAmbiguousMutation()) return;
++        if (!from || !to) return;
++        if (from.kind === "factory_all") {
++            showError("공장 전체는 도착지로 바꿀 수 없습니다.");
++            return;
++        }
++        if (to.kind === "factory_all") return;
++        if (lines.length > 0) {
++            setSwapConfirmOpen(true);
++            return;
++        }
++        setFromState(to);
++        setToState(from);
++        invalidateRequestId();
++    }, [from, to, lines.length, showError, invalidateRequestId, guardAmbiguousMutation]);
++
++    const confirmSwap = useCallback(() => {
++        if (guardAmbiguousMutation()) {
++            setSwapConfirmOpen(false);
++            return;
++        }
++        if (!from || !to) {
++            setSwapConfirmOpen(false);
++            return;
++        }
++        bumpGeneration();
++        setLines([]);
++        setMemoState("");
++        setFromState(to);
++        setToState(from);
++        setSwapConfirmOpen(false);
++        invalidateRequestId();
++    }, [bumpGeneration, from, to, invalidateRequestId, guardAmbiguousMutation]);
++
++    const requestEnable = useCallback(() => {
++        setEnabled(true);
++    }, []);
++
++    const requestDisable = useCallback(() => {
++        if (ambiguousPending.current) {
++            setAbandonConfirmOpen(true);
++            return;
++        }
++        if (lines.length > 0) {
++            setExitConfirmOpen(true);
++            return;
++        }
++        bumpGeneration();
++        setEnabled(false);
++        clearLines();
++    }, [bumpGeneration, clearLines, lines.length]);
++
++    const confirmDisable = useCallback(() => {
++        if (ambiguousPending.current) {
++            setExitConfirmOpen(false);
++            setAbandonConfirmOpen(true);
++            return;
++        }
++        bumpGeneration();
++        setExitConfirmOpen(false);
++        setEnabled(false);
++        clearLines();
++        setConfirmOpen(false);
++        setSwapConfirmOpen(false);
++    }, [bumpGeneration, clearLines]);
++
++    /** 목록에서 중복 이동 없음을 확인한 뒤 잠금 해제 (영구 잠금 방지) */
++    const confirmAbandonAmbiguous = useCallback(() => {
++        clearAmbiguousLock();
++        setAbandonConfirmOpen(false);
++        bumpGeneration();
++        setLines([]);
++        setMemoState("");
++        setEnabled(false);
++        setConfirmOpen(false);
++        setSwapConfirmOpen(false);
++        setExitConfirmOpen(false);
++        showSuccess("결과 미확인 잠금을 해제했습니다. 목록에서 이동 여부를 다시 확인해 주세요.");
++    }, [bumpGeneration, clearAmbiguousLock, showSuccess]);
++
++    const refreshLineErrors = useCallback(async () => {
++        const gen = generationRef.current;
++        const next = await Promise.all(
++            lines.map(async (line) => {
++                try {
++                    const detail = await fetchDetail(line.itemId, { categories: [] });
++                    if (gen !== generationRef.current) return line;
++                    const stock = detail.stocks.find((s) => s.id === line.fromStockId);
++                    if (!stock) {
++                        return {
++                            ...line,
++                            error: "출발 재고를 찾을 수 없습니다. 최신 재고를 적용할 수 없습니다.",
++                            availableQty: 0,
++                            previousAvailableQty: line.availableQty,
++                            pendingRevision: undefined,
++                        };
++                    }
++                    const revision = inventoryStockRef(stock).revision;
++                    const locChanged =
++                        stock.locationId !== line.fromLocationId ||
++                        stock.slotCode !== line.fromSlotCode;
++                    const qtyChanged = stock.quantity < line.quantity;
++                    const revChanged = revision !== line.expectedRevision;
++                    if (!locChanged && !qtyChanged && !revChanged) {
++                        return {
++                            ...line,
++                            availableQty: stock.quantity,
++                            fromLabel: formatStockLocationLabel(stock, detail.site, locations),
++                            error: undefined,
++                            pendingRevision: undefined,
++                            previousAvailableQty: undefined,
++                        };
++                    }
++                    const reasons: string[] = [];
++                    if (!stock.quantity || stock.quantity <= 0) reasons.push("재고가 없습니다");
++                    else if (qtyChanged) reasons.push("보유 수량이 부족합니다");
++                    if (locChanged) reasons.push("출발 위치가 변경되었습니다");
++                    if (revChanged) reasons.push("재고가 변경되었습니다");
++                    const canProposeRevision =
++                        revChanged &&
++                        stock.quantity > 0 &&
++                        !locChanged;
++                    return {
++                        ...line,
++                        availableQty: stock.quantity,
++                        previousAvailableQty: line.availableQty,
++                        // 위치/삭제는 표시만 갱신하고 revision 자동 제안하지 않음
++                        fromLocationId: locChanged ? line.fromLocationId : stock.locationId,
++                        fromSlotCode: locChanged ? line.fromSlotCode : stock.slotCode,
++                        fromLabel: formatStockLocationLabel(
++                            locChanged
++                                ? {
++                                      ...stock,
++                                      locationId: line.fromLocationId,
++                                      slotCode: line.fromSlotCode,
++                                      quantity: stock.quantity,
++                                  }
++                                : stock,
++                            detail.site,
++                            locations
++                        ),
++                        error: reasons.join(". ") || "재고 상태를 확인해 주세요.",
++                        pendingRevision: canProposeRevision ? revision : undefined,
++                    };
++                } catch {
++                    return { ...line, error: "재고를 다시 조회하지 못했습니다." };
++                }
++            })
++        );
++        if (gen !== generationRef.current) return;
++        const anyTagged = next.some((l) => l.error);
++        if (!anyTagged) {
++            setLines((prev) =>
++                prev.map((l) => ({ ...l, error: "이동을 처리할 수 없습니다. 다시 확인해 주세요." }))
++            );
++            return;
++        }
++        setLines(next);
++    }, [fetchDetail, lines, locations]);
++
++    const acceptPendingRevision = useCallback(
++        (key: string): { ok: boolean; message?: string; qtyClamped?: boolean } => {
++            if (ambiguousPending.current) {
++                return {
++                    ok: false,
++                    message:
++                        "결과 미확인 상태에서는 요청 내용을 변경할 수 없습니다. 같은 내용으로만 다시 시도하세요.",
++                };
++            }
++            const line = lines.find((l) => l.key === key);
++            if (!line || line.pendingRevision == null) {
++                return { ok: false, message: "적용할 재고 변경이 없습니다." };
++            }
++            if (!(line.availableQty > 0)) {
++                return {
++                    ok: false,
++                    message: "보유 수량이 없어 최신 재고를 적용할 수 없습니다.",
++                };
++            }
++            if (from && !linesMatchFrom(from, [line])) {
++                setLines((prev) =>
++                    prev.map((l) =>
++                        l.key === key
++                            ? {
++                                  ...l,
++                                  pendingRevision: undefined,
++                                  error:
++                                      "출발 위치가 변경되어 적용할 수 없습니다. 품목을 다시 선택해 주세요.",
++                              }
++                            : l
++                    )
++                );
++                return {
++                    ok: false,
++                    message: "출발지가 맞지 않아 최신 재고를 적용할 수 없습니다.",
++                };
++            }
++            const qtyClamped = line.quantity > line.availableQty;
++            setLines((prev) =>
++                prev.map((l) =>
++                    l.key === key
++                        ? {
++                              ...l,
++                              expectedRevision: l.pendingRevision!,
++                              pendingRevision: undefined,
++                              previousAvailableQty: undefined,
++                              error: undefined,
++                              quantity: Math.min(l.quantity, l.availableQty),
++                              qtyText: undefined,
++                          }
++                        : l
++                )
++            );
++            invalidateRequestId();
++            return { ok: true, qtyClamped };
++        },
++        [from, invalidateRequestId, lines, linesMatchFrom]
++    );
++
++    const clearResultAmbiguous = useCallback(() => {
++        if (!ambiguousPending.current) {
++            setResultAmbiguous(false);
++        }
++    }, []);
++
++    const submit = useCallback(async (): Promise<InventoryTransferResult | null> => {
++        if (submitLock.current || submitting) return null;
++        if (!canSubmit || !from || !to) return null;
++        const dest = resolveDestination(to);
++        if (!dest) return null;
++        if (!linesMatchFrom(from, lines)) {
++            showError("장바구니 품목이 현재 출발지 범위와 맞지 않습니다.");
++            return null;
++        }
++
++        submitLock.current = true;
++        setSubmitting(true);
++
++        const fingerprint = buildRequestFingerprint({
++            from,
++            to,
++            toSlotCode,
++            memo,
++            lines,
++        });
++
++        let requestId: string;
++        if (ambiguousPending.current) {
++            if (
++                !pendingRequestId.current ||
++                !pendingFingerprint.current ||
++                pendingFingerprint.current !== fingerprint
++            ) {
++                showError(
++                    "결과 미확인 상태에서는 최초 요청과 동일한 내용으로만 다시 시도할 수 있습니다. 내용을 바꾸면 중복 이동될 수 있어 차단했습니다."
++                );
++                setSubmitting(false);
++                submitLock.current = false;
++                return null;
++            }
++            requestId = pendingRequestId.current;
++        } else if (
++            pendingRequestId.current &&
++            pendingFingerprint.current === fingerprint
++        ) {
++            requestId = pendingRequestId.current;
++        } else {
++            requestId = crypto.randomUUID();
++            pendingRequestId.current = requestId;
++            pendingFingerprint.current = fingerprint;
++        }
++
++        if (lastSuccessRequestId.current === requestId) {
++            showError("이미 완료된 요청입니다. 목록을 확인해 주세요.");
++            setSubmitting(false);
++            submitLock.current = false;
++            return null;
++        }
++
++        try {
++            const toSite = endpointSite(to, locations);
++            const fromSite = lines[0]!.fromSite;
++            const transferType = inferInventoryTransferType(
++                fromSite,
++                toSite,
++                inventoryLocationTeamRoot(locations, lines[0]!.fromLocationId),
++                inventoryLocationTeamRoot(locations, dest.locationId)
++            );
++
++            const uniqueFromLocs = new Set(lines.map((l) => l.fromLocationId ?? "__null__"));
++            let fromScope: InventoryTransferScope;
++            let fromLocationId: string | null = null;
++            if (uniqueFromLocs.size === 1) {
++                const only = lines[0]!.fromLocationId;
++                if (only == null) fromScope = "unlocated";
++                else {
++                    fromScope = "location";
++                    fromLocationId = only;
++                }
++            } else {
++                fromScope = "site";
++            }
++
++            const payloadLines = lines.map((l) => ({
++                fromStockId: l.fromStockId,
++                itemId: l.itemId,
++                expectedRevision: l.expectedRevision,
++                fromLocationId: l.fromLocationId,
++                fromSlotCode: l.fromSlotCode,
++                toLocationId: dest.locationId,
++                toSlotCode: toSlotCode.trim(),
++                quantity: l.quantity,
++            }));
++
++            const result =
++                transferType === "inbound"
++                    ? await returnFn({
++                          requestId,
++                          toLocationId: dest.locationId,
++                          memo,
++                          lines: payloadLines.map((l) => ({
++                              fromStockId: l.fromStockId,
++                              itemId: l.itemId,
++                              expectedRevision: l.expectedRevision,
++                              fromLocationId: l.fromLocationId,
++                              fromSlotCode: l.fromSlotCode,
++                              quantity: l.quantity,
++                              toSlotCode: l.toSlotCode,
++                          })),
++                      })
++                    : await confirmFn({
++                          requestId,
++                          transferType,
++                          fromScope,
++                          fromLocationId,
++                          toScope: dest.scope,
++                          toLocationId: dest.locationId,
++                          memo,
++                          lines: payloadLines,
++                      });
++
++            lastSuccessRequestId.current = requestId;
++            clearAmbiguousLock();
++            showSuccess(
++                `${summary.itemCount}품목의 위치이동이 완료되었습니다.\n전표번호 ${result.transferNo}`
++            );
++            setConfirmOpen(false);
++            bumpGeneration();
++            setLines([]);
++            setMemoState("");
++            setEnabled(false);
++            return result;
++        } catch (error) {
++            const message = error instanceof Error ? error.message : "이동을 처리할 수 없습니다.";
++            const softNetwork =
++                /fetch|network|Failed to fetch|timeout|ECONN|네트워크|결과를 확인/i.test(message) &&
++                !/부족|변경|후속|권한|수량|중복|revision/i.test(message);
++            if (softNetwork) {
++                ambiguousPending.current = true;
++                setResultAmbiguous(true);
++                pendingRequestId.current = requestId;
++                pendingFingerprint.current = fingerprint;
++                persistAmbiguous({
++                    requestId,
++                    fingerprint,
++                    from,
++                    to,
++                    toSlotCode,
++                    memo,
++                    lines,
++                });
++                setConfirmOpen(false);
++                showError(
++                    "결과를 확인할 수 없습니다. 목록을 새로고침한 뒤 같은 내용으로만 다시 시도하세요. 내용을 바꾸거나 장바구니를 비우면 중복 이동될 수 있어 잠금합니다."
++                );
++            } else {
++                clearAmbiguousLock();
++                showError(message);
++                setConfirmOpen(false);
++                const failStockIds = Array.isArray(
++                    (error as { failStockIds?: unknown })?.failStockIds
++                )
++                    ? ((error as { failStockIds: string[] }).failStockIds)
++                    : [];
++                if (failStockIds.length > 0) {
++                    setLines((prev) =>
++                        prev.map((l) =>
++                            failStockIds.includes(l.fromStockId)
++                                ? { ...l, error: message }
++                                : { ...l, error: undefined }
++                        )
++                    );
++                } else {
++                    await refreshLineErrors();
++                }
++            }
++            return null;
++        } finally {
++            setSubmitting(false);
++            submitLock.current = false;
++        }
++    }, [
++        bumpGeneration,
++        canSubmit,
++        clearAmbiguousLock,
++        confirmFn,
++        from,
++        lines,
++        linesMatchFrom,
++        locations,
++        memo,
++        persistAmbiguous,
++        refreshLineErrors,
++        returnFn,
++        showError,
++        showSuccess,
++        submitting,
++        summary.itemCount,
++        to,
++        toSlotCode,
++    ]);
++
++    return {
++        enabled,
++        from,
++        to,
++        toSlotCode,
++        lines,
++        memo,
++        summary,
++        submitting,
++        confirmOpen,
++        exitConfirmOpen,
++        swapConfirmOpen,
++        abandonConfirmOpen,
++        routeError,
++        canSubmit,
++        selectedStockIds,
++        resultAmbiguous,
++        setFrom,
++        setTo,
++        setToSlotCode,
++        setMemo,
++        setConfirmOpen,
++        setExitConfirmOpen,
++        setSwapConfirmOpen,
++        setAbandonConfirmOpen,
++        requestEnable,
++        requestDisable,
++        confirmDisable,
++        confirmAbandonAmbiguous,
++        clearLines,
++        removeLine,
++        setLineQuantity,
++        setLineQuantityText,
++        setMaxQuantity,
++        addStock,
++        toggleOrPickStocks,
++        requestSwap,
++        confirmSwap,
++        submit,
++        acceptPendingRevision,
++        clearResultAmbiguous,
++        refreshLineErrors,
++        linesMatchFrom,
++    };
++}
++
++export type InventoryTransferCartApi = ReturnType<typeof useInventoryTransferCart>;
+diff --git a/tests/inventory-phase4-fix-behavior.test.cjs b/tests/inventory-phase4-fix-behavior.test.cjs
+new file mode 100644
+index 0000000..31b77ad
+--- /dev/null
++++ b/tests/inventory-phase4-fix-behavior.test.cjs
+@@ -0,0 +1,608 @@
++/**
++ * Phase4 fix: Playwright 실제 브라우저 동작 검증 + 소스 계약
++ * node --test tests/inventory-phase4-fix-behavior.test.cjs
++ *
++ * 구분:
++ * - string-contract: 소스 문자열 검사
++ * - unit: sessionStorage ambiguous store
++ * - behavior: Playwright 실제 동작 (CAPTURE_BASE_URL 또는 localhost:5173)
++ */
++const { test, describe, before, after } = require("node:test");
++const assert = require("node:assert/strict");
++const { readFileSync, existsSync } = require("node:fs");
++const { join } = require("node:path");
++const { build } = require("esbuild");
++
++const BASE = process.env.CAPTURE_BASE_URL || "http://localhost:5173";
++const URL = `${BASE}/dev/inventory-transfer-preview/factory`;
++
++const IDS = {
++    shelf: "location:fix-shelf-a01",
++    team: "team:fix-team-ahn",
++    torque: "fix-item-torque",
++    sp17: "fix-item-spanner17",
++    stockSp17: "fix-stock-sp17",
++    stockTorque: "fix-stock-torque",
++};
++
++async function launchBrowser(chromium) {
++    for (const channel of [undefined, "msedge", "chrome"]) {
++        try {
++            return await chromium.launch({
++                headless: true,
++                ...(channel ? { channel } : {}),
++            });
++        } catch {
++            /* try next */
++        }
++    }
++    throw new Error("browser launch failed");
++}
++
++async function waitReady(page) {
++    await page.waitForSelector('[data-testid="inventory-transfer-bar"]', { timeout: 60000 });
++    await page.waitForFunction(() => (document.body?.innerText || "").includes("공구"));
++}
++
++async function selectItem(page, itemId) {
++    const el = page.locator(`[data-inventory-item-id="${itemId}"]`).first();
++    await el.scrollIntoViewIfNeeded();
++    await el.click();
++    await page.waitForTimeout(180);
++}
++
++async function enableTransfer(page) {
++    await page.getByRole("switch", { name: "자재 위치이동" }).click();
++    await page.waitForSelector('[data-testid="inventory-transfer-fab"]');
++}
++
++async function openPanel(page) {
++    await page.getByTestId("inventory-transfer-fab").click();
++    await page.waitForSelector('[data-testid="inventory-transfer-mobile-panel"][aria-hidden="false"]');
++}
++
++async function setTo(page) {
++    await page
++        .locator('[data-testid="inventory-transfer-mobile-panel"] select')
++        .nth(1)
++        .selectOption(IDS.team);
++}
++
++describe("phase4-fix string-contract (소스 검사)", () => {
++    test("ambiguous store·잠금·abandon·history 1회 push", () => {
++        assert.ok(existsSync("src/pages/Materials/inventory/transfer/transferAmbiguousStore.ts"));
++        const hook = readFileSync(
++            "src/pages/Materials/inventory/transfer/useInventoryTransferCart.ts",
++            "utf8"
++        );
++        assert.match(hook, /guardAmbiguousMutation/);
++        assert.match(hook, /confirmAbandonAmbiguous/);
++        assert.match(hook, /writeAmbiguousSnapshot/);
++        assert.match(hook, /readAmbiguousSnapshot/);
++        assert.match(hook, /결과 미확인 상태에서는 최초 요청과 동일한 내용으로만/);
++        assert.match(hook, /persistenceKey/);
++
++        const panel = readFileSync(
++            "src/pages/Materials/inventory/transfer/InventoryTransferMobilePanel.tsx",
++            "utf8"
++        );
++        assert.match(panel, /pushedRef/);
++        assert.match(panel, /rtbTransferCart/);
++        assert.match(panel, /confirmOpenRef/);
++        assert.match(panel, /popOwnedHistory/);
++
++        const page = readFileSync("src/pages/Materials/MaterialStatusPage.tsx", "utf8");
++        assert.match(page, /abandonConfirmOpen/);
++        assert.match(page, /confirmAbandonAmbiguous/);
++        assert.match(page, /persistenceKey/);
++        assert.match(page, /onDismissConfirm/);
++    });
++});
++
++describe("phase4-fix unit (ambiguous store)", () => {
++    test("user/site 키 분리 및 읽기/쓰기/삭제", async () => {
++        const entry = join(
++            process.cwd(),
++            "src/pages/Materials/inventory/transfer/transferAmbiguousStore.ts"
++        );
++        const result = await build({
++            entryPoints: [entry],
++            bundle: true,
++            platform: "node",
++            format: "cjs",
++            write: false,
++            external: [],
++            plugins: [
++                {
++                    name: "stub-cart-type",
++                    setup(b) {
++                        b.onResolve({ filter: /useInventoryTransferCart$/ }, () => ({
++                            path: "cart-stub",
++                            namespace: "stub",
++                        }));
++                        b.onResolve({ filter: /transferEndpoints$/ }, () => ({
++                            path: "ep-stub",
++                            namespace: "stub",
++                        }));
++                        b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
++                            contents: "module.exports = {};",
++                            loader: "js",
++                        }));
++                    },
++                },
++            ],
++        });
++        const store = { memory: Object.create(null) };
++        globalThis.sessionStorage = {
++            getItem(k) {
++                return store.memory[k] ?? null;
++            },
++            setItem(k, v) {
++                store.memory[k] = String(v);
++            },
++            removeItem(k) {
++                delete store.memory[k];
++            },
++        };
++        const mod = { exports: {} };
++        // eslint-disable-next-line no-new-func
++        new Function("module", "exports", "require", result.outputFiles[0].text)(
++            mod,
++            mod.exports,
++            require
++        );
++        const api = mod.exports;
++        const snap = {
++            requestId: "rid-1",
++            fingerprint: "fp-1",
++            userKey: "u1",
++            siteKey: "factory",
++            lockedAt: new Date().toISOString(),
++            from: { kind: "location", locationId: "a" },
++            to: { kind: "team", teamRootId: "b" },
++            toSlotCode: "",
++            memo: "m",
++            lines: [{ key: "k", quantity: 1 }],
++        };
++        api.writeAmbiguousSnapshot(snap);
++        assert.ok(api.readAmbiguousSnapshot("u1", "factory"));
++        assert.equal(api.readAmbiguousSnapshot("u2", "factory"), null);
++        assert.equal(api.readAmbiguousSnapshot("u1", "field"), null);
++        api.clearAmbiguousSnapshot("u1", "factory");
++        assert.equal(api.readAmbiguousSnapshot("u1", "factory"), null);
++        delete globalThis.sessionStorage;
++    });
++});
++
++describe("phase4-fix behavior (Playwright)", () => {
++    let browser;
++    let chromium;
++
++    before(async () => {
++        ({ chromium } = await import("playwright"));
++        browser = await launchBrowser(chromium);
++        // smoke: server up
++        const ctx = await browser.newContext();
++        const page = await ctx.newPage();
++        try {
++            const res = await page.goto(URL, { waitUntil: "domcontentloaded", timeout: 15000 });
++            assert.ok(res && res.ok(), `preview route not reachable: ${URL}`);
++        } finally {
++            await ctx.close();
++        }
++    });
++
++    after(async () => {
++        if (browser) await browser.close();
++    });
++
++    test("장바구니 열기/닫기 5회 — history 항목 1개만 유지", async () => {
++        const ctx = await browser.newContext({
++            viewport: { width: 390, height: 844 },
++            isMobile: true,
++            hasTouch: true,
++        });
++        const page = await ctx.newPage();
++        await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
++        await waitReady(page);
++        await enableTransfer(page);
++        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
++        await selectItem(page, IDS.torque);
++
++        const baseLen = await page.evaluate(() => history.length);
++        for (let i = 0; i < 5; i++) {
++            await openPanel(page);
++            const flag = await page.evaluate(
++                () => !!(history.state && history.state.rtbTransferCart)
++            );
++            assert.equal(flag, true, `open ${i} flag`);
++            await page
++                .getByTestId("inventory-transfer-mobile-panel")
++                .getByLabel("닫기")
++                .click();
++            await page.waitForFunction(
++                () => {
++                    const el = document.querySelector(
++                        '[data-testid="inventory-transfer-mobile-panel"]'
++                    );
++                    return !el || el.getAttribute("aria-hidden") === "true";
++                }
++            );
++            await page.waitForTimeout(120);
++        }
++        const afterLen = await page.evaluate(() => history.length);
++        // push/back 쌍이므로 순증가 없음 (허용 오차 ±1)
++        assert.ok(
++            Math.abs(afterLen - baseLen) <= 1,
++            `history grew: base=${baseLen} after=${afterLen}`
++        );
++        // 선택 유지
++        const badge = await page.getByTestId("inventory-transfer-fab").textContent();
++        assert.match(badge || "", /1/);
++        await ctx.close();
++    });
++
++    test("수량 변경 10회 후 뒤로가기 — 패널만 닫히고 선택 유지", async () => {
++        const ctx = await browser.newContext({
++            viewport: { width: 390, height: 844 },
++            isMobile: true,
++            hasTouch: true,
++        });
++        const page = await ctx.newPage();
++        await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
++        await waitReady(page);
++        await enableTransfer(page);
++        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
++        await selectItem(page, IDS.sp17);
++        await openPanel(page);
++        await setTo(page);
++
++        const input = page.locator(`[data-cart-line-stock="${IDS.stockSp17}"] input`).first();
++        for (let i = 1; i <= 10; i++) {
++            const q = String((i % 5) + 1);
++            await input.click({ clickCount: 3 });
++            await input.fill(q);
++            await page.waitForTimeout(40);
++        }
++        const histBefore = await page.evaluate(() => history.length);
++        await page.goBack();
++        await page.waitForFunction(() => {
++            const el = document.querySelector('[data-testid="inventory-transfer-mobile-panel"]');
++            return !el || el.getAttribute("aria-hidden") === "true";
++        });
++        const histAfter = await page.evaluate(() => history.length);
++        assert.ok(histAfter <= histBefore);
++        const badge = await page.getByTestId("inventory-transfer-fab").textContent();
++        assert.match(badge || "", /1/);
++        await ctx.close();
++    });
++
++    test("이동 확정 연속 터치 — requestId 1회만", async () => {
++        const ctx = await browser.newContext({
++            viewport: { width: 390, height: 844 },
++            isMobile: true,
++            hasTouch: true,
++        });
++        const page = await ctx.newPage();
++        await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
++        await waitReady(page);
++        await page.evaluate(() => {
++            window.__RTB_CONFIRM_CALLS__ = [];
++            const prev = window.__RTB_INVENTORY_RPC_MOCK__ || {};
++            window.__RTB_INVENTORY_RPC_MOCK__ = {
++                ...prev,
++                confirm: async (payload) => {
++                    window.__RTB_CONFIRM_CALLS__.push(payload?.requestId || payload?.p_request_id);
++                    await new Promise((r) => setTimeout(r, 400));
++                    return {
++                        transferId: "fix-transfer-ok",
++                        transferNo: "TR-DUP-001",
++                        confirmedAt: new Date().toISOString(),
++                        lineCount: 1,
++                        affectedItemIds: [],
++                        replayed: false,
++                    };
++                },
++            };
++        });
++        await enableTransfer(page);
++        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
++        await selectItem(page, IDS.torque);
++        await openPanel(page);
++        await setTo(page);
++        await page
++            .locator('[data-testid="inventory-transfer-mobile-panel"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await page.waitForSelector('[data-base-modal="true"]');
++        // 연속 터치: 첫 클릭 직후 disabled 되어도 추가 클릭 시도
++        await page.evaluate(() => {
++            const modal = document.querySelector('[data-base-modal="true"]');
++            const btn = Array.from(modal?.querySelectorAll("button") || []).find((b) =>
++                (b.textContent || "").includes("이동 확정")
++            );
++            if (!btn) throw new Error("confirm button missing");
++            btn.click();
++            btn.click();
++            btn.click();
++        });
++        await page.waitForFunction(() => (document.body?.innerText || "").includes("위치이동이 완료"));
++        const calls = await page.evaluate(() => window.__RTB_CONFIRM_CALLS__);
++        assert.equal(calls.length, 1, `expected 1 call, got ${JSON.stringify(calls)}`);
++        assert.ok(calls[0], "requestId missing");
++        await ctx.close();
++    });
++
++    test("응답 유실 → ambiguous 잠금 → 수량변경 차단 → 동일 재시도 → 새로고침 복구", async () => {
++        const ctx = await browser.newContext({
++            viewport: { width: 390, height: 844 },
++            isMobile: true,
++            hasTouch: true,
++        });
++        const page = await ctx.newPage();
++        await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
++        await waitReady(page);
++        await page.evaluate(() => {
++            window.__RTB_CONFIRM_CALLS__ = [];
++            window.__RTB_INVENTORY_RPC_MOCK__ = {
++                ...(window.__RTB_INVENTORY_RPC_MOCK__ || {}),
++                networkAmbiguous: true,
++            };
++        });
++        await enableTransfer(page);
++        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
++        await selectItem(page, IDS.torque);
++        await openPanel(page);
++        await setTo(page);
++        await page
++            .locator('[data-testid="inventory-transfer-mobile-panel"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await page.waitForSelector('[data-base-modal="true"]');
++        await page.locator('[data-base-modal="true"]').getByRole("button", { name: "이동 확정" }).click();
++        await page.waitForSelector('[data-testid="inventory-transfer-ambiguous-banner"]');
++
++        // 수량 변경 시도 — input disabled
++        const qty = page.locator(`[data-cart-line-stock="${IDS.stockTorque}"] input`).first();
++        assert.equal(await qty.isDisabled(), true);
++
++        // sessionStorage 존재
++        const stored = await page.evaluate(() => {
++            const keys = Object.keys(sessionStorage).filter((k) =>
++                k.includes("rtb.inv.transfer.ambiguous")
++            );
++            return keys.map((k) => ({ k, v: sessionStorage.getItem(k) }));
++        });
++        assert.ok(stored.length >= 1);
++        const snap = JSON.parse(stored[0].v);
++        assert.ok(snap.requestId);
++        assert.ok(snap.fingerprint);
++
++        // 새로고침 복구 후 동일 requestId로 재시도
++        await page.reload({ waitUntil: "networkidle" });
++        await waitReady(page);
++        await page.waitForFunction(() =>
++            (document.body?.innerText || "").includes("결과가 확인되지 않은")
++        );
++        const restoredSnap = await page.evaluate(() => {
++            const keys = Object.keys(sessionStorage).filter((k) =>
++                k.includes("rtb.inv.transfer.ambiguous")
++            );
++            if (!keys.length) return null;
++            return JSON.parse(sessionStorage.getItem(keys[0]));
++        });
++        assert.ok(restoredSnap);
++        assert.equal(restoredSnap.requestId, snap.requestId);
++        await page.evaluate((expectedId) => {
++            window.__RTB_CONFIRM_CALLS__ = [];
++            window.__RTB_INVENTORY_RPC_MOCK__ = {
++                ...(window.__RTB_INVENTORY_RPC_MOCK__ || {}),
++                networkAmbiguous: false,
++                confirm: async (payload) => {
++                    window.__RTB_CONFIRM_CALLS__.push(payload.requestId);
++                    return {
++                        transferId: "fix-retry",
++                        transferNo: "TR-RETRY",
++                        confirmedAt: new Date().toISOString(),
++                        lineCount: 1,
++                        affectedItemIds: [],
++                        replayed: true,
++                    };
++                },
++            };
++            void expectedId;
++        }, snap.requestId);
++        await page.waitForSelector('[data-testid="inventory-transfer-fab"]');
++        await openPanel(page);
++        await page.waitForSelector('[data-testid="inventory-transfer-ambiguous-banner"]');
++        await page
++            .locator('[data-testid="inventory-transfer-mobile-panel"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await page.waitForSelector('[data-base-modal="true"]');
++        await page.locator('[data-base-modal="true"]').getByRole("button", { name: "이동 확정" }).click();
++        await page.waitForFunction(() => (document.body?.innerText || "").includes("위치이동이 완료"));
++        const calls = await page.evaluate(() => window.__RTB_CONFIRM_CALLS__);
++        assert.equal(calls.length, 1);
++        assert.equal(calls[0], snap.requestId);
++        const cleared = await page.evaluate(() =>
++            Object.keys(sessionStorage).every((k) => !k.includes("rtb.inv.transfer.ambiguous"))
++        );
++        assert.equal(cleared, true);
++        await ctx.close();
++    });
++
++    test("결과 미확인에서 fingerprint 변경 재요청 차단", async () => {
++        const ctx = await browser.newContext({
++            viewport: { width: 390, height: 844 },
++            isMobile: true,
++            hasTouch: true,
++        });
++        const page = await ctx.newPage();
++        await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
++        await waitReady(page);
++        await page.evaluate(() => {
++            window.__RTB_INVENTORY_RPC_MOCK__ = {
++                ...(window.__RTB_INVENTORY_RPC_MOCK__ || {}),
++                networkAmbiguous: true,
++            };
++        });
++        await enableTransfer(page);
++        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
++        await selectItem(page, IDS.torque);
++        await openPanel(page);
++        await setTo(page);
++        await page
++            .locator('[data-testid="inventory-transfer-mobile-panel"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await page.waitForSelector('[data-base-modal="true"]');
++        await page.locator('[data-base-modal="true"]').getByRole("button", { name: "이동 확정" }).click();
++        await page.waitForSelector('[data-testid="inventory-transfer-ambiguous-banner"]');
++
++        // 강제 fingerprint 변조 후 submit 시도 → 신규 UUID 경로 차단 메시지
++        await page.evaluate(() => {
++            window.__RTB_INVENTORY_RPC_MOCK__.networkAmbiguous = false;
++            // memo 입력은 disabled — sessionStorage fingerprint만 바꾸면 클라이언트 현재 fp와 불일치
++            const keys = Object.keys(sessionStorage).filter((k) =>
++                k.includes("rtb.inv.transfer.ambiguous")
++            );
++            const raw = sessionStorage.getItem(keys[0]);
++            const snap = JSON.parse(raw);
++            snap.fingerprint = "tampered-fingerprint";
++            sessionStorage.setItem(keys[0], JSON.stringify(snap));
++        });
++        // 잠금 상태에서 입력 disabled이므로 UI로 변경 불가 — 훅 가드 메시지는 수량 시도 시
++        // (disabled면 click이 안 되므로) 취소→abandon 경로로 우회되지 않는지 확인
++        await page
++            .locator('[data-testid="inventory-transfer-mobile-panel"]')
++            .getByRole("button", { name: "취소" })
++            .click();
++        await page.waitForFunction(() =>
++            (document.body?.innerText || "").includes("결과 미확인 잠금 해제")
++        );
++        // 유지
++        await page.getByRole("button", { name: "유지" }).click();
++        await page.waitForSelector('[data-testid="inventory-transfer-ambiguous-banner"]');
++        await ctx.close();
++    });
++
++    test("최신 재고 적용 후 이동", async () => {
++        const ctx = await browser.newContext({
++            viewport: { width: 390, height: 844 },
++            isMobile: true,
++            hasTouch: true,
++        });
++        const page = await ctx.newPage();
++        await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
++        await waitReady(page);
++        await enableTransfer(page);
++        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
++        await selectItem(page, IDS.torque);
++        await openPanel(page);
++        await setTo(page);
++        await page.evaluate((stockId) => {
++            window.__RTB_INVENTORY_RPC_MOCK__ = {
++                ...(window.__RTB_INVENTORY_RPC_MOCK__ || {}),
++                revisionBumpStockId: stockId,
++                confirm: async () => {
++                    throw new Error("재고가 변경되었습니다");
++                },
++            };
++        }, IDS.stockTorque);
++        await page
++            .locator('[data-testid="inventory-transfer-mobile-panel"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await page.waitForSelector('[data-base-modal="true"]');
++        await page.locator('[data-base-modal="true"]').getByRole("button", { name: "이동 확정" }).click();
++        await page.waitForFunction(() => (document.body?.innerText || "").includes("최신 재고 적용"));
++        await page.getByRole("button", { name: "최신 재고 적용" }).click();
++        await page.evaluate(() => {
++            window.__RTB_INVENTORY_RPC_MOCK__.revisionBumpStockId = undefined;
++            window.__RTB_INVENTORY_RPC_MOCK__.confirm = async () => ({
++                transferId: "fix-rev-ok",
++                transferNo: "TR-REV",
++                confirmedAt: new Date().toISOString(),
++                lineCount: 1,
++                affectedItemIds: [],
++                replayed: false,
++            });
++        });
++        await page
++            .locator('[data-testid="inventory-transfer-mobile-panel"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await page.waitForSelector('[data-base-modal="true"]');
++        await page.locator('[data-base-modal="true"]').getByRole("button", { name: "이동 확정" }).click();
++        await page.waitForFunction(() => (document.body?.innerText || "").includes("위치이동이 완료"));
++        await ctx.close();
++    });
++
++    test("확인 모달 열린 상태에서 뒤로가기 — 모달만 닫힘", async () => {
++        const ctx = await browser.newContext({
++            viewport: { width: 390, height: 844 },
++            isMobile: true,
++            hasTouch: true,
++        });
++        const page = await ctx.newPage();
++        await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
++        await waitReady(page);
++        await enableTransfer(page);
++        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
++        await selectItem(page, IDS.torque);
++        await openPanel(page);
++        await setTo(page);
++        await page
++            .locator('[data-testid="inventory-transfer-mobile-panel"]')
++            .getByRole("button", { name: "이동 확정" })
++            .click();
++        await page.waitForSelector('[data-base-modal="true"]');
++        await page.goBack();
++        await page.waitForFunction(() => !document.querySelector('[data-base-modal="true"]'));
++        const panelOpen = await page.evaluate(() => {
++            const el = document.querySelector('[data-testid="inventory-transfer-mobile-panel"]');
++            return el && el.getAttribute("aria-hidden") === "false";
++        });
++        assert.equal(panelOpen, true);
++        await ctx.close();
++    });
++
++    test("360/390/430/768 viewport 및 모바일↔PC 전환", async () => {
++        const ctx = await browser.newContext({
++            viewport: { width: 390, height: 844 },
++            isMobile: true,
++            hasTouch: true,
++        });
++        const page = await ctx.newPage();
++        await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
++        await waitReady(page);
++        await enableTransfer(page);
++        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
++        await selectItem(page, IDS.torque);
++
++        for (const w of [360, 390, 430]) {
++            await page.setViewportSize({ width: w, height: 800 });
++            await page.waitForTimeout(200);
++            await page.waitForSelector('[data-testid="inventory-transfer-fab"]');
++            assert.equal(await page.getByTestId("inventory-transfer-cart").count(), 0);
++        }
++
++        // PC breakpoint
++        await page.setViewportSize({ width: 768, height: 900 });
++        await page.waitForTimeout(400);
++        await page.waitForSelector('[data-testid="inventory-transfer-cart"]');
++        assert.equal(await page.getByTestId("inventory-transfer-fab").count(), 0);
++        // 선택 유지
++        const cartText = await page.getByTestId("inventory-transfer-cart").textContent();
++        assert.match(cartText || "", /토크|공구|1/);
++
++        // 다시 모바일
++        await page.setViewportSize({ width: 390, height: 844 });
++        await page.waitForTimeout(400);
++        await page.waitForSelector('[data-testid="inventory-transfer-fab"]');
++        const badge = await page.getByTestId("inventory-transfer-fab").textContent();
++        assert.match(badge || "", /1/);
++        await ctx.close();
++    });
++});

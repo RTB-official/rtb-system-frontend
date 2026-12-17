@@ -2,107 +2,30 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Button from "../../../components/common/Button";
 import Input from "../../../components/common/Input";
 import {
+    inventoryStockRef,
     type InventoryLocation,
     type InventorySite,
     type InventoryStock,
 } from "../../../lib/inventoryApi";
 import { LocationCascadePicker } from "./InventoryItemForm";
 
-export type InventoryStockMoveDraft = {
-    id?: string;
-    locationId: string | null;
-    slotCode: string;
+export type InventoryLocationMoveConfirm = {
+    sourceStockId: string;
+    site: InventorySite;
+    location_id: string | null;
     quantity: number;
 };
-
-/** 일부 수량만 다른 위치로 옮길 때 재고 행 재구성 (잔량은 기존 위치 유지) */
-export function buildSplitLocationStocks(
-    stocks: InventoryStock[],
-    sourceStockId: string,
-    targetLocationId: string | null,
-    moveQty: number
-): InventoryStockMoveDraft[] {
-    const source = stocks.find((s) => s.id === sourceStockId);
-    if (!source) throw new Error("재고를 찾을 수 없습니다.");
-    if (!Number.isFinite(moveQty) || moveQty <= 0) {
-        throw new Error("옮길 수량을 확인해 주세요.");
-    }
-    if (moveQty > source.quantity) {
-        throw new Error("옮길 수량이 현재 수량보다 많습니다.");
-    }
-
-    const srcLoc = source.locationId || null;
-    const tgtLoc = targetLocationId || null;
-    if (srcLoc === tgtLoc) {
-        throw new Error("다른 위치를 선택해 주세요.");
-    }
-
-    const remaining = source.quantity - moveQty;
-    const targetExisting = stocks.find(
-        (s) => s.id !== sourceStockId && (s.locationId || null) === tgtLoc
-    );
-
-    const next: InventoryStockMoveDraft[] = [];
-
-    for (const s of stocks) {
-        if (s.id === sourceStockId) {
-            if (remaining > 0) {
-                next.push({
-                    id: s.id,
-                    locationId: srcLoc,
-                    slotCode: s.slotCode,
-                    quantity: remaining,
-                });
-            } else if (!targetExisting) {
-                next.push({
-                    id: s.id,
-                    locationId: tgtLoc,
-                    slotCode: "",
-                    quantity: moveQty,
-                });
-            }
-            continue;
-        }
-        if (targetExisting && s.id === targetExisting.id) {
-            next.push({
-                id: s.id,
-                locationId: tgtLoc,
-                slotCode: s.slotCode,
-                quantity: s.quantity + moveQty,
-            });
-            continue;
-        }
-        next.push({
-            id: s.id,
-            locationId: s.locationId,
-            slotCode: s.slotCode,
-            quantity: s.quantity,
-        });
-    }
-
-    if (remaining > 0 && !targetExisting) {
-        next.push({
-            locationId: tgtLoc,
-            slotCode: "",
-            quantity: moveQty,
-        });
-    }
-
-    return next.filter((s) => s.quantity > 0);
-}
 
 interface InventoryLocationMovePopoverProps {
     open: boolean;
     onClose: () => void;
     locations: InventoryLocation[];
     preferredSite: InventorySite;
-    /** 아이템의 전체 재고 (분할·병합 계산용) */
-    stocks: InventoryStock[];
     sourceStock: InventoryStock;
     unit: string;
     disabled?: boolean;
     saving?: boolean;
-    onConfirm: (nextStocks: InventoryStockMoveDraft[]) => void | Promise<void>;
+    onConfirm: (change: InventoryLocationMoveConfirm) => void | Promise<void>;
 }
 
 export default function InventoryLocationMovePopover({
@@ -110,7 +33,6 @@ export default function InventoryLocationMovePopover({
     onClose,
     locations,
     preferredSite,
-    stocks,
     sourceStock,
     unit,
     disabled = false,
@@ -277,19 +199,15 @@ export default function InventoryLocationMovePopover({
                     loading={saving}
                     onClick={() => {
                         try {
-                            const next = buildSplitLocationStocks(
-                                stocks,
-                                sourceStock.id,
-                                locationId || null,
-                                moveQty
-                            );
-                            void onConfirm(next);
+                            inventoryStockRef(sourceStock);
+                            void onConfirm({
+                                sourceStockId: sourceStock.id,
+                                site,
+                                location_id: locationId || null,
+                                quantity: moveQty,
+                            });
                         } catch (e) {
-                            setError(
-                                e instanceof Error
-                                    ? e.message
-                                    : "위치를 변경하지 못했습니다."
-                            );
+                            setError(e instanceof Error ? e.message : "재고를 확인해 주세요.");
                         }
                     }}
                 >

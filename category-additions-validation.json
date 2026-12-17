@@ -1,0 +1,372 @@
+{
+  "dbCount": 295,
+  "proposedCount": 599,
+  "toInsertCount": 599,
+  "reusedCount": 0,
+  "errors": [],
+  "leafWithItemsBecomingParent": [],
+  "similarSample": [
+    {
+      "newPath": "공구/수공구/파지·절단공구/파지공구/스냅링플라이어",
+      "existingSibling": "플라이어",
+      "existingId": "5485654c-73ec-4a0a-bcb4-fbd6ce829b3e"
+    },
+    {
+      "newPath": "공구/수공구/파지·절단공구/파지공구/워터펌프플라이어",
+      "existingSibling": "플라이어",
+      "existingId": "5485654c-73ec-4a0a-bcb4-fbd6ce829b3e"
+    },
+    {
+      "newPath": "공구/수공구/타격공구/해머류/무반동망치",
+      "existingSibling": "망치",
+      "existingId": "a46b4590-7409-486b-bd0c-7739a340c87e"
+    },
+    {
+      "newPath": "공구/수공구/타격공구/해머류/무반동망치",
+      "existingSibling": "동망치",
+      "existingId": "522d3948-b60b-45e7-8873-638c1813d7c7"
+    },
+    {
+      "newPath": "공구/수공구/타격공구/해머류/납망치",
+      "existingSibling": "망치",
+      "existingId": "a46b4590-7409-486b-bd0c-7739a340c87e"
+    },
+    {
+      "newPath": "공구/동력공구/유선공구/절단공구/고속절단기",
+      "existingSibling": "절단기",
+      "existingId": "f3cefb4d-3c6a-4b5c-897e-7dad8e937ee8"
+    },
+    {
+      "newPath": "공구/동력공구/에어공구/연마공구/폴리싱 에어그라인더",
+      "existingSibling": "에어그라인더",
+      "existingId": "c3201369-0863-41a1-b787-de9be560ed89"
+    },
+    {
+      "newPath": "공구/특수공구/유압특수공구/유압구동/전동 유압펌프",
+      "existingSibling": "유압펌프",
+      "existingId": "4ca77a44-640b-4f7a-9800-6cc4e59e6349"
+    },
+    {
+      "newPath": "공구/특수공구/유압특수공구/유압구동/에어 유압펌프",
+      "existingSibling": "유압펌프",
+      "existingId": "4ca77a44-640b-4f7a-9800-6cc4e59e6349"
+    },
+    {
+      "newPath": "공구/용접공구/용접장비/플럭스코어드 아크용접",
+      "existingSibling": "아크용접",
+      "existingId": "03b1b4a1-fdb2-493f-8cf5-f2b63e8e5b85"
+    },
+    {
+      "newPath": "공구/용접공구/용접부속품/케이블·클램프/용접케이블 커넥터",
+      "existingSibling": "용접케이블",
+      "existingId": "ee25d2ad-27a4-4231-9485-a6afc884bba6"
+    },
+    {
+      "newPath": "장비/통신장비/현장통신/무전기",
+      "existingSibling": "무전기충전기",
+      "existingId": "NEW:장비/통신장비/현장통신/무전기충전기"
+    },
+    {
+      "newPath": "장비/통신장비/현장통신/무전기충전기",
+      "existingSibling": "무전기",
+      "existingId": "NEW:장비/통신장비/현장통신/무전기"
+    },
+    {
+      "newPath": "자재/절삭·연마소모품/연마지/사포",
+      "existingSibling": "벨트사포",
+      "existingId": "NEW:자재/절삭·연마소모품/연마지/벨트사포"
+    },
+    {
+      "newPath": "자재/절삭·연마소모품/연마지/벨트사포",
+      "existingSibling": "사포",
+      "existingId": "NEW:자재/절삭·연마소모품/연마지/사포"
+    },
+    {
+      "newPath": "자재/일반소모자재",
+      "existingSibling": "소모자재",
+      "existingId": "5bd0b4e5-e105-49e6-ad9b-b4a265e314e3"
+    },
+    {
+      "newPath": "안전용품/눈·안면보호구/보호면/용접면",
+      "existingSibling": "자동차광용접면",
+      "existingId": "NEW:안전용품/눈·안면보호구/보호면/자동차광용접면"
+    },
+    {
+      "newPath": "안전용품/눈·안면보호구/보호면/자동차광용접면",
+      "existingSibling": "용접면",
+      "existingId": "NEW:안전용품/눈·안면보호구/보호면/용접면"
+    },
+    {
+      "newPath": "안전용품/에너지차단용품/LOTO/잠금장치",
+      "existingSibling": "차단기 잠금장치",
+      "existingId": "NEW:안전용품/에너지차단용품/LOTO/차단기 잠금장치"
+    },
+    {
+      "newPath": "안전용품/에너지차단용품/LOTO/차단기 잠금장치",
+      "existingSibling": "잠금장치",
+      "existingId": "NEW:안전용품/에너지차단용품/LOTO/잠금장치"
+    }
+  ],
+  "similarCount": 20,
+  "rootInserts": [
+    {
+      "name": "장비",
+      "parentId": null,
+      "parentPath": null,
+      "fullPath": "장비",
+      "depth": 1,
+      "willHaveChildren": true
+    }
+  ],
+  "depthBuckets": {
+    "1": 1,
+    "2": 39,
+    "3": 116,
+    "4": 300,
+    "5": 143
+  },
+  "insertSample": [
+    {
+      "name": "별렌치",
+      "parentId": "f3378594-7e4c-4e3b-9b33-fcdb09109df3",
+      "parentPath": "공구/수공구/체결공구/렌치류",
+      "fullPath": "공구/수공구/체결공구/렌치류/별렌치",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "체인렌치",
+      "parentId": "f3378594-7e4c-4e3b-9b33-fcdb09109df3",
+      "parentPath": "공구/수공구/체결공구/렌치류",
+      "fullPath": "공구/수공구/체결공구/렌치류/체인렌치",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "스트랩렌치",
+      "parentId": "f3378594-7e4c-4e3b-9b33-fcdb09109df3",
+      "parentPath": "공구/수공구/체결공구/렌치류",
+      "fullPath": "공구/수공구/체결공구/렌치류/스트랩렌치",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "변환어댑터",
+      "parentId": "6c21fd4a-b191-44c1-b1da-861d885fcd76",
+      "parentPath": "공구/수공구/체결공구/라쳇·소켓류",
+      "fullPath": "공구/수공구/체결공구/라쳇·소켓류/변환어댑터",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "T핸들",
+      "parentId": "6c21fd4a-b191-44c1-b1da-861d885fcd76",
+      "parentPath": "공구/수공구/체결공구/라쳇·소켓류",
+      "fullPath": "공구/수공구/체결공구/라쳇·소켓류/T핸들",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "브레이커바",
+      "parentId": "6c21fd4a-b191-44c1-b1da-861d885fcd76",
+      "parentPath": "공구/수공구/체결공구/라쳇·소켓류",
+      "fullPath": "공구/수공구/체결공구/라쳇·소켓류/브레이커바",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "타격드라이버",
+      "parentId": "ce57006f-4160-44d7-a8e9-2a36c202b6ba",
+      "parentPath": "공구/수공구/체결공구/드라이버류",
+      "fullPath": "공구/수공구/체결공구/드라이버류/타격드라이버",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "별드라이버",
+      "parentId": "ce57006f-4160-44d7-a8e9-2a36c202b6ba",
+      "parentPath": "공구/수공구/체결공구/드라이버류",
+      "fullPath": "공구/수공구/체결공구/드라이버류/별드라이버",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "스냅링플라이어",
+      "parentId": "22e659c9-19e8-4f75-9404-5eb51edb1005",
+      "parentPath": "공구/수공구/파지·절단공구/파지공구",
+      "fullPath": "공구/수공구/파지·절단공구/파지공구/스냅링플라이어",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "워터펌프플라이어",
+      "parentId": "22e659c9-19e8-4f75-9404-5eb51edb1005",
+      "parentPath": "공구/수공구/파지·절단공구/파지공구",
+      "fullPath": "공구/수공구/파지·절단공구/파지공구/워터펌프플라이어",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "철판가위",
+      "parentId": "0c4eb6ff-922b-4a30-83c6-d444d2f0746f",
+      "parentPath": "공구/수공구/파지·절단공구/절단공구",
+      "fullPath": "공구/수공구/파지·절단공구/절단공구/철판가위",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "커터칼",
+      "parentId": "0c4eb6ff-922b-4a30-83c6-d444d2f0746f",
+      "parentPath": "공구/수공구/파지·절단공구/절단공구",
+      "fullPath": "공구/수공구/파지·절단공구/절단공구/커터칼",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "대형해머",
+      "parentId": "23e2d95d-8020-435e-b888-1517a206aa06",
+      "parentPath": "공구/수공구/타격공구/해머류",
+      "fullPath": "공구/수공구/타격공구/해머류/대형해머",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "무반동망치",
+      "parentId": "23e2d95d-8020-435e-b888-1517a206aa06",
+      "parentPath": "공구/수공구/타격공구/해머류",
+      "fullPath": "공구/수공구/타격공구/해머류/무반동망치",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "납망치",
+      "parentId": "23e2d95d-8020-435e-b888-1517a206aa06",
+      "parentPath": "공구/수공구/타격공구/해머류",
+      "fullPath": "공구/수공구/타격공구/해머류/납망치",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "나사산복구공구",
+      "parentId": "0b8dbd7a-0a6f-4122-ae00-e2bf89b02448",
+      "parentPath": "공구/수공구/절삭·가공공구/나사가공공구",
+      "fullPath": "공구/수공구/절삭·가공공구/나사가공공구/나사산복구공구",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "헬리코일삽입공구",
+      "parentId": "0b8dbd7a-0a6f-4122-ae00-e2bf89b02448",
+      "parentPath": "공구/수공구/절삭·가공공구/나사가공공구",
+      "fullPath": "공구/수공구/절삭·가공공구/나사가공공구/헬리코일삽입공구",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "플레어링툴",
+      "parentId": "b76446d6-3449-41e3-a031-147d06a969c8",
+      "parentPath": "공구/수공구/배관공구/파이프가공공구",
+      "fullPath": "공구/수공구/배관공구/파이프가공공구/플레어링툴",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "확관기",
+      "parentId": "b76446d6-3449-41e3-a031-147d06a969c8",
+      "parentPath": "공구/수공구/배관공구/파이프가공공구",
+      "fullPath": "공구/수공구/배관공구/파이프가공공구/확관기",
+      "depth": 5,
+      "willHaveChildren": false
+    },
+    {
+      "name": "디버링툴",
+      "parentId": "b76446d6-3449-41e3-a031-147d06a969c8",
+      "parentPath": "공구/수공구/배관공구/파이프가공공구",
+      "fullPath": "공구/수공구/배관공구/파이프가공공구/디버링툴",
+      "depth": 5,
+      "willHaveChildren": false
+    }
+  ],
+  "insertTail": [
+    {
+      "name": "피스톤받침대",
+      "parentId": "NEW:특수/전용받침대",
+      "parentPath": "특수/전용받침대",
+      "fullPath": "특수/전용받침대/피스톤받침대",
+      "depth": 3,
+      "willHaveChildren": false
+    },
+    {
+      "name": "전용운반구",
+      "parentId": "951bc6b5-25e8-47e2-8406-01112c6c6952",
+      "parentPath": "특수",
+      "fullPath": "특수/전용운반구",
+      "depth": 2,
+      "willHaveChildren": true
+    },
+    {
+      "name": "부품운반대",
+      "parentId": "NEW:특수/전용운반구",
+      "parentPath": "특수/전용운반구",
+      "fullPath": "특수/전용운반구/부품운반대",
+      "depth": 3,
+      "willHaveChildren": false
+    },
+    {
+      "name": "전용파레트",
+      "parentId": "NEW:특수/전용운반구",
+      "parentPath": "특수/전용운반구",
+      "fullPath": "특수/전용운반구/전용파레트",
+      "depth": 3,
+      "willHaveChildren": false
+    },
+    {
+      "name": "시험용치구",
+      "parentId": "951bc6b5-25e8-47e2-8406-01112c6c6952",
+      "parentPath": "특수",
+      "fullPath": "특수/시험용치구",
+      "depth": 2,
+      "willHaveChildren": true
+    },
+    {
+      "name": "압력시험치구",
+      "parentId": "NEW:특수/시험용치구",
+      "parentPath": "특수/시험용치구",
+      "fullPath": "특수/시험용치구/압력시험치구",
+      "depth": 3,
+      "willHaveChildren": false
+    },
+    {
+      "name": "누설시험치구",
+      "parentId": "NEW:특수/시험용치구",
+      "parentPath": "특수/시험용치구",
+      "fullPath": "특수/시험용치구/누설시험치구",
+      "depth": 3,
+      "willHaveChildren": false
+    },
+    {
+      "name": "기타제작품",
+      "parentId": "951bc6b5-25e8-47e2-8406-01112c6c6952",
+      "parentPath": "특수",
+      "fullPath": "특수/기타제작품",
+      "depth": 2,
+      "willHaveChildren": true
+    },
+    {
+      "name": "자체설계품",
+      "parentId": "NEW:특수/기타제작품",
+      "parentPath": "특수/기타제작품",
+      "fullPath": "특수/기타제작품/자체설계품",
+      "depth": 3,
+      "willHaveChildren": false
+    },
+    {
+      "name": "외주제작품",
+      "parentId": "NEW:특수/기타제작품",
+      "parentPath": "특수/기타제작품",
+      "fullPath": "특수/기타제작품/외주제작품",
+      "depth": 3,
+      "willHaveChildren": false
+    }
+  ]
+}

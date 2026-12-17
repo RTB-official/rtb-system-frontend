@@ -1,5 +1,7 @@
+import type { MouseEvent } from "react";
 import Chip from "../../../components/ui/Chip";
 import {
+    computeItemStatus,
     flattenInventoryLocations,
     inventoryStatusLabel,
     type InventoryItemListRow,
@@ -12,15 +14,18 @@ interface InventoryLocationViewProps {
     items: InventoryItemListRow[];
     selectedLocationId: string | null;
     onSelectLocation: (locationId: string | null) => void;
-    onSelectItem: (itemId: string, stockId: string | null) => void;
+    onSelectItem: (itemId: string, stockId: string | null, event?: MouseEvent) => void;
     canManage?: boolean;
     onEditMasters?: () => void;
     highlightItemId?: string | null;
+    selectionMode?: boolean;
+    selectedStockIds?: Set<string>;
 }
 
 type LocationRow = {
     key: string;
     item: InventoryItemListRow;
+    site: InventoryItemListRow["site"];
     stockId: string | null;
     quantity: number;
     detailLabel: string;
@@ -35,6 +40,8 @@ export default function InventoryLocationView({
     canManage = false,
     onEditMasters,
     highlightItemId = null,
+    selectionMode = false,
+    selectedStockIds,
 }: InventoryLocationViewProps) {
     const flatLocations = flattenInventoryLocations(locations);
     const rootLocations = flatLocations.filter((l) => l.depth === 1);
@@ -53,11 +60,7 @@ export default function InventoryLocationView({
 
     const countForLocation = (locationId: string | null) => {
         if (locationId == null) {
-            return items.filter(
-                (item) =>
-                    item.stocks.length === 0 ||
-                    item.stocks.some((s) => !s.locationId && s.quantity > 0)
-            ).length;
+            return items.filter((item) => item.hasUnlocated).length;
         }
         const ids = new Set(descendantIds(locationId));
         return items.filter((item) =>
@@ -86,27 +89,12 @@ export default function InventoryLocationView({
             groupId === "__unlocated__" ? null : new Set(descendantIds(groupId));
         const map = new Map<string, LocationRow>();
         for (const item of groupItems) {
-            const matchedStocks =
+            const stocks =
                 groupId === "__unlocated__"
-                    ? item.stocks.filter((s) => !s.locationId)
+                    ? item.stocks.filter((s) => !s.locationId && s.quantity > 0)
                     : item.stocks.filter(
                           (s) => s.locationId && idSet?.has(s.locationId)
                       );
-            const stocks =
-                matchedStocks.length > 0
-                    ? matchedStocks
-                    : groupId === "__unlocated__"
-                      ? [
-                            {
-                                id: `${item.id}__empty`,
-                                locationId: null,
-                                locationName: null,
-                                locationSite: item.site,
-                                slotCode: "",
-                                quantity: item.totalQuantity,
-                            },
-                        ]
-                      : [];
             for (const stock of stocks) {
                 const key = [
                     item.name.trim(),
@@ -125,6 +113,7 @@ export default function InventoryLocationView({
                 map.set(key, {
                     key,
                     item,
+                    site: stock.locationSite ?? item.site,
                     stockId: stock.id.endsWith("__empty") ? null : stock.id,
                     quantity: stock.quantity,
                     detailLabel,
@@ -142,11 +131,7 @@ export default function InventoryLocationView({
                       name: "위치 미지정",
                       rows: mergeRowsForGroup(
                           "__unlocated__",
-                          items.filter(
-                              (item) =>
-                                  item.stocks.length === 0 ||
-                                  item.stocks.some((s) => !s.locationId && s.quantity > 0)
-                          )
+                          items.filter((item) => item.hasUnlocated)
                       ),
                   },
               ]
@@ -172,20 +157,14 @@ export default function InventoryLocationView({
                         name: "위치 미지정",
                         rows: mergeRowsForGroup(
                             "__unlocated__",
-                            items.filter(
-                                (item) =>
-                                    item.stocks.length === 0 ||
-                                    item.stocks.some(
-                                        (s) => !s.locationId && s.quantity > 0
-                                    )
-                            )
+                            items.filter((item) => item.hasUnlocated)
                         ),
                     },
                 ];
 
     return (
         <div className="flex flex-col lg:flex-row gap-4 md:gap-6">
-            <aside className="lg:w-56 shrink-0 rounded-2xl border border-gray-200 bg-white p-3">
+            <aside className="lg:w-56 shrink-0 self-start rounded-2xl border border-gray-200 bg-white p-3">
                 <div className="flex items-center justify-between gap-2 px-2 py-1.5">
                     <p className="text-xs font-medium text-gray-400">보관 위치</p>
                     {canManage && (
@@ -353,12 +332,18 @@ export default function InventoryLocationView({
                                         <tbody>
                                             {group.rows.map((row) => {
                                                 const status = inventoryStatusLabel(
-                                                    row.item.status,
-                                                    row.item.site
+                                                    computeItemStatus(row.quantity, row.item.minQuantity, group.id === "__unlocated__"),
+                                                    row.site
                                                 );
                                                 const highlighted =
                                                     highlightItemId ===
                                                     row.item.id;
+                                                const selected =
+                                                    selectionMode &&
+                                                    !!row.stockId &&
+                                                    selectedStockIds?.has(row.stockId);
+                                                const disabled =
+                                                    selectionMode && row.quantity <= 0;
                                                 return (
                                                     <tr
                                                         key={row.key}
@@ -366,16 +351,20 @@ export default function InventoryLocationView({
                                                             row.item.id
                                                         }
                                                         className={`border-b border-gray-50 last:border-0 cursor-pointer ${
-                                                            highlighted
-                                                                ? "bg-amber-50 ring-2 ring-inset ring-amber-400"
-                                                                : "hover:bg-gray-50"
-                                                        }`}
-                                                        onClick={() =>
+                                                            selected
+                                                                ? "bg-sky-50 ring-2 ring-inset ring-sky-400"
+                                                                : highlighted
+                                                                  ? "bg-amber-50 ring-2 ring-inset ring-amber-400"
+                                                                  : "hover:bg-gray-50"
+                                                        } ${disabled ? "opacity-50" : ""}`}
+                                                        onClick={(e) => {
+                                                            if (disabled) return;
                                                             onSelectItem(
                                                                 row.item.id,
-                                                                row.stockId
-                                                            )
-                                                        }
+                                                                row.stockId,
+                                                                e
+                                                            );
+                                                        }}
                                                     >
                                                         <td className="px-4 py-2.5">
                                                             {row.item.thumbUrl ? (

@@ -1,3 +1,4 @@
+import type { MouseEvent } from "react";
 import Chip from "../../../components/ui/Chip";
 import Table, { type TableColumn } from "../../../components/common/Table";
 import Pagination from "../../../components/common/Pagination";
@@ -13,8 +14,10 @@ interface InventoryListViewProps {
     page: number;
     pageSize: number;
     onPageChange: (page: number) => void;
-    onSelect: (itemId: string, stockId: string | null) => void;
+    onSelect: (itemId: string, stockId: string | null, event?: MouseEvent) => void;
     highlightItemId?: string | null;
+    selectionMode?: boolean;
+    selectedStockIds?: Set<string>;
 }
 
 function Thumb({ url, name }: { url: string | null; name: string }) {
@@ -38,21 +41,40 @@ function MobileListRow({
     row,
     onSelect,
     highlighted,
+    selectionMode,
+    selected,
 }: {
     row: InventoryItemStockListRow;
-    onSelect: (itemId: string, stockId: string | null) => void;
+    onSelect: (itemId: string, stockId: string | null, event?: MouseEvent) => void;
     highlighted?: boolean;
+    selectionMode?: boolean;
+    selected?: boolean;
 }) {
     const status = inventoryStatusLabel(row.status, row.site);
+    const disabled = selectionMode && row.quantity <= 0;
     return (
         <button
             type="button"
             data-inventory-item-id={row.itemId}
-            onClick={() => onSelect(row.itemId, row.stockId)}
-            className={`w-full text-left px-3 py-3 flex gap-3 hover:bg-gray-50 active:bg-gray-50 transition-colors ${
-                highlighted ? "bg-amber-50 ring-2 ring-inset ring-amber-400" : ""
+            disabled={disabled}
+            onClick={(e) => onSelect(row.itemId, row.stockId, e)}
+            className={`w-full text-left px-3 py-3 flex gap-3 transition-colors disabled:opacity-50 ${
+                selected
+                    ? "bg-sky-50 ring-2 ring-inset ring-sky-400"
+                    : highlighted
+                      ? "bg-amber-50 ring-2 ring-inset ring-amber-400"
+                      : "hover:bg-gray-50 active:bg-gray-50"
             }`}
         >
+            {selectionMode ? (
+                <span
+                    className={`mt-1 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                        selected ? "border-sky-500 bg-sky-500 text-white" : "border-gray-300 bg-white"
+                    }`}
+                >
+                    {selected ? "✓" : null}
+                </span>
+            ) : null}
             <Thumb url={row.thumbUrl} name={row.name} />
             <div className="min-w-0 flex-1">
                 <div className="flex items-start justify-between gap-2">
@@ -86,6 +108,8 @@ export default function InventoryListView({
     onPageChange,
     onSelect,
     highlightItemId = null,
+    selectionMode = false,
+    selectedStockIds,
 }: InventoryListViewProps) {
     const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
     const safePage = Math.min(page, totalPages);
@@ -181,22 +205,43 @@ export default function InventoryListView({
                         {pageRows.map((row) => {
                             const status = inventoryStatusLabel(row.status, row.site);
                             const highlighted = highlightItemId === row.itemId;
+                            const selected =
+                                selectionMode &&
+                                !!row.stockId &&
+                                selectedStockIds?.has(row.stockId);
+                            const disabled = selectionMode && row.quantity <= 0;
                             return (
                                 <button
                                     key={row.rowKey}
                                     type="button"
                                     data-inventory-item-id={row.itemId}
-                                    onClick={() => onSelect(row.itemId, row.stockId)}
-                                    className={`text-left rounded-2xl border bg-white p-3 md:p-4 hover:border-gray-300 hover:shadow-sm transition ${
-                                        highlighted
-                                            ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
-                                            : "border-gray-200"
+                                    disabled={disabled}
+                                    onClick={(e) => onSelect(row.itemId, row.stockId, e)}
+                                    className={`text-left rounded-2xl border p-3 md:p-4 transition disabled:opacity-50 ${
+                                        selected
+                                            ? "border-sky-500 bg-sky-50 ring-2 ring-sky-300"
+                                            : highlighted
+                                              ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
+                                              : "border-gray-200 bg-white hover:border-gray-300 hover:shadow-sm"
                                     }`}
                                 >
                                     <div className="flex items-start justify-between gap-2 mb-3">
+                                        <div className="flex items-center gap-2">
+                                            {selectionMode ? (
+                                                <span
+                                                    className={`flex h-4 w-4 items-center justify-center rounded border text-[10px] ${
+                                                        selected
+                                                            ? "border-sky-500 bg-sky-500 text-white"
+                                                            : "border-gray-300"
+                                                    }`}
+                                                >
+                                                    {selected ? "✓" : ""}
+                                                </span>
+                                            ) : null}
                                         <Chip color="gray-500" variant="solid" size="sm">
                                             {row.categoryName || "미분류"}
                                         </Chip>
+                                        </div>
                                         <Chip color={status.color} variant="solid" size="sm">
                                             {status.label}
                                         </Chip>
@@ -252,6 +297,10 @@ export default function InventoryListView({
                             row={row}
                             onSelect={onSelect}
                             highlighted={highlightItemId === row.itemId}
+                            selectionMode={selectionMode}
+                            selected={
+                                !!row.stockId && selectedStockIds?.has(row.stockId)
+                            }
                         />
                     ))
                 )}
@@ -263,11 +312,18 @@ export default function InventoryListView({
                     data={pageRows}
                     rowKey="rowKey"
                     onRowClick={(row) => onSelect(row.itemId, row.stockId)}
-                    rowClassName={(row) =>
-                        highlightItemId === row.itemId
+                    rowClassName={(row) => {
+                        const selected =
+                            selectionMode &&
+                            !!row.stockId &&
+                            selectedStockIds?.has(row.stockId);
+                        if (selected) {
+                            return "!bg-sky-50 hover:!bg-sky-50 ring-2 ring-inset ring-sky-400";
+                        }
+                        return highlightItemId === row.itemId
                             ? "!bg-amber-50 hover:!bg-amber-50 ring-2 ring-inset ring-amber-400"
-                            : ""
-                    }
+                            : "";
+                    }}
                     emptyText="등록된 자재가 없습니다."
                     pagination={
                         rows.length > pageSize
