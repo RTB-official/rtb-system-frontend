@@ -23,3 +23,6 @@ dist-ssr
 *.sln
 *.sw?
 .env
+
+# 공구·자재 캡처 스크립트 출력 (scripts/phase*-capture.mjs)
+inventory-phase*-screenshots/
