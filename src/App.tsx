@@ -44,6 +44,7 @@ const PersonalExpensePage = lazy(() => import("./pages/Expense/PersonalExpensePa
 const MemberExpensePage = lazy(() => import("./pages/Expense/MemberExpensePage"));
 const CorporateCardPage = lazy(() => import("./pages/Expense/CorporateCardPage"));
 const MaterialsPage = lazy(() => import("./pages/Materials/MaterialsPage"));
+const MaterialNotifySettingsPage = lazy(() => import("./pages/Materials/MaterialNotifySettingsPage"));
 const MaterialPurchasePage = lazy(() => import("./pages/Materials/MaterialPurchasePage"));
 // 미리 받아 둔 화면은 기다림 화면 없이 그린다(materialStatusPageLoader 설명)
 const MaterialStatusPage = lazy(lazyMaterialStatusPage);
@@ -125,6 +126,7 @@ function App() {
                 <Route path="/expense/member" element={<MemberExpensePage />} />
                 <Route path="/expense/corporate-card" element={<CorporateCardPage />} />
                 <Route path="/materials/create" element={<MaterialPurchasePage />} />
+                <Route path="/materials/notifications" element={<MaterialNotifySettingsPage />} />
                 <Route path="/materials/status" element={<MaterialStatusPage />} />
                 <Route
                     path="/materials/status/factory"

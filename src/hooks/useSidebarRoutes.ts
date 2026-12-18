@@ -34,7 +34,8 @@ export function useSidebarRoutes() {
         isMatch(PATHS.materialsStatus) || isMatch(PATHS.materialsTransferHistory);
     const isMaterialsRoute =
         (!!matchPath({ path: PATHS.materialsList, end: true }, location.pathname) ||
-            isMatch(PATHS.materialsCreate)) &&
+            isMatch(PATHS.materialsCreate) ||
+            isMatch(PATHS.materialsNotifications)) &&
         !isMaterialsStatusRoute;
 
     const isInvoiceRoute = isMatch(PATHS.invoice);
