@@ -19,9 +19,6 @@ import { IconCategory, IconLocation, IconPlus } from "../../components/icons/Ico
 import { useToast } from "../../components/ui/ToastProvider";
 import { useAuth } from "../../store/auth";
 import {
-    fetchInventoryCategories,
-    fetchInventoryItems,
-    fetchInventoryLocations,
     filterInventoryItems,
     flattenInventoryCategories,
     isInventoryUncategorizedCategory,
@@ -52,6 +49,12 @@ import {
 } from "./inventory/transfer/transferEndpoints";
 import { useInventoryTransferCart } from "./inventory/transfer/useInventoryTransferCart";
 import { readWindowFixture } from "./inventory/transfer/inventoryTransferFixture";
+import {
+    fetchMaterialStatusData,
+    takePrefetchedMaterialStatusData,
+} from "./materialStatusData";
+import { readMaterialStatusCache, writeMaterialStatusCache } from "./materialStatusCache";
+import { useLeaveConfirm } from "./useLeaveConfirm";
 import type { InventoryItemDetail, InventoryStock } from "../../lib/inventoryApi";
 import {
     confirmInventoryTransfer,
@@ -80,6 +83,8 @@ export default function MaterialStatusPage() {
 function ScopedMaterialStatus() {
     const { profile, user } = useAuth();
     const isAdmin = profile?.role === "admin";
+    /** 새로고침 · 뒤로가기 전에 묻는다 */
+    const leaveConfirm = useLeaveConfirm();
     const isMobile = useIsMobile();
     const [sidebarOpen, setSidebarOpen] = useSidebarOpen();
     useEffect(() => {
@@ -102,11 +107,24 @@ function ScopedMaterialStatus() {
     const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
     const [selectedLocationId, setSelectedLocationId] = useState<string | null>(null);
 
-    const [categories, setCategories] = useState<InventoryCategory[]>([]);
-    const [allLocations, setAllLocations] = useState<InventoryLocation[]>([]);
+    /** 이 브라우저에 남겨 둔 마지막 목록 — 있으면 서버 응답 전에 먼저 보여 준다 */
+    const [initialCache] = useState(() =>
+        readWindowFixture() ? null : readMaterialStatusCache(user?.id ?? "")
+    );
+    const [categories, setCategories] = useState<InventoryCategory[]>(
+        () => initialCache?.categories ?? []
+    );
+    const [allLocations, setAllLocations] = useState<InventoryLocation[]>(
+        () => initialCache?.locations ?? []
+    );
     /** 공장·작업팀 통합 자재 (서버에서 1번만 받음). 필터는 아래 items에서 화면 계산 */
-    const [allItems, setAllItems] = useState<InventoryItemListRow[]>([]);
+    const [allItems, setAllItems] = useState<InventoryItemListRow[]>(
+        () => initialCache?.items ?? []
+    );
     const [loading, setLoading] = useState(true);
+    /** 보이는 목록이 남겨 둔 예전 목록인지(새 목록을 아직 못 받음) */
+    const [showingCached, setShowingCached] = useState(() => !!initialCache);
+    const [refreshFailed, setRefreshFailed] = useState(false);
     const [createMode, setCreateMode] = useState(false);
     const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
     const [selectedStockId, setSelectedStockId] = useState<string | null>(null);
@@ -296,43 +314,49 @@ function ScopedMaterialStatus() {
         return () => window.clearTimeout(timer);
     }, [search]);
 
-    const loadMasters = useCallback(async () => {
-        const fixture = readWindowFixture();
-        if (fixture) {
-            setCategories(fixture.categories);
-            setAllLocations(fixture.locations);
-            return;
-        }
-        const [nextCategories, nextLocations] = await Promise.all([
-            // 사진 주소는 받지 않는다 — 사진은 화면에 보일 때 받는다(InventorySignedImage)
-            fetchInventoryCategories({ force: true, signImages: false }),
-            fetchInventoryLocations(),
-        ]);
-        setCategories(nextCategories);
-        setAllLocations(nextLocations);
-    }, []);
+    const userId = user?.id ?? "";
 
-    const loadItems = useCallback(async () => {
-        setLoading(true);
-        try {
-            const fixture = readWindowFixture();
-            if (fixture) {
-                setAllItems(fixture.items);
-                return;
+    /**
+     * 자재 · 카테고리 · 보관 위치를 한 번에 받는다(동시에, 사진 주소 없이).
+     * 처음에는 앱이 켜질 때 미리 보낸 요청(main.tsx)을 이어받는다.
+     * 실패해도 지금 보이는 목록은 지우지 않는다 — 「최신 목록을 불러오지 못했습니다」를 띄운다.
+     */
+    const loadAll = useCallback(
+        async (opts: { initial?: boolean; silent?: boolean } = {}): Promise<boolean> => {
+            setLoading(true);
+            try {
+                const fixture = readWindowFixture();
+                if (fixture) {
+                    setCategories(fixture.categories);
+                    setAllLocations(fixture.locations);
+                    setAllItems(fixture.items);
+                    return true;
+                }
+                const data = await ((opts.initial ? takePrefetchedMaterialStatusData(userId) : null) ??
+                    fetchMaterialStatusData());
+                setCategories(data.categories);
+                setAllLocations(data.locations);
+                setAllItems(data.items);
+                setShowingCached(false);
+                setRefreshFailed(false);
+                // 다음에 열 때 바로 보여 줄 목록. 화면을 먼저 그리고 저장한다
+                window.setTimeout(() => writeMaterialStatusCache(userId, data), 0);
+                return true;
+            } catch (error) {
+                console.error(error);
+                setRefreshFailed(true);
+                if (!opts.silent) {
+                    showError(
+                        error instanceof Error ? error.message : "목록을 불러오지 못했습니다."
+                    );
+                }
+                return false;
+            } finally {
+                setLoading(false);
             }
-            // 카테고리를 먼저 기다리지 않는다 — fetchInventoryItems 가 자재 조회와 카테고리 조회를
-            // 동시에 보낸다(카테고리는 loadMasters 가 이미 보낸 요청에 합쳐짐).
-            // 사진 주소도 기다리지 않는다 — 목록부터 그리고 사진은 보일 때 받는다.
-            const nextItems = await fetchInventoryItems({}, { signImages: false });
-            setAllItems(nextItems);
-        } catch (error) {
-            console.error(error);
-            setAllItems([]);
-            showError(error instanceof Error ? error.message : "목록을 불러오지 못했습니다.");
-        } finally {
-            setLoading(false);
-        }
-    }, [showError]);
+        },
+        [showError, userId]
+    );
 
     useEffect(() => {
         filterPinnedRef.current = filterPinned;
@@ -443,16 +467,12 @@ function ScopedMaterialStatus() {
         onSearchChange: setSearch,
     };
 
+    const loadedOnceRef = useRef(false);
     useEffect(() => {
-        loadMasters().catch((error) => {
-            console.error(error);
-            showError(error instanceof Error ? error.message : "기준 정보를 불러오지 못했습니다.");
-        });
-    }, [loadMasters, showError, listVersion]);
-
-    useEffect(() => {
-        loadItems();
-    }, [loadItems, listVersion]);
+        const initial = !loadedOnceRef.current;
+        loadedOnceRef.current = true;
+        void loadAll({ initial });
+    }, [loadAll, listVersion]);
 
     useEffect(() => {
         if (
@@ -739,6 +759,30 @@ function ScopedMaterialStatus() {
                                         />
                                     </div>
 
+                                    {showingCached && (loading || refreshFailed) ? (
+                                        <div
+                                            role="status"
+                                            className={`-mt-1 text-[13px] ${
+                                                refreshFailed ? "text-red-500" : "text-gray-400"
+                                            }`}
+                                        >
+                                            {refreshFailed ? (
+                                                <>
+                                                    최신 목록을 불러오지 못했습니다. 이전에 받은 목록입니다.{" "}
+                                                    <button
+                                                        type="button"
+                                                        className="underline"
+                                                        onClick={() => void loadAll()}
+                                                    >
+                                                        다시 불러오기
+                                                    </button>
+                                                </>
+                                            ) : (
+                                                "최신 목록 확인 중"
+                                            )}
+                                        </div>
+                                    ) : null}
+
                                     {loading && items.length === 0 ? (
                                         <div className="rounded-2xl border border-gray-200 px-4 py-16 text-center text-gray-400">
                                             불러오는 중...
@@ -759,8 +803,7 @@ function ScopedMaterialStatus() {
                                             canManage
                                             onEditMasters={() => setMasterManageKind("category")}
                                             onCategoriesChanged={() => {
-                                                void loadMasters();
-                                                void loadItems();
+                                                void loadAll();
                                             }}
                                         />
                                     )}
@@ -896,7 +939,7 @@ function ScopedMaterialStatus() {
                         setMobileCartOpen(false);
                         try {
                             // refresh() 를 더 부르면 같은 목록을 한 번 더 받는다
-                            await Promise.all([loadItems(), loadMasters()]);
+                            if (!(await loadAll({ silent: true }))) throw new Error("reload");
                         } catch {
                             showError(
                                 "이동은 완료되었습니다. 목록 새로고침에 실패했습니다. 중복 이동하지 말고 새로고침해 주세요."
@@ -953,6 +996,20 @@ function ScopedMaterialStatus() {
                     onCancelClick={() => setMobileCartOpen(false)}
                 />
             ) : null}
+
+            <ConfirmDialog
+                isOpen={leaveConfirm.open}
+                onClose={leaveConfirm.stay}
+                onConfirm={leaveConfirm.leave}
+                title={leaveConfirm.kind === "reload" ? "새로고침" : "페이지 나가기"}
+                message={
+                    leaveConfirm.kind === "reload"
+                        ? "재고 현황을 새로고침하시겠습니까?"
+                        : "재고 현황에서 나가시겠습니까?"
+                }
+                confirmText={leaveConfirm.kind === "reload" ? "새로고침" : "나가기"}
+                cancelText="머무르기"
+            />
 
             <ConfirmDialog
                 isOpen={transfer.exitConfirmOpen}
