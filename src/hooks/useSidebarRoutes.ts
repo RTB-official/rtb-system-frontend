@@ -30,7 +30,8 @@ export function useSidebarRoutes() {
         isMatch(PATHS.tbmCreate) ||
         !!matchPath({ path: "/tbm/:id", end: false }, location.pathname);
     const isExpenseRoute = isMatch(PATHS.expenseTeam) || isMatch(PATHS.expensePersonal);
-    const isMaterialsStatusRoute = isMatch(PATHS.materialsStatus);
+    const isMaterialsStatusRoute =
+        isMatch(PATHS.materialsStatus) || isMatch(PATHS.materialsTransferHistory);
     const isMaterialsRoute =
         (!!matchPath({ path: PATHS.materialsList, end: true }, location.pathname) ||
             isMatch(PATHS.materialsCreate)) &&

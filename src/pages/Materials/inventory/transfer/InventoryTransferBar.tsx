@@ -12,7 +12,7 @@ interface InventoryTransferBarProps {
     enabled: boolean;
     locked?: boolean;
     onToggle: (next: boolean) => void;
-    /** 모바일: ON일 때 바에 출발지 표시 */
+    /** 모바일: 토글 숨김·출발지만 표시 (위치이동 상시 ON) */
     mobileFrom?: boolean;
     locations?: InventoryLocation[];
     from?: TransferEndpoint | null;
@@ -32,6 +32,35 @@ export default function InventoryTransferBar({
         value: o.value,
         label: o.label,
     }));
+
+    if (mobileFrom) {
+        return (
+            <div
+                data-testid="inventory-transfer-bar"
+                className="flex flex-wrap items-center gap-2 rounded-xl border border-sky-100 bg-sky-50 px-3 py-2.5 sm:gap-3 sm:px-4"
+            >
+                <div className="flex items-center gap-2 text-sky-800">
+                    <ArrowLeftRight className="h-4 w-4 shrink-0" aria-hidden />
+                    <span className="text-sm font-semibold whitespace-nowrap">자재 위치이동</span>
+                </div>
+                {onFromChange ? (
+                    <div className="flex w-full min-w-0 items-center gap-2 sm:ml-auto sm:w-auto sm:max-w-[16rem]">
+                        <span className="shrink-0 text-[11px] font-semibold text-sky-700">출발</span>
+                        <Select
+                            disabled={locked}
+                            value={from ? encodeTransferEndpoint(from) : ""}
+                            onChange={(value) => onFromChange(decodeTransferEndpoint(value))}
+                            options={[{ value: "", label: "출발지 선택" }, ...fromOptions]}
+                            size="sm"
+                            fullWidth
+                            className="min-w-0 flex-1"
+                            aria-label="출발지"
+                        />
+                    </div>
+                ) : null}
+            </div>
+        );
+    }
 
     return (
         <div
@@ -69,32 +98,13 @@ export default function InventoryTransferBar({
                 >
                     {enabled ? "ON" : "OFF"}
                 </span>
-                {!mobileFrom ? (
-                    <>
-                        <div className="hidden h-5 w-px bg-sky-200 sm:block" aria-hidden />
-                        <p className="min-w-0 flex-1 text-sm text-sky-900/80">
-                            {enabled
-                                ? "목록에서 이동할 품목을 선택하세요"
-                                : "위치이동을 켜면 목록에서 품목을 담을 수 있습니다"}
-                        </p>
-                    </>
-                ) : null}
+                <div className="hidden h-5 w-px bg-sky-200 sm:block" aria-hidden />
+                <p className="min-w-0 flex-1 text-sm text-sky-900/80">
+                    {enabled
+                        ? "목록에서 이동할 품목을 선택하세요"
+                        : "위치이동을 켜면 목록에서 품목을 담을 수 있습니다"}
+                </p>
             </div>
-            {mobileFrom && enabled && onFromChange ? (
-                <div className="flex w-full min-w-0 items-center gap-2 sm:ml-auto sm:w-auto sm:max-w-[16rem]">
-                    <span className="shrink-0 text-[11px] font-semibold text-sky-700">출발</span>
-                    <Select
-                        disabled={locked}
-                        value={from ? encodeTransferEndpoint(from) : ""}
-                        onChange={(value) => onFromChange(decodeTransferEndpoint(value))}
-                        options={[{ value: "", label: "출발지 선택" }, ...fromOptions]}
-                        size="sm"
-                        fullWidth
-                        className="min-w-0 flex-1"
-                        aria-label="출발지"
-                    />
-                </div>
-            ) : null}
         </div>
     );
 }

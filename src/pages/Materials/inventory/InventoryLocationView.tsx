@@ -15,6 +15,8 @@ interface InventoryLocationViewProps {
     selectedLocationId: string | null;
     onSelectLocation: (locationId: string | null) => void;
     onSelectItem: (itemId: string, stockId: string | null, event?: MouseEvent) => void;
+    /** 있으면 행 본문 클릭 시 상세, 체크박스는 onSelectItem(이동 선택) */
+    onOpenItem?: (itemId: string, stockId: string | null) => void;
     canManage?: boolean;
     onEditMasters?: () => void;
     highlightItemId?: string | null;
@@ -37,6 +39,7 @@ export default function InventoryLocationView({
     selectedLocationId,
     onSelectLocation,
     onSelectItem,
+    onOpenItem,
     canManage = false,
     onEditMasters,
     highlightItemId = null,
@@ -318,6 +321,9 @@ export default function InventoryLocationView({
                                     <table className="w-full text-sm">
                                         <thead>
                                             <tr className="text-left text-gray-500 border-b border-gray-100">
+                                                {selectionMode && onOpenItem ? (
+                                                    <th className="w-10 px-3 py-2.5 font-medium" />
+                                                ) : null}
                                                 <th className="px-4 py-2.5 font-medium">사진</th>
                                                 <th className="px-4 py-2.5 font-medium">자재명</th>
                                                 <th className="px-4 py-2.5 font-medium">규격</th>
@@ -342,7 +348,7 @@ export default function InventoryLocationView({
                                                     selectionMode &&
                                                     !!row.stockId &&
                                                     selectedStockIds?.has(row.stockId);
-                                                const disabled =
+                                                const disabledSelect =
                                                     selectionMode && row.quantity <= 0;
                                                 return (
                                                     <tr
@@ -356,9 +362,13 @@ export default function InventoryLocationView({
                                                                 : highlighted
                                                                   ? "bg-amber-50 ring-2 ring-inset ring-amber-400"
                                                                   : "hover:bg-gray-50"
-                                                        } ${disabled ? "opacity-50" : ""}`}
+                                                        } ${disabledSelect && !onOpenItem ? "opacity-50" : ""}`}
                                                         onClick={(e) => {
-                                                            if (disabled) return;
+                                                            if (onOpenItem) {
+                                                                onOpenItem(row.item.id, row.stockId);
+                                                                return;
+                                                            }
+                                                            if (disabledSelect) return;
                                                             onSelectItem(
                                                                 row.item.id,
                                                                 row.stockId,
@@ -366,6 +376,36 @@ export default function InventoryLocationView({
                                                             );
                                                         }}
                                                     >
+                                                        {selectionMode && onOpenItem ? (
+                                                            <td className="px-3 py-2.5">
+                                                                <button
+                                                                    type="button"
+                                                                    aria-label={
+                                                                        selected
+                                                                            ? "이동 선택 해제"
+                                                                            : "이동 선택"
+                                                                    }
+                                                                    aria-pressed={!!selected}
+                                                                    disabled={disabledSelect}
+                                                                    onClick={(e) => {
+                                                                        e.stopPropagation();
+                                                                        if (disabledSelect) return;
+                                                                        onSelectItem(
+                                                                            row.item.id,
+                                                                            row.stockId,
+                                                                            e
+                                                                        );
+                                                                    }}
+                                                                    className={`flex h-5 w-5 items-center justify-center rounded border text-[10px] disabled:opacity-40 ${
+                                                                        selected
+                                                                            ? "border-sky-500 bg-sky-500 text-white"
+                                                                            : "border-gray-300 bg-white"
+                                                                    }`}
+                                                                >
+                                                                    {selected ? "✓" : ""}
+                                                                </button>
+                                                            </td>
+                                                        ) : null}
                                                         <td className="px-4 py-2.5">
                                                             {row.item.thumbUrl ? (
                                                                 <InventorySignedImage

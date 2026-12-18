@@ -645,21 +645,22 @@ export default function InventoryItemSidePanel({
                 aria-hidden={!isOpen}
                 tabIndex={isOpen ? 0 : -1}
                 onClick={() => {
-                    if (
-                        saving ||
-                        editing ||
-                        isCreate ||
-                        pickingFileRef.current ||
-                        !isOpen
-                    ) {
-                        return;
-                    }
+                    if (saving || pickingFileRef.current || !isOpen) return;
                     // 모바일 스택: 3단 → 2단 → 1단 순으로 닫기
                     if (categoryManageOpen) {
                         if (categoryManageRef.current?.popStack()) return;
                         setCategoryManageOpen(false);
                         return;
                     }
+                    // 자재 등록: 바깥 영역 클릭 시 닫기
+                    if (isCreate) {
+                        revokePreviews(form);
+                        setForm(emptyForm());
+                        onClose();
+                        return;
+                    }
+                    // 기존 품목 편집 중에는 실수 닫기 방지
+                    if (editing) return;
                     onClose();
                 }}
             />

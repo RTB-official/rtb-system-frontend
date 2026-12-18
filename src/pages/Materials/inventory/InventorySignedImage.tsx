@@ -11,6 +11,8 @@ interface InventorySignedImageProps {
     alt?: string;
     className?: string;
     loading?: "lazy" | "eager";
+    /** 재서명 복구도 실패한 뒤 호출 */
+    onLoadError?: () => void;
 }
 
 /**
@@ -22,11 +24,19 @@ export default function InventorySignedImage({
     alt = "",
     className = "",
     loading = "lazy",
+    onLoadError,
 }: InventorySignedImageProps) {
     const [currentSrc, setCurrentSrc] = useState<string | null>(src ?? null);
     const [hidden, setHidden] = useState(false);
     const retriesRef = useRef(0);
     const resigningRef = useRef(false);
+    const onLoadErrorRef = useRef(onLoadError);
+    onLoadErrorRef.current = onLoadError;
+
+    const fail = () => {
+        setHidden(true);
+        onLoadErrorRef.current?.();
+    };
 
     useEffect(() => {
         setCurrentSrc(src ?? null);
@@ -39,7 +49,9 @@ export default function InventorySignedImage({
             void refreshSignedStorageUrl(storagePath)
                 .then((next) => {
                     if (next) setCurrentSrc(next);
+                    else fail();
                 })
+                .catch(() => fail())
                 .finally(() => {
                     resigningRef.current = false;
                 });
@@ -57,13 +69,13 @@ export default function InventorySignedImage({
             className={className}
             onError={() => {
                 if (resigningRef.current || retriesRef.current >= 2) {
-                    setHidden(true);
+                    fail();
                     return;
                 }
                 const path =
                     storagePath || storagePathFromSignedUrl(currentSrc);
                 if (!path) {
-                    setHidden(true);
+                    fail();
                     return;
                 }
                 resigningRef.current = true;
@@ -73,10 +85,10 @@ export default function InventorySignedImage({
                         if (next && next !== currentSrc) {
                             setCurrentSrc(next);
                         } else {
-                            setHidden(true);
+                            fail();
                         }
                     })
-                    .catch(() => setHidden(true))
+                    .catch(() => fail())
                     .finally(() => {
                         resigningRef.current = false;
                     });

@@ -46,7 +46,11 @@ export function writeAmbiguousSnapshot(snapshot: AmbiguousTransferSnapshot): voi
     const raw = JSON.stringify({
         ...snapshot,
         // Signed photo URLs are neither durable nor needed for replay.
-        lines: snapshot.lines.map(line => ({ ...line, thumbUrl: null })),
+        lines: snapshot.lines.map(line => ({
+            ...line,
+            thumbUrl: null,
+            categoryThumbUrl: null,
+        })),
     });
     localStorage.setItem(key, raw);
     if (localStorage.getItem(key) !== raw) {

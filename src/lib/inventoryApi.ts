@@ -2795,7 +2795,7 @@ function mapTransferResult(data: Record<string, unknown>): InventoryTransferResu
     };
 }
 
-/** 3·4차 장바구니 확정용. 담기 단계에서는 호출하지 않는다. */
+/** 3·4차 바구니 확정용. 담기 단계에서는 호출하지 않는다. */
 export async function confirmInventoryTransfer(input: {
     requestId: string;
     transferType: InventoryTransferType;

@@ -15,6 +15,8 @@ interface InventoryListViewProps {
     pageSize: number;
     onPageChange: (page: number) => void;
     onSelect: (itemId: string, stockId: string | null, event?: MouseEvent) => void;
+    /** 있으면 본문 클릭 시 상세, 체크박스는 onSelect(이동 선택) */
+    onOpenItem?: (itemId: string, stockId: string | null) => void;
     highlightItemId?: string | null;
     selectionMode?: boolean;
     selectedStockIds?: Set<string>;
@@ -40,40 +42,70 @@ function Thumb({ url, name }: { url: string | null; name: string }) {
 function MobileListRow({
     row,
     onSelect,
+    onOpenItem,
     highlighted,
     selectionMode,
     selected,
 }: {
     row: InventoryItemStockListRow;
     onSelect: (itemId: string, stockId: string | null, event?: MouseEvent) => void;
+    onOpenItem?: (itemId: string, stockId: string | null) => void;
     highlighted?: boolean;
     selectionMode?: boolean;
     selected?: boolean;
 }) {
     const status = inventoryStatusLabel(row.status, row.site);
-    const disabled = selectionMode && row.quantity <= 0;
+    const disabledSelect = selectionMode && row.quantity <= 0;
     return (
-        <button
-            type="button"
+        <div
+            role="button"
+            tabIndex={0}
             data-inventory-item-id={row.itemId}
-            disabled={disabled}
-            onClick={(e) => onSelect(row.itemId, row.stockId, e)}
-            className={`w-full text-left px-3 py-3 flex gap-3 transition-colors disabled:opacity-50 ${
+            onClick={(e) => {
+                if (onOpenItem) {
+                    onOpenItem(row.itemId, row.stockId);
+                    return;
+                }
+                if (disabledSelect) return;
+                onSelect(row.itemId, row.stockId, e);
+            }}
+            onKeyDown={(e) => {
+                if (e.key !== "Enter" && e.key !== " ") return;
+                e.preventDefault();
+                if (onOpenItem) {
+                    onOpenItem(row.itemId, row.stockId);
+                    return;
+                }
+                if (disabledSelect) return;
+                onSelect(row.itemId, row.stockId);
+            }}
+            className={`flex w-full cursor-pointer gap-3 px-3 py-3 text-left transition-colors ${
                 selected
                     ? "bg-sky-50 ring-2 ring-inset ring-sky-400"
                     : highlighted
                       ? "bg-amber-50 ring-2 ring-inset ring-amber-400"
                       : "hover:bg-gray-50 active:bg-gray-50"
-            }`}
+            } ${disabledSelect && !onOpenItem ? "opacity-50" : ""}`}
         >
             {selectionMode ? (
-                <span
-                    className={`mt-1 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
-                        selected ? "border-sky-500 bg-sky-500 text-white" : "border-gray-300 bg-white"
+                <button
+                    type="button"
+                    aria-label={selected ? "이동 선택 해제" : "이동 선택"}
+                    aria-pressed={!!selected}
+                    disabled={disabledSelect}
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        if (disabledSelect) return;
+                        onSelect(row.itemId, row.stockId, e);
+                    }}
+                    className={`mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded border disabled:opacity-40 ${
+                        selected
+                            ? "border-sky-500 bg-sky-500 text-white"
+                            : "border-gray-300 bg-white"
                     }`}
                 >
                     {selected ? "✓" : null}
-                </span>
+                </button>
             ) : null}
             <Thumb url={row.thumbUrl} name={row.name} />
             <div className="min-w-0 flex-1">
@@ -96,7 +128,7 @@ function MobileListRow({
                     {row.locationLabel}
                 </p>
             </div>
-        </button>
+        </div>
     );
 }
 
@@ -107,6 +139,7 @@ export default function InventoryListView({
     pageSize,
     onPageChange,
     onSelect,
+    onOpenItem,
     highlightItemId = null,
     selectionMode = false,
     selectedStockIds,
@@ -116,6 +149,40 @@ export default function InventoryListView({
     const pageRows = rows.slice((safePage - 1) * pageSize, safePage * pageSize);
 
     const columns: TableColumn<InventoryItemStockListRow>[] = [
+        ...(selectionMode && onOpenItem
+            ? ([
+                  {
+                      key: "select",
+                      label: "",
+                      width: "4%",
+                      render: (_, row) => {
+                          const selected =
+                              !!row.stockId && selectedStockIds?.has(row.stockId);
+                          const disabledSelect = row.quantity <= 0;
+                          return (
+                              <button
+                                  type="button"
+                                  aria-label={selected ? "이동 선택 해제" : "이동 선택"}
+                                  aria-pressed={!!selected}
+                                  disabled={disabledSelect}
+                                  onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (disabledSelect) return;
+                                      onSelect(row.itemId, row.stockId, e);
+                                  }}
+                                  className={`flex h-5 w-5 items-center justify-center rounded border text-[10px] disabled:opacity-40 ${
+                                      selected
+                                          ? "border-sky-500 bg-sky-500 text-white"
+                                          : "border-gray-300 bg-white"
+                                  }`}
+                              >
+                                  {selected ? "✓" : ""}
+                              </button>
+                          );
+                      },
+                  },
+              ] as TableColumn<InventoryItemStockListRow>[])
+            : []),
         {
             key: "thumb",
             label: "사진",
@@ -209,34 +276,60 @@ export default function InventoryListView({
                                 selectionMode &&
                                 !!row.stockId &&
                                 selectedStockIds?.has(row.stockId);
-                            const disabled = selectionMode && row.quantity <= 0;
+                            const disabledSelect = selectionMode && row.quantity <= 0;
                             return (
-                                <button
+                                <div
                                     key={row.rowKey}
-                                    type="button"
+                                    role="button"
+                                    tabIndex={0}
                                     data-inventory-item-id={row.itemId}
-                                    disabled={disabled}
-                                    onClick={(e) => onSelect(row.itemId, row.stockId, e)}
-                                    className={`text-left rounded-2xl border p-3 md:p-4 transition disabled:opacity-50 ${
+                                    onClick={(e) => {
+                                        if (onOpenItem) {
+                                            onOpenItem(row.itemId, row.stockId);
+                                            return;
+                                        }
+                                        if (disabledSelect) return;
+                                        onSelect(row.itemId, row.stockId, e);
+                                    }}
+                                    onKeyDown={(e) => {
+                                        if (e.key !== "Enter" && e.key !== " ") return;
+                                        e.preventDefault();
+                                        if (onOpenItem) {
+                                            onOpenItem(row.itemId, row.stockId);
+                                            return;
+                                        }
+                                        if (disabledSelect) return;
+                                        onSelect(row.itemId, row.stockId);
+                                    }}
+                                    className={`cursor-pointer rounded-2xl border p-3 text-left transition md:p-4 ${
                                         selected
                                             ? "border-sky-500 bg-sky-50 ring-2 ring-sky-300"
                                             : highlighted
                                               ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
                                               : "border-gray-200 bg-white hover:border-gray-300 hover:shadow-sm"
-                                    }`}
+                                    } ${disabledSelect && !onOpenItem ? "opacity-50" : ""}`}
                                 >
                                     <div className="flex items-start justify-between gap-2 mb-3">
                                         <div className="flex items-center gap-2">
                                             {selectionMode ? (
-                                                <span
-                                                    className={`flex h-4 w-4 items-center justify-center rounded border text-[10px] ${
+                                                <button
+                                                    type="button"
+                                                    aria-label={selected ? "이동 선택 해제" : "이동 선택"}
+                                                    aria-pressed={!!selected}
+                                                    disabled={disabledSelect}
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        if (disabledSelect) return;
+                                                        onSelect(row.itemId, row.stockId, e);
+                                                    }}
+                                                    className={`flex h-5 w-5 items-center justify-center rounded border text-[10px] disabled:opacity-40 ${
                                                         selected
                                                             ? "border-sky-500 bg-sky-500 text-white"
                                                             : "border-gray-300"
                                                     }`}
                                                 >
                                                     {selected ? "✓" : ""}
-                                                </span>
+                                                </button>
                                             ) : null}
                                         <Chip color="gray-500" variant="solid" size="sm">
                                             {row.categoryName || "미분류"}
@@ -273,7 +366,7 @@ export default function InventoryListView({
                                     <p className="mt-1 text-xs text-gray-500 truncate">
                                         {row.locationLabel}
                                     </p>
-                                </button>
+                                </div>
                             );
                         })}
                     </div>
@@ -296,6 +389,7 @@ export default function InventoryListView({
                             key={row.rowKey}
                             row={row}
                             onSelect={onSelect}
+                            onOpenItem={onOpenItem}
                             highlighted={highlightItemId === row.itemId}
                             selectionMode={selectionMode}
                             selected={
@@ -311,7 +405,11 @@ export default function InventoryListView({
                     columns={columns}
                     data={pageRows}
                     rowKey="rowKey"
-                    onRowClick={(row) => onSelect(row.itemId, row.stockId)}
+                    onRowClick={(row) =>
+                        onOpenItem
+                            ? onOpenItem(row.itemId, row.stockId)
+                            : onSelect(row.itemId, row.stockId)
+                    }
                     rowClassName={(row) => {
                         const selected =
                             selectionMode &&

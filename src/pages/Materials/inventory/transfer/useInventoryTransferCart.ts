@@ -5,7 +5,9 @@ import {
     inferInventoryTransferType,
     inventoryLocationTeamRoot,
     inventoryStockRef,
+    resolveInventoryCategoryImageUrl,
     returnInventoryTransfer,
+    type InventoryCategory,
     type InventoryItemDetail,
     type InventoryItemListRow,
     type InventoryLocation,
@@ -15,6 +17,8 @@ import {
     type InventoryTransferScope,
 } from "../../../../lib/inventoryApi";
 import {
+    deriveFromEndpointFromLines,
+    encodeTransferEndpoint,
     endpointSite,
     formatStockLocationLabel,
     resolveDestination,
@@ -37,7 +41,10 @@ export type CartLine = {
     name: string;
     spec: string;
     unit: string;
+    /** 품목 사진(목록에서 카테고리로 이미 대체된 경우 포함) */
     thumbUrl: string | null;
+    /** 카테고리(상위 상속 포함) 생김새. 품목 사진 없을 때·로드 실패 시 사용 */
+    categoryThumbUrl: string | null;
     availableQty: number;
     quantity: number;
     /** 입력 중 표시용. 확정 수량은 quantity */
@@ -172,12 +179,21 @@ export function buildRequestFingerprint(input: {
 export function useInventoryTransferCart(options: {
     locations: InventoryLocation[];
     itemsById: Map<string, InventoryItemListRow>;
+    categories?: InventoryCategory[];
     showError: (message: string) => void;
     showSuccess: (message: string) => void;
     adapters?: TransferCartAdapters;
     persistenceKey: { userKey: string; siteKey: string };
 }) {
-    const { locations, itemsById, showError, showSuccess, adapters, persistenceKey } = options;
+    const {
+        locations,
+        itemsById,
+        categories = [],
+        showError,
+        showSuccess,
+        adapters,
+        persistenceKey,
+    } = options;
     const fetchDetail = adapters?.fetchDetail ?? fetchInventoryItemDetail;
     const confirmFn = adapters?.confirmTransfer ?? confirmInventoryTransfer;
     const returnFn = adapters?.returnTransfer ?? returnInventoryTransfer;
@@ -390,6 +406,10 @@ export function useInventoryTransferCart(options: {
                     ? locations.find((l) => l.id === stock.locationId)?.site
                     : item.site) ??
                 item.site;
+            const categoryThumbUrl = resolveInventoryCategoryImageUrl(
+                categories,
+                item.categoryId
+            );
             return {
                 key: cartKey(item.id, stock.id),
                 itemId: item.id,
@@ -399,6 +419,7 @@ export function useInventoryTransferCart(options: {
                 spec: item.spec,
                 unit: item.unit,
                 thumbUrl: item.thumbUrl,
+                categoryThumbUrl,
                 availableQty: stock.quantity,
                 quantity: qty,
                 fromLocationId: stock.locationId,
@@ -407,11 +428,11 @@ export function useInventoryTransferCart(options: {
                 fromLabel: formatStockLocationLabel(stock, item.site, locations),
             };
         },
-        [locations]
+        [categories, locations]
     );
 
     const addStock = useCallback(
-        async (itemId: string, stockId: string) => {
+        async (itemId: string, stockId: string, quantity?: number) => {
             if (guardAmbiguousMutation()) return;
             if (addingStockIds.current.has(stockId)) return;
             const gen = generationRef.current;
@@ -438,6 +459,17 @@ export function useInventoryTransferCart(options: {
                 if (!line) {
                     showError("이동 수량을 확인할 수 없습니다.");
                     return;
+                }
+                if (quantity != null && Number.isFinite(quantity) && quantity > 0) {
+                    const isEa = line.unit.toUpperCase() === "EA";
+                    let next = Math.min(quantity, line.availableQty);
+                    if (isEa) next = Math.floor(next);
+                    if (!(next > 0)) {
+                        showError("이동 수량을 확인할 수 없습니다.");
+                        return;
+                    }
+                    line.quantity = next;
+                    line.qtyText = String(next);
                 }
                 if (gen !== generationRef.current || !enabled) return;
                 setLines((prev) => {
@@ -555,20 +587,23 @@ export function useInventoryTransferCart(options: {
     );
 
     const routeError = useMemo(() => {
-        if (!from || !to) return "출발지와 도착지를 선택해 주세요.";
+        if (!to) return lines.length > 0 ? "도착지를 선택해 주세요." : null;
         const dest = resolveDestination(to);
         if (!dest) return "도착지는 실제 위치를 선택해 주세요.";
-        if (lines.length === 0) return "이동할 품목을 선택해 주세요.";
+        if (lines.length === 0) return null;
         if (lines.some((l) => l.error || (l.qtyText != null && parseQty(l.qtyText, l.unit) == null))) {
             return "이동 수량을 확인해 주세요.";
         }
-        if (!linesMatchFrom(from, lines)) {
-            return "장바구니 품목이 현재 출발지 범위와 맞지 않습니다.";
+        const sites = new Set(lines.map((l) => l.fromSite));
+        if (sites.size > 1) {
+            return "출발 사이트가 다른 재고는 한 번에 이동할 수 없습니다. 사이트별로 나눠 이동해 주세요.";
         }
         const toSite = endpointSite(to, locations);
+        let transferType: ReturnType<typeof inferInventoryTransferType> | null = null;
         for (const line of lines) {
+            let nextType: ReturnType<typeof inferInventoryTransferType>;
             try {
-                inferInventoryTransferType(
+                nextType = inferInventoryTransferType(
                     line.fromSite,
                     toSite,
                     inventoryLocationTeamRoot(locations, line.fromLocationId),
@@ -577,6 +612,10 @@ export function useInventoryTransferCart(options: {
             } catch {
                 return "지원하지 않는 이동 경로입니다.";
             }
+            if (transferType && transferType !== nextType) {
+                return "서로 다른 이동 유형이 섞여 있어 한 번에 처리할 수 없습니다. 같은 유형끼리 나눠 이동해 주세요.";
+            }
+            transferType = nextType;
             if (
                 line.fromLocationId === dest.locationId &&
                 line.fromSlotCode.trim() === toSlotCode.trim()
@@ -584,10 +623,16 @@ export function useInventoryTransferCart(options: {
                 return "같은 위치와 슬롯으로는 이동할 수 없습니다.";
             }
         }
-        const sites = new Set(lines.map((l) => l.fromSite));
-        if (sites.size > 1) return "출발 사이트가 다른 재고는 한 번에 이동할 수 없습니다.";
+        const derivedFrom = deriveFromEndpointFromLines(lines, locations);
+        if (
+            derivedFrom &&
+            encodeTransferEndpoint(derivedFrom) === encodeTransferEndpoint(to) &&
+            !toSlotCode.trim()
+        ) {
+            return "출발지와 도착지가 같습니다.";
+        }
         return null;
-    }, [from, to, toSlotCode, lines, locations, linesMatchFrom]);
+    }, [to, toSlotCode, lines, locations]);
 
     const canSubmit = !!userKey && (!routeError || resultAmbiguous) && !submitting && lines.length > 0;
 
@@ -758,24 +803,6 @@ export function useInventoryTransferCart(options: {
                     message: "보유 수량이 없어 최신 재고를 적용할 수 없습니다.",
                 };
             }
-            if (from && !linesMatchFrom(from, [line])) {
-                setLines((prev) =>
-                    prev.map((l) =>
-                        l.key === key
-                            ? {
-                                  ...l,
-                                  pendingRevision: undefined,
-                                  error:
-                                      "출발 위치가 변경되어 적용할 수 없습니다. 품목을 다시 선택해 주세요.",
-                              }
-                            : l
-                    )
-                );
-                return {
-                    ok: false,
-                    message: "출발지가 맞지 않아 최신 재고를 적용할 수 없습니다.",
-                };
-            }
             const qtyClamped = line.quantity > line.availableQty;
             setLines((prev) =>
                 prev.map((l) =>
@@ -794,7 +821,7 @@ export function useInventoryTransferCart(options: {
             );
             return { ok: true, qtyClamped };
         },
-        [from, lines, linesMatchFrom]
+        [lines]
     );
 
     type Draft = Pick<AmbiguousTransferSnapshot, "from" | "to" | "lines" | "memo" | "toSlotCode">;
@@ -838,7 +865,7 @@ export function useInventoryTransferCart(options: {
             return null;
         }
         if (!saved && !linesMatchFrom(from, lines)) {
-            showError("장바구니 품목이 현재 출발지 범위와 맞지 않습니다.");
+            showError("바구니 품목이 현재 출발지 범위와 맞지 않습니다.");
             return null;
         }
         const fingerprint = buildRequestFingerprint(draft);
@@ -962,7 +989,13 @@ export function useInventoryTransferCart(options: {
     }
 
     function submit() {
-        return canSubmit ? send({ from, to, toSlotCode, memo, lines }, false) : null;
+        if (!canSubmit || !to) return null;
+        const derivedFrom = deriveFromEndpointFromLines(lines, locations) ?? from;
+        if (!derivedFrom) {
+            showError("출발지를 확인할 수 없습니다. 품목을 다시 선택해 주세요.");
+            return null;
+        }
+        return send({ from: derivedFrom, to, toSlotCode, memo, lines }, false);
     }
 
     async function submitSingle(item: InventoryItemDetail, stock: InventoryStock,

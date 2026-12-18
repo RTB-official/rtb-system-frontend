@@ -41,8 +41,13 @@ async function launchBrowser(chromium) {
 }
 
 async function waitReady(page) {
-    await page.waitForSelector('[data-testid="inventory-transfer-bar"]', { timeout: 60000 });
-    await page.waitForFunction(() => (document.body?.innerText || "").includes("공구"));
+    await page.waitForFunction(() => (document.body?.innerText || "").includes("공구"), null, {
+        timeout: 60000,
+    });
+    await page.waitForSelector(
+        '[data-testid="inventory-transfer-fab"], [data-testid="inventory-transfer-cart"]',
+        { timeout: 60000 }
+    );
 }
 
 async function newContext(browser, options) {
@@ -56,13 +61,18 @@ async function newContext(browser, options) {
 async function selectItem(page, itemId) {
     const el = page.locator(`[data-inventory-item-id="${itemId}"]`).first();
     await el.scrollIntoViewIfNeeded();
-    await el.click();
+    const check = el.getByRole("button", { name: /이동 선택/ });
+    if (await check.count()) await check.click();
+    else await el.click();
     await page.waitForTimeout(180);
 }
 
 async function enableTransfer(page) {
-    await page.getByRole("switch", { name: "자재 위치이동" }).click();
-    await page.waitForSelector('[data-testid="inventory-transfer-fab"]');
+    // 위치이동 상시 ON — FAB(모바일) 또는 PC 카트 대기
+    await page.waitForSelector(
+        '[data-testid="inventory-transfer-fab"], [data-testid="inventory-transfer-cart"]',
+        { timeout: 30000 }
+    );
 }
 
 async function openPanel(page) {
@@ -70,11 +80,28 @@ async function openPanel(page) {
     await page.waitForSelector('[data-testid="inventory-transfer-mobile-panel"][aria-hidden="false"]');
 }
 
+async function setFrom(page, value = IDS.shelf) {
+    const cart = page.getByTestId("inventory-transfer-cart");
+    if (await cart.count()) {
+        await cart.locator("select").first().selectOption(value);
+        return;
+    }
+    await openPanel(page);
+    const panel = page.getByTestId("inventory-transfer-mobile-panel");
+    await panel.locator("select").first().selectOption(value);
+    await panel.getByLabel("닫기").click();
+    await page.waitForFunction(() => {
+        const el = document.querySelector('[data-testid="inventory-transfer-mobile-panel"]');
+        return !el || el.getAttribute("aria-hidden") === "true";
+    });
+}
+
 async function setTo(page) {
-    await page
-        .locator('[data-testid="inventory-transfer-mobile-panel"] select')
-        .nth(1)
-        .selectOption(IDS.team);
+    const panel = page.getByTestId("inventory-transfer-mobile-panel");
+    if ((await panel.getAttribute("aria-hidden")) !== "false") {
+        await openPanel(page);
+    }
+    await panel.locator("select").nth(1).selectOption(IDS.team);
 }
 
 describe("phase4-fix string-contract (소스 검사)", () => {
@@ -220,7 +247,7 @@ describe("phase4-fix behavior (Playwright)", () => {
         await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
         await waitReady(page);
         await enableTransfer(page);
-        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
+        await setFrom(page);
         await selectItem(page, IDS.torque);
 
         const original = await page.evaluate(() => {
@@ -276,7 +303,7 @@ describe("phase4-fix behavior (Playwright)", () => {
         await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
         await waitReady(page);
         await enableTransfer(page);
-        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
+        await setFrom(page);
         await selectItem(page, IDS.sp17);
         await openPanel(page);
         await setTo(page);
@@ -335,7 +362,7 @@ describe("phase4-fix behavior (Playwright)", () => {
             };
         });
         await enableTransfer(page);
-        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
+        await setFrom(page);
         await selectItem(page, IDS.torque);
         await openPanel(page);
         await setTo(page);
@@ -374,7 +401,7 @@ describe("phase4-fix behavior (Playwright)", () => {
             };
         });
         await enableTransfer(page);
-        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
+        await setFrom(page);
         await selectItem(page, IDS.torque);
         await openPanel(page);
         await setTo(page);
@@ -472,7 +499,7 @@ describe("phase4-fix behavior (Playwright)", () => {
             };
         });
         await enableTransfer(page);
-        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
+        await setFrom(page);
         await selectItem(page, IDS.torque);
         await openPanel(page);
         await setTo(page);
@@ -524,7 +551,7 @@ describe("phase4-fix behavior (Playwright)", () => {
         await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
         await waitReady(page);
         await enableTransfer(page);
-        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
+        await setFrom(page);
         await selectItem(page, IDS.torque);
         await openPanel(page);
         await setTo(page);
@@ -576,7 +603,7 @@ describe("phase4-fix behavior (Playwright)", () => {
         await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
         await waitReady(page);
         await enableTransfer(page);
-        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
+        await setFrom(page);
         await selectItem(page, IDS.torque);
         await openPanel(page);
         await setTo(page);
@@ -596,13 +623,11 @@ describe("phase4-fix behavior (Playwright)", () => {
         await page.waitForFunction(() => !history.state?.rtbTransferCart);
         await openPanel(page);
         await page.getByTestId("inventory-transfer-mobile-panel").getByRole("button", {name:"취소"}).tap();
-        await page.getByText("위치이동 종료", {exact:true}).waitFor();
-        await page.goBack();
-        await page.locator('[data-base-modal="true"]').waitFor({state:"detached"});
-        await page.getByTestId("inventory-transfer-mobile-panel").getByRole("button", {name:"취소"}).tap();
-        await page.locator('[data-base-modal="true"]').getByRole("button", {name:"종료",exact:true}).tap();
-        await page.waitForFunction(() => !history.state?.rtbTransferCart);
-        assert.equal(await page.getByTestId("inventory-transfer-fab").count(), 0);
+        await page.waitForFunction(() => {
+            const el = document.querySelector('[data-testid="inventory-transfer-mobile-panel"]');
+            return !el || el.getAttribute("aria-hidden") === "true";
+        });
+        assert.ok(await page.getByTestId("inventory-transfer-fab").count() > 0);
         await ctx.close();
     });
 
@@ -612,7 +637,7 @@ describe("phase4-fix behavior (Playwright)", () => {
         const page = await ctx.newPage();
         await page.goto(URL);
         await waitReady(page);
-        await page.getByRole("switch").click();
+        await enableTransfer(page);
         const cart = page.getByTestId("inventory-transfer-cart");
         await cart.locator("select").first().selectOption(IDS.shelf);
         await cart.locator("select").last().selectOption("location:fix-shelf-b02");
@@ -676,7 +701,7 @@ describe("phase4-fix behavior (Playwright)", () => {
         await page.goto(URL, { waitUntil: "networkidle", timeout: 90000 });
         await waitReady(page);
         await enableTransfer(page);
-        await page.locator('[data-testid="inventory-transfer-bar"] select').selectOption(IDS.shelf);
+        await setFrom(page);
         await selectItem(page, IDS.torque);
 
         for (const w of [360, 390, 430]) {

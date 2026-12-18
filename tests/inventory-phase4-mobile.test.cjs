@@ -96,9 +96,10 @@ describe("phase4 source files (string contract)", () => {
             "src/pages/Materials/inventory/transfer/InventoryTransferMobilePanel.tsx",
             "utf8"
         );
-        assert.match(panel, /100dvh/);
+        assert.match(panel, /92dvh|100dvh/);
         assert.match(panel, /safe-area/);
         assert.match(panel, /createPortal/);
+        assert.match(panel, /inventory-transfer-sheet-handle/);
 
         const item = readFileSync(
             "src/pages/Materials/inventory/transfer/InventoryTransferCartItem.tsx",

@@ -72,8 +72,8 @@ export function useSidebarMenuItems(
 
     const materialsStatusSubMenuItems = useMemo<MenuItem[]>(
         () => [
-            { label: "공장", to: PATHS.materialsStatusFactory },
-            { label: "작업팀", to: PATHS.materialsStatusWorkteam },
+            { label: "재고 현황", to: PATHS.materialsStatus },
+            { label: "이동 이력", to: PATHS.materialsTransferHistory },
         ],
         []
     );

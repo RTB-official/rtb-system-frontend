@@ -32,13 +32,15 @@ interface InventoryCategoryViewProps {
     selectedCategoryId: string | null;
     onSelectCategory: (categoryId: string | null) => void;
     onSelectItem: (itemId: string, stockId: string | null, event?: MouseEvent | KeyboardEvent) => void;
+    /** 있으면 카드 본문 클릭 시 상세, 체크박스는 onSelectItem(이동 선택) */
+    onOpenItem?: (itemId: string, stockId: string | null) => void;
     /** list=라벨에만 사진 + 가로 목록, card=기존 카드 그리드 */
     viewMode?: "list" | "card";
     canManage?: boolean;
     onEditMasters?: () => void;
     onCategoriesChanged?: () => void;
     highlightItemId?: string | null;
-    /** 위치이동 장바구니 선택 모드 */
+    /** 위치이동 바구니 선택 모드 */
     selectionMode?: boolean;
     selectedStockIds?: Set<string>;
 }
@@ -319,22 +321,57 @@ function CategoryPathHeading({ pathLabel }: { pathLabel: string }) {
     );
 }
 
-function SelectionCheck({ checked }: { checked: boolean }) {
+function SelectionCheck({
+    checked,
+    disabled,
+    onToggle,
+}: {
+    checked: boolean;
+    disabled?: boolean;
+    onToggle?: (event: MouseEvent | KeyboardEvent) => void;
+}) {
+    if (!onToggle) {
+        return (
+            <span
+                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                    checked
+                        ? "border-sky-500 bg-sky-500 text-white"
+                        : "border-gray-300 bg-white"
+                }`}
+                aria-hidden
+            >
+                {checked ? (
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+                        <polyline points="20 6 9 17 4 12" />
+                    </svg>
+                ) : null}
+            </span>
+        );
+    }
     return (
-        <span
-            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+        <button
+            type="button"
+            aria-label={checked ? "이동 선택 해제" : "이동 선택"}
+            aria-pressed={checked}
+            disabled={disabled}
+            onClick={(e) => {
+                e.stopPropagation();
+                if (disabled) return;
+                onToggle(e);
+            }}
+            onKeyDown={(e) => e.stopPropagation()}
+            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border ${
                 checked
                     ? "border-sky-500 bg-sky-500 text-white"
                     : "border-gray-300 bg-white"
-            }`}
-            aria-hidden
+            } disabled:opacity-40`}
         >
             {checked ? (
                 <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
                     <polyline points="20 6 9 17 4 12" />
                 </svg>
             ) : null}
-        </span>
+        </button>
     );
 }
 
@@ -345,6 +382,7 @@ export default function InventoryCategoryView({
     selectedCategoryId,
     onSelectCategory,
     onSelectItem,
+    onOpenItem,
     viewMode = "list",
     canManage = false,
     onEditMasters,
@@ -394,11 +432,15 @@ export default function InventoryCategoryView({
 
     const sidebarRootCategories = useMemo(() => {
         const roots = childrenByParentId.get(null) ?? [];
-        return roots.filter(
+        const filtered = roots.filter(
             (c) =>
                 !isInventoryUncategorizedCategory(c) ||
                 c.id === uncategorized?.id
         );
+        // 미분류는 사이드바 맨 아래
+        const normal = filtered.filter((c) => !isInventoryUncategorizedCategory(c));
+        const unc = filtered.filter((c) => isInventoryUncategorizedCategory(c));
+        return [...normal, ...unc];
     }, [childrenByParentId, uncategorized?.id]);
 
     useEffect(() => {
@@ -549,7 +591,7 @@ export default function InventoryCategoryView({
 
     return (
         <div className="flex flex-col gap-4 md:gap-6 lg:flex-row">
-            <aside className="hidden shrink-0 self-start rounded-2xl border border-gray-200 bg-white p-3 md:block lg:w-64">
+            <aside className="sticky top-4 z-10 hidden max-h-[calc(100dvh-6rem)] shrink-0 self-start overflow-y-auto rounded-2xl border border-gray-200 bg-white p-3 md:block lg:w-64">
                 <div className="flex items-center justify-between gap-2 px-2 py-1.5">
                     <p className="text-xs font-medium text-gray-400">카테고리</p>
                     {canManage && (
@@ -683,37 +725,35 @@ export default function InventoryCategoryView({
                                                 );
                                             const disabledSelect =
                                                 selectionMode && card.quantity <= 0;
+                                            const openOrSelect = (
+                                                e: MouseEvent | KeyboardEvent
+                                            ) => {
+                                                if (onOpenItem) {
+                                                    onOpenItem(card.itemId, card.stockId);
+                                                    return;
+                                                }
+                                                if (disabledSelect) return;
+                                                onSelectItem(card.itemId, card.stockId, e);
+                                            };
                                             return (
                                                 <div
                                                     key={card.key}
                                                     role="button"
-                                                    tabIndex={disabledSelect ? -1 : 0}
+                                                    tabIndex={0}
                                                     data-inventory-item-id={
                                                         card.itemId
                                                     }
                                                     data-inventory-stock-id={
                                                         card.stockId ?? undefined
                                                     }
-                                                    onClick={(e) => {
-                                                        if (disabledSelect) return;
-                                                        onSelectItem(
-                                                            card.itemId,
-                                                            card.stockId,
-                                                            e
-                                                        );
-                                                    }}
+                                                    onClick={openOrSelect}
                                                     onKeyDown={(e) => {
                                                         if (
                                                             e.key === "Enter" ||
                                                             e.key === " "
                                                         ) {
                                                             e.preventDefault();
-                                                            if (disabledSelect) return;
-                                                            onSelectItem(
-                                                                card.itemId,
-                                                                card.stockId,
-                                                                e
-                                                            );
+                                                            openOrSelect(e);
                                                         }
                                                     }}
                                                     className={`flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left transition-colors sm:gap-2 sm:px-2.5 ${
@@ -722,10 +762,23 @@ export default function InventoryCategoryView({
                                                             : highlighted
                                                               ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
                                                               : "border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50"
-                                                    } ${disabledSelect ? "cursor-not-allowed opacity-50" : ""}`}
+                                                    } ${disabledSelect && !onOpenItem ? "cursor-not-allowed opacity-50" : ""}`}
                                                 >
                                                     {selectionMode ? (
-                                                        <SelectionCheck checked={!!selected} />
+                                                        <SelectionCheck
+                                                            checked={!!selected}
+                                                            disabled={disabledSelect}
+                                                            onToggle={
+                                                                onOpenItem
+                                                                    ? (e) =>
+                                                                          onSelectItem(
+                                                                              card.itemId,
+                                                                              card.stockId,
+                                                                              e
+                                                                          )
+                                                                    : undefined
+                                                            }
+                                                        />
                                                     ) : null}
                                                     <div className="min-w-0 flex-1 overflow-hidden">
                                                         {showName ? (
@@ -805,37 +858,35 @@ export default function InventoryCategoryView({
                                                 );
                                             const disabledSelect =
                                                 selectionMode && card.quantity <= 0;
+                                            const openOrSelect = (
+                                                e: MouseEvent | KeyboardEvent
+                                            ) => {
+                                                if (onOpenItem) {
+                                                    onOpenItem(card.itemId, card.stockId);
+                                                    return;
+                                                }
+                                                if (disabledSelect) return;
+                                                onSelectItem(card.itemId, card.stockId, e);
+                                            };
                                             return (
                                                 <div
                                                     key={card.key}
                                                     role="button"
-                                                    tabIndex={disabledSelect ? -1 : 0}
+                                                    tabIndex={0}
                                                     data-inventory-item-id={
                                                         card.itemId
                                                     }
                                                     data-inventory-stock-id={
                                                         card.stockId ?? undefined
                                                     }
-                                                    onClick={(e) => {
-                                                        if (disabledSelect) return;
-                                                        onSelectItem(
-                                                            card.itemId,
-                                                            card.stockId,
-                                                            e
-                                                        );
-                                                    }}
+                                                    onClick={openOrSelect}
                                                     onKeyDown={(e) => {
                                                         if (
                                                             e.key === "Enter" ||
                                                             e.key === " "
                                                         ) {
                                                             e.preventDefault();
-                                                            if (disabledSelect) return;
-                                                            onSelectItem(
-                                                                card.itemId,
-                                                                card.stockId,
-                                                                e
-                                                            );
+                                                            openOrSelect(e);
                                                         }
                                                     }}
                                                     className={`flex cursor-pointer flex-col rounded-xl border p-3 text-left transition-all duration-150 ${
@@ -844,11 +895,24 @@ export default function InventoryCategoryView({
                                                             : highlighted
                                                               ? "border-amber-400 ring-2 ring-amber-300 bg-amber-50"
                                                               : "border-gray-200 bg-white hover:-translate-y-0.5 hover:border-gray-300 hover:bg-gray-50 hover:shadow-md active:translate-y-0 active:shadow-sm"
-                                                    } ${disabledSelect ? "cursor-not-allowed opacity-50" : ""}`}
+                                                    } ${disabledSelect && !onOpenItem ? "cursor-not-allowed opacity-50" : ""}`}
                                                 >
                                                     <div className="flex items-center gap-2 sm:gap-3">
                                                         {selectionMode ? (
-                                                            <SelectionCheck checked={!!selected} />
+                                                            <SelectionCheck
+                                                                checked={!!selected}
+                                                                disabled={disabledSelect}
+                                                                onToggle={
+                                                                    onOpenItem
+                                                                        ? (e) =>
+                                                                              onSelectItem(
+                                                                                  card.itemId,
+                                                                                  card.stockId,
+                                                                                  e
+                                                                              )
+                                                                        : undefined
+                                                                }
+                                                            />
                                                         ) : null}
                                                         <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-100 sm:h-12 sm:w-12">
                                                             {card.thumbUrl ? (

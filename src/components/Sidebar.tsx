@@ -862,10 +862,10 @@ export default function Sidebar({ onClose, showCloseOnDesktop = false }: Sidebar
                             <div className="-pb-1">
                                 <MenuButton
                                     icon={<IconTools className="w-5 h-5 md:w-6 md:h-6" />}
-                                    label="공구·자재현황"
+                                    label="공구·자재 관리"
                                     isActive={materialsStatusActive}
                                     onClick={() =>
-                                        go(PATHS.materialsStatusFactory, "MATERIALS_STATUS")
+                                        go(PATHS.materialsStatus, "MATERIALS_STATUS")
                                     }
                                 />
                                 <SubMenu
