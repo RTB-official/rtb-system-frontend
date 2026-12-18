@@ -38,13 +38,18 @@ export default function InventoryTransferCartItem({
     }, [line.thumbUrl, categoryThumbUrl]);
 
     const primaryUrl = line.thumbUrl;
-    const usePrimary = !!primaryUrl && !primaryFailed;
+    const primaryPath = line.thumbPath ?? null;
+    const categoryThumbPath = line.categoryThumbPath ?? null;
+    // 주소가 없어도 저장 경로가 있으면 사진 부품이 보일 때 받아 온다
+    const usePrimary = !!(primaryUrl || primaryPath) && !primaryFailed;
     const useCategory =
         !usePrimary &&
-        !!categoryThumbUrl &&
-        categoryThumbUrl !== primaryUrl &&
+        !!(categoryThumbUrl || categoryThumbPath) &&
+        (categoryThumbUrl ?? categoryThumbPath) !== (primaryUrl ?? primaryPath) &&
         !categoryFailed;
     const imageUrl = usePrimary ? primaryUrl : useCategory ? categoryThumbUrl : null;
+    const imagePath = usePrimary ? primaryPath : useCategory ? categoryThumbPath : null;
+    const imageKey = imageUrl ?? imagePath;
 
     return (
         <div
@@ -69,10 +74,11 @@ export default function InventoryTransferCartItem({
             <div className="flex min-h-[64px] items-center gap-2 pr-6">
                 {/* 좌측: 품목 사진 56×64 */}
                 <div className="flex h-16 w-14 shrink-0 items-center justify-center self-center overflow-hidden rounded-[6px] bg-gray-100">
-                    {imageUrl ? (
+                    {imageKey ? (
                         <InventorySignedImage
-                            key={imageUrl}
+                            key={imageKey}
                             src={imageUrl}
+                            storagePath={imagePath}
                             alt={line.name}
                             className="h-full w-full object-contain"
                             onLoadError={() => {

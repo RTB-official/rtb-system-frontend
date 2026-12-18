@@ -25,6 +25,7 @@ import {
     filterInventoryItems,
     flattenInventoryCategories,
     isInventoryUncategorizedCategory,
+    resolveInventoryCategoryImagePath,
     resolveInventoryCategoryImageUrl,
     type InventoryCategory,
     type InventoryItemListRow,
@@ -303,7 +304,8 @@ function ScopedMaterialStatus() {
             return;
         }
         const [nextCategories, nextLocations] = await Promise.all([
-            fetchInventoryCategories({ force: true }),
+            // 사진 주소는 받지 않는다 — 사진은 화면에 보일 때 받는다(InventorySignedImage)
+            fetchInventoryCategories({ force: true, signImages: false }),
             fetchInventoryLocations(),
         ]);
         setCategories(nextCategories);
@@ -318,11 +320,10 @@ function ScopedMaterialStatus() {
                 setAllItems(fixture.items);
                 return;
             }
-            const nextCategories = await fetchInventoryCategories();
-            const nextItems = await fetchInventoryItems(
-                {},
-                { categories: nextCategories }
-            );
+            // 카테고리를 먼저 기다리지 않는다 — fetchInventoryItems 가 자재 조회와 카테고리 조회를
+            // 동시에 보낸다(카테고리는 loadMasters 가 이미 보낸 요청에 합쳐짐).
+            // 사진 주소도 기다리지 않는다 — 목록부터 그리고 사진은 보일 때 받는다.
+            const nextItems = await fetchInventoryItems({}, { signImages: false });
             setAllItems(nextItems);
         } catch (error) {
             console.error(error);
@@ -521,6 +522,10 @@ function ScopedMaterialStatus() {
                     thumbUrl: item?.thumbUrl ?? null,
                     categoryThumbUrl: item
                         ? resolveInventoryCategoryImageUrl(categories, item.categoryId)
+                        : null,
+                    thumbPath: item?.thumbPath ?? null,
+                    categoryThumbPath: item
+                        ? resolveInventoryCategoryImagePath(categories, item.categoryId)
                         : null,
                 });
                 return true;
@@ -890,9 +895,8 @@ function ScopedMaterialStatus() {
                     if (result) {
                         setMobileCartOpen(false);
                         try {
-                            await loadItems();
-                            await loadMasters();
-                            refresh();
+                            // refresh() 를 더 부르면 같은 목록을 한 번 더 받는다
+                            await Promise.all([loadItems(), loadMasters()]);
                         } catch {
                             showError(
                                 "이동은 완료되었습니다. 목록 새로고침에 실패했습니다. 중복 이동하지 말고 새로고침해 주세요."

@@ -15,6 +15,9 @@ export type TransferQtyPick = {
     fromLabel: string;
     thumbUrl: string | null;
     categoryThumbUrl: string | null;
+    /** 주소가 없을 때 보일 때 받을 저장 경로 */
+    thumbPath?: string | null;
+    categoryThumbPath?: string | null;
 };
 
 interface InventoryTransferQtyModalProps {
@@ -50,13 +53,18 @@ export default function InventoryTransferQtyModal({
 
     const primaryUrl = pick?.thumbUrl ?? null;
     const categoryThumbUrl = pick?.categoryThumbUrl ?? null;
-    const usePrimary = !!primaryUrl && !primaryFailed;
+    const primaryPath = pick?.thumbPath ?? null;
+    const categoryThumbPath = pick?.categoryThumbPath ?? null;
+    // 주소가 없어도 저장 경로가 있으면 사진 부품이 보일 때 받아 온다
+    const usePrimary = !!(primaryUrl || primaryPath) && !primaryFailed;
     const useCategory =
         !usePrimary &&
-        !!categoryThumbUrl &&
-        categoryThumbUrl !== primaryUrl &&
+        !!(categoryThumbUrl || categoryThumbPath) &&
+        (categoryThumbUrl ?? categoryThumbPath) !== (primaryUrl ?? primaryPath) &&
         !categoryFailed;
     const imageUrl = usePrimary ? primaryUrl : useCategory ? categoryThumbUrl : null;
+    const imagePath = usePrimary ? primaryPath : useCategory ? categoryThumbPath : null;
+    const imageKey = imageUrl ?? imagePath;
 
     return (
         <BaseModal
@@ -65,10 +73,11 @@ export default function InventoryTransferQtyModal({
             title={
                 <div className="flex min-w-0 items-start gap-3 pr-1">
                     <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gray-100">
-                        {imageUrl ? (
+                        {imageKey ? (
                             <InventorySignedImage
-                                key={imageUrl}
+                                key={imageKey}
                                 src={imageUrl}
+                                storagePath={imagePath}
                                 alt={pick?.name ?? ""}
                                 className="h-full w-full object-contain"
                                 onLoadError={() => {

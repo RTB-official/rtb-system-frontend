@@ -28,6 +28,7 @@ import {
     type InventoryCategoryFormHashtag,
 } from "../../../lib/inventoryApi";
 import CategoryAppearanceImageBox from "./CategoryAppearanceImageBox";
+import { useSignedInventoryUrl } from "./InventorySignedImage";
 import SidePanelBreadcrumb, { type SidePanelCrumb } from "./SidePanelBreadcrumb";
 
 function normalizeHashtagInput(value: string) {
@@ -199,6 +200,11 @@ export default function InventoryCategoryFieldsSidePanel({
               sourceCategoryId: null,
               sourceCategoryName: null,
           };
+    // 재고 현황은 카테고리를 사진 주소 없이 받는다 → 이 칸에서 저장 경로로 받아 온다
+    const appearanceImagePath = appearanceImage.sourceCategoryId
+        ? categories.find((row) => row.id === appearanceImage.sourceCategoryId)?.imagePath ?? null
+        : null;
+    const appearanceSigned = useSignedInventoryUrl(appearanceImage.url, appearanceImagePath);
 
     if (open && category && loadedForId !== category.id) {
         setLoadedForId(category.id);
@@ -871,7 +877,8 @@ export default function InventoryCategoryFieldsSidePanel({
             <div className="flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-5">
                 {/* 생김새 사진 */}
                 <CategoryAppearanceImageBox
-                    imageUrl={appearanceImage.url}
+                    imageUrl={appearanceSigned.url}
+                    imageLoading={appearanceSigned.loading}
                     alt={`${category?.name ?? "카테고리"} 생김새`}
                     subtitle={
                         appearanceImage.inherited && appearanceImage.sourceCategoryName

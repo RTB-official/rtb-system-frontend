@@ -96,6 +96,7 @@ type CategoryCard = {
     unit: string;
     quantity: number;
     thumbUrl: string | null;
+    thumbPath: string | null;
     locationBadges: LocationBadge[];
     /** 수량 다음 입력란 숫자 (작을수록 앞) */
     sortNumber: number | null;
@@ -157,6 +158,7 @@ function buildCategoryCards(
                     unit: item.unit,
                     quantity: 0,
                     thumbUrl: item.thumbUrl,
+                    thumbPath: item.thumbPath ?? null,
                     locationBadges: [],
                     sortNumber: parseInventorySpecSortNumber(item.spec || ""),
                     badgeMap: new Map(),
@@ -246,26 +248,34 @@ function AutoFitText({
     minPx?: number;
 }) {
     const ref = useRef<HTMLParagraphElement>(null);
+    const textRef = useRef<HTMLSpanElement>(null);
     const [fontPx, setFontPx] = useState(maxPx);
 
     useLayoutEffect(() => {
         const el = ref.current;
-        if (!el) return;
+        const textEl = textRef.current;
+        if (!el || !textEl) return;
 
+        // 글자 폭은 글자 크기에 비례한다 → 한 번만 재고 비율로 계산한다.
+        // (0.5px 씩 줄이며 매번 재면 카드마다 레이아웃을 수십 번 다시 계산해 목록이 수 초 멈췄다)
+        // 칸 폭이 아니라 글자(span) 폭을 재야, 줄어든 뒤 칸이 넓어졌을 때 다시 키울 수 있다.
         const fit = () => {
+            const available = el.clientWidth;
+            if (available <= 0) return; // 숨겨졌거나 폭이 0 이면 잴 수 없다
+            const current = parseFloat(el.style.fontSize) || maxPx;
+            const naturalWidth =
+                (textEl.getBoundingClientRect().width * maxPx) / current;
             let size = maxPx;
-            el.style.fontSize = `${size}px`;
-            while (size > minPx && el.scrollWidth > el.clientWidth + 0.5) {
-                size -= 0.5;
-                el.style.fontSize = `${size}px`;
+            if (naturalWidth > available - 0.5) {
+                size = Math.floor(((available - 0.5) / naturalWidth) * maxPx * 2) / 2;
+                size = Math.max(minPx, Math.min(maxPx, size));
             }
-            setFontPx(size);
+            setFontPx((prev) => (prev === size ? prev : size));
         };
 
         fit();
         const ro = new ResizeObserver(fit);
         ro.observe(el);
-        if (el.parentElement) ro.observe(el.parentElement);
         return () => ro.disconnect();
     }, [text, maxPx, minPx]);
 
@@ -276,7 +286,7 @@ function AutoFitText({
             className={`whitespace-nowrap ${className}`}
             style={{ fontSize: fontPx }}
         >
-            {text}
+            <span ref={textRef}>{text}</span>
         </p>
     );
 }
@@ -915,10 +925,13 @@ export default function InventoryCategoryView({
                                                             />
                                                         ) : null}
                                                         <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-100 sm:h-12 sm:w-12">
-                                                            {card.thumbUrl ? (
+                                                            {card.thumbUrl || card.thumbPath ? (
                                                                 <InventorySignedImage
                                                                     src={
                                                                         card.thumbUrl
+                                                                    }
+                                                                    storagePath={
+                                                                        card.thumbPath
                                                                     }
                                                                     alt={
                                                                         card.name

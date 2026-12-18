@@ -20,6 +20,8 @@ function pickFirstImage(files: File[]): File | null {
 
 interface CategoryAppearanceImageBoxProps {
     imageUrl: string | null;
+    /** 사진은 있는데 보기 주소를 받는 중 — 「등록된 사진이 없습니다」를 띄우지 않는다 */
+    imageLoading?: boolean;
     alt: string;
     /** 관리 권한 — false면 보기만 */
     canEdit?: boolean;
@@ -34,6 +36,7 @@ interface CategoryAppearanceImageBoxProps {
 /** 카테고리 생김새 사진: 클릭·드래그·Ctrl+V (보고서 영수증 칸과 동일 패턴) */
 export default function CategoryAppearanceImageBox({
     imageUrl,
+    imageLoading = false,
     alt,
     canEdit = false,
     disabled = false,
@@ -157,6 +160,8 @@ export default function CategoryAppearanceImageBox({
                         alt={alt}
                         className="h-full w-full object-contain pointer-events-none"
                     />
+                ) : imageLoading ? (
+                    <div className="h-full w-full pointer-events-none" aria-busy="true" />
                 ) : (
                     <div className="h-full w-full flex flex-col items-center justify-center gap-1 px-3 text-sm text-gray-400 pointer-events-none">
                         <span>
