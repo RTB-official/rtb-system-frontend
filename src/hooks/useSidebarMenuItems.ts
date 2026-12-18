@@ -15,7 +15,7 @@ export function useSidebarMenuItems(
     stablePermissions: UserPermissions,
     isReportEditRoute: boolean,
     location: ReturnType<typeof useLocation>,
-    /** 공무팀 법인카드 내역 메뉴: 공무팀 admin 만 (utils/corporateCard) */
+    /** 공무팀 admin 인지 (utils/corporateCard). 법인카드 내역 · 자재 알림 관리 메뉴를 이 사람에게만 보인다 */
     showCorporateCard = false
 ) {
     const scheduleSubMenuItems = useMemo<MenuItem[]>(() => {
@@ -62,13 +62,14 @@ export function useSidebarMenuItems(
         return [];
     }, [stablePermissions.isCEO, stablePermissions.isAdmin, stablePermissions.isStaff, showCorporateCard]);
 
-    const materialsSubMenuItems = useMemo<MenuItem[]>(
-        () => [
+    const materialsSubMenuItems = useMemo<MenuItem[]>(() => {
+        const items: MenuItem[] = [
             { label: "목록", to: PATHS.materialsList },
             { label: "등록", to: PATHS.materialsCreate },
-        ],
-        []
-    );
+        ];
+        if (showCorporateCard) items.push({ label: "알림 관리", to: PATHS.materialsNotifications });
+        return items;
+    }, [showCorporateCard]);
 
     const materialsStatusSubMenuItems = useMemo<MenuItem[]>(
         () => [

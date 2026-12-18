@@ -21,6 +21,8 @@ export const PATHS = {
     expenseCorporateCard: "/expense/corporate-card",
     materialsList: "/materials",
     materialsCreate: "/materials/create",
+    /** 자재(구매·가공) > 알림 관리 (공무팀 admin 만) */
+    materialsNotifications: "/materials/notifications",
     /** 공구·자재 관리 > 재고 현황 (공장·작업팀 통합) */
     materialsStatus: "/materials/status",
     /** 공구·자재 관리 > 이동 이력 */
