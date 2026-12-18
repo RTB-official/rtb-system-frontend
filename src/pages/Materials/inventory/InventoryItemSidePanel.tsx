@@ -27,6 +27,7 @@ import {
     normalizeInventoryActiveButtonIds,
     resolveInventoryCategoryFormButtonGroups,
     resolveInventoryCategoryFormFields,
+    resolveInventoryCategoryImagePath,
     resolveInventoryCategoryImageUrl,
     saveInventoryItemEdits,
     type InventoryCategory,
@@ -41,6 +42,7 @@ import InventoryItemForm, {
     type InventoryItemFormValues,
 } from "./InventoryItemForm";
 import InventoryLocationMovePopover from "./InventoryLocationMovePopover";
+import { useSignedInventoryUrl } from "./InventorySignedImage";
 import InventoryMasterManageSidePanel, {
     type InventoryMasterManageHandle,
 } from "./InventoryMasterManageSidePanel";
@@ -630,9 +632,12 @@ export default function InventoryItemSidePanel({
         detailCategory,
         categories
     );
-    const categoryFallbackImageUrl = detail
-        ? resolveInventoryCategoryImageUrl(categories, detail.categoryId)
-        : null;
+    // 재고 현황은 카테고리를 사진 주소 없이 받는다 → 주소가 없으면 저장 경로로 받아 온다
+    const categoryFallback = useSignedInventoryUrl(
+        detail ? resolveInventoryCategoryImageUrl(categories, detail.categoryId) : null,
+        detail ? resolveInventoryCategoryImagePath(categories, detail.categoryId) : null
+    );
+    const categoryFallbackImageUrl = categoryFallback.url;
 
     return createPortal(
         <>
@@ -854,6 +859,8 @@ export default function InventoryItemSidePanel({
                                         </div>
                                     ))}
                                 </div>
+                            ) : categoryFallback.loading ? (
+                                <div className="w-full aspect-[4/3] rounded-xl bg-gray-50" aria-busy="true" />
                             ) : categoryFallbackImageUrl ? (
                                 <div className="rounded-xl bg-gray-50 overflow-hidden">
                                     <img

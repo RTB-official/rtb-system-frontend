@@ -291,13 +291,14 @@ export default function DatePicker({
                 className="w-full"
             />
 
-            {/* 달력 팝업: 사이드패널 transform/overflow에 잘리지 않도록 body에 포털 */}
+            {/* 달력 팝업: 사이드패널 transform/overflow에 잘리지 않도록 body에 포털.
+                body 로 나왔으므로 모달(BaseModal z-[10000])·사이드패널(z-[10000])보다 위여야 한다 */}
             {isOpen &&
                 createPortal(
                     <div
                         ref={popupRef}
                         data-datepicker-popup=""
-                        className="fixed z-[9999] bg-white rounded-2xl shadow-2xl border border-gray-200 p-4 min-w-[300px]"
+                        className="fixed z-[10002] bg-white rounded-2xl shadow-2xl border border-gray-200 p-4 min-w-[300px]"
                         style={{
                             top: popupPosition.top,
                             left: popupPosition.left,

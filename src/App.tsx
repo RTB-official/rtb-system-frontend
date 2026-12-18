@@ -5,6 +5,7 @@ import { AuthProvider, useAuth } from "./store/auth";
 import RequireAuth from "./components/RequireAuth";
 import { ToastProvider } from "./components/ui/ToastProvider";
 import PageSkeleton from "./components/common/PageSkeleton";
+import { lazyMaterialStatusPage } from "./pages/Materials/materialStatusPageLoader";
 
 /** 페이지 이동 시 sticky :hover / focus 잔여로 첫 탭이 씹히는 현상 완화 */
 function ClearTouchHoverOnNavigate() {
@@ -44,7 +45,8 @@ const MemberExpensePage = lazy(() => import("./pages/Expense/MemberExpensePage")
 const CorporateCardPage = lazy(() => import("./pages/Expense/CorporateCardPage"));
 const MaterialsPage = lazy(() => import("./pages/Materials/MaterialsPage"));
 const MaterialPurchasePage = lazy(() => import("./pages/Materials/MaterialPurchasePage"));
-const MaterialStatusPage = lazy(() => import("./pages/Materials/MaterialStatusPage"));
+// 미리 받아 둔 화면은 기다림 화면 없이 그린다(materialStatusPageLoader 설명)
+const MaterialStatusPage = lazy(lazyMaterialStatusPage);
 const MaterialTransferHistoryPage = lazy(
   () => import("./pages/Materials/MaterialTransferHistoryPage")
 );

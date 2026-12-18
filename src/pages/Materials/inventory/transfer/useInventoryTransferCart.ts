@@ -5,6 +5,7 @@ import {
     inferInventoryTransferType,
     inventoryLocationTeamRoot,
     inventoryStockRef,
+    resolveInventoryCategoryImagePath,
     resolveInventoryCategoryImageUrl,
     returnInventoryTransfer,
     type InventoryCategory,
@@ -45,6 +46,9 @@ export type CartLine = {
     thumbUrl: string | null;
     /** 카테고리(상위 상속 포함) 생김새. 품목 사진 없을 때·로드 실패 시 사용 */
     categoryThumbUrl: string | null;
+    /** 주소를 미리 받지 않은 목록(재고 현황)에서 온 줄은 저장 경로로 보일 때 받는다 */
+    thumbPath?: string | null;
+    categoryThumbPath?: string | null;
     availableQty: number;
     quantity: number;
     /** 입력 중 표시용. 확정 수량은 quantity */
@@ -420,6 +424,11 @@ export function useInventoryTransferCart(options: {
                 unit: item.unit,
                 thumbUrl: item.thumbUrl,
                 categoryThumbUrl,
+                thumbPath: item.thumbPath ?? null,
+                categoryThumbPath: resolveInventoryCategoryImagePath(
+                    categories,
+                    item.categoryId
+                ),
                 availableQty: stock.quantity,
                 quantity: qty,
                 fromLocationId: stock.locationId,

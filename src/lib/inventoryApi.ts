@@ -543,6 +543,8 @@ export interface InventoryItemListRow {
     primaryLocationLabel: string;
     status: InventoryItemStatus;
     thumbUrl: string | null;
+    /** 자재 첫 사진의 저장 경로. 주소를 미리 받지 않은 목록에서 사진을 볼 때 쓴다 */
+    thumbPath?: string | null;
     stocks: InventoryStock[];
     formData: InventoryItemFormData;
 }
@@ -590,6 +592,16 @@ export function parseInventoryItemFormData(metadata: unknown): InventoryItemForm
               ? String(raw.manufacturer)
               : "";
     return { fieldValues, activeButtonIds, modelName, manufacturer };
+}
+
+/** 자재 사진 없을 때 쓸 카테고리 생김새의 저장 경로 (자신 → 상위 순) */
+export function resolveInventoryCategoryImagePath(
+    categories: InventoryCategory[],
+    categoryId: string | null | undefined
+): string | null {
+    const { sourceCategoryId } = resolveInventoryCategoryImage(categories, categoryId);
+    if (!sourceCategoryId) return null;
+    return categories.find((c) => c.id === sourceCategoryId)?.imagePath ?? null;
 }
 
 /** 자재 사진 없을 때 쓸 카테고리 생김새 URL (자신 → 상위 순) */
@@ -1287,16 +1299,23 @@ async function signPaths(paths: string[]) {
     }
     if (missing.length === 0) return map;
 
-    const failed: string[] = [];
+    // 묶음은 크기만 나누고 요청은 동시에 보낸다 (차례로 보내면 묶음 수만큼 기다림이 늘어난다)
+    const chunks: string[][] = [];
     for (let i = 0; i < missing.length; i += SIGN_CHUNK_SIZE) {
-        const chunk = missing.slice(i, i + SIGN_CHUNK_SIZE);
-        const signed = await signPathsChunk(chunk, now);
+        chunks.push(missing.slice(i, i + SIGN_CHUNK_SIZE));
+    }
+    const signedChunks = await Promise.all(
+        chunks.map((chunk) => signPathsChunk(chunk, now))
+    );
+    const failed: string[] = [];
+    chunks.forEach((chunk, index) => {
+        const signed = signedChunks[index];
         for (const path of chunk) {
             const url = signed.get(path);
             if (url) map.set(path, url);
             else failed.push(path);
         }
-    }
+    });
 
     // 일시 실패 path만 한 번 더 시도
     if (failed.length > 0) {
@@ -1310,6 +1329,42 @@ async function signPaths(paths: string[]) {
     }
 
     return map;
+}
+
+/**
+ * 보기 주소 하나를 요청한다. 짧은 시간 안에 들어온 요청은 모아서 한 번에 받는다
+ * (화면에 보이는 사진마다 따로 보내지 않게). 이미 받은 주소는 바로 돌려준다.
+ */
+const SIGN_BATCH_WAIT_MS = 30;
+const pendingSignRequests = new Map<string, Array<(url: string | null) => void>>();
+let pendingSignTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushPendingSignRequests() {
+    pendingSignTimer = null;
+    const batch = new Map(pendingSignRequests);
+    pendingSignRequests.clear();
+    void signPaths([...batch.keys()])
+        .then((map) => {
+            for (const [path, resolvers] of batch) {
+                const url = map.get(path) ?? null;
+                resolvers.forEach((resolve) => resolve(url));
+            }
+        })
+        .catch(() => {
+            for (const resolvers of batch.values()) resolvers.forEach((resolve) => resolve(null));
+        });
+}
+
+export function requestSignedStorageUrl(path: string): Promise<string | null> {
+    if (!path) return Promise.resolve(null);
+    const cached = signedUrlCache.get(path);
+    if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.url);
+    return new Promise((resolve) => {
+        const resolvers = pendingSignRequests.get(path);
+        if (resolvers) resolvers.push(resolve);
+        else pendingSignRequests.set(path, [resolve]);
+        pendingSignTimer ??= setTimeout(flushPendingSignRequests, SIGN_BATCH_WAIT_MS);
+    });
 }
 
 /** 로드 실패 시 캐시 비우고 서명 URL 재발급 */
@@ -1356,11 +1411,32 @@ export function invalidateInventoryCategoriesCache() {
     categoryInFlight = null;
 }
 
-/** 짧은 캐시 + 동시 요청 합치기 (목록·상세·패널이 동시에 불러도 1번만 조회) */
+/**
+ * 짧은 캐시 + 동시 요청 합치기 (목록·상세·패널이 동시에 불러도 1번만 조회).
+ * 캐시에는 사진 주소 없이 담고, signImages(기본 true)면 돌려주기 전에 사진 주소를 붙인다.
+ * signImages: false 는 사진을 화면에 보일 때 받는 화면(재고 현황)용이다 — imageUrl 이 null 이다.
+ */
 export async function fetchInventoryCategories(
-    options: { force?: boolean } = {}
+    options: { force?: boolean; signImages?: boolean } = {}
 ): Promise<InventoryCategory[]> {
-    if (!options.force) {
+    const categories = await fetchUnsignedInventoryCategories(options.force === true);
+    return options.signImages === false ? categories : signInventoryCategoryImages(categories);
+}
+
+async function signInventoryCategoryImages(
+    categories: InventoryCategory[]
+): Promise<InventoryCategory[]> {
+    const signed = await signPaths(
+        categories.map((row) => row.imagePath).filter((path): path is string => !!path)
+    );
+    return categories.map((row) => ({
+        ...row,
+        imageUrl: row.imagePath ? signed.get(row.imagePath) ?? null : null,
+    }));
+}
+
+async function fetchUnsignedInventoryCategories(force: boolean): Promise<InventoryCategory[]> {
+    if (!force) {
         if (categoryInFlight) return categoryInFlight;
         if (categoryCache && Date.now() - categoryCache.at < CATEGORY_CACHE_MS) {
             return categoryCache.data;
@@ -1411,15 +1487,8 @@ async function fetchInventoryCategoriesFromServer(): Promise<InventoryCategory[]
             systemKey,
         };
     });
-
-    const imagePaths = mapped
-        .map((row) => row.imagePath)
-        .filter((path): path is string => !!path);
-    const signed = await signPaths(imagePaths);
-    return mapped.map((row) => ({
-        ...row,
-        imageUrl: row.imagePath ? signed.get(row.imagePath) ?? null : null,
-    }));
+    // 사진 주소는 여기서 받지 않는다 — fetchInventoryCategories 가 필요할 때만 붙인다
+    return mapped;
 }
 
 export async function createInventoryCategory(
@@ -2036,6 +2105,7 @@ function mapRawItem(row: RawItem, signedByPath: Map<string, string>): InventoryI
         primaryLocationLabel: primary,
         status: finalStatus,
         thumbUrl: thumbPath ? signedByPath.get(thumbPath) ?? null : null,
+        thumbPath,
         stocks,
         formData: parseInventoryItemFormData(row.metadata),
     };
@@ -2335,27 +2405,42 @@ export function mergeInventoryStockListRows(
 
 export async function fetchInventoryItems(
     filters: InventoryListFilters = {},
-    options: { categories?: InventoryCategory[]; locations?: InventoryLocation[] } = {}
+    options: {
+        categories?: InventoryCategory[];
+        locations?: InventoryLocation[];
+        /**
+         * false 면 사진 주소를 받지 않는다(카테고리 사진 포함). thumbUrl 은 null 이고
+         * thumbPath 로 화면에 보일 때 받는다 — 목록이 사진 주소를 기다리지 않게.
+         */
+        signImages?: boolean;
+    } = {}
 ): Promise<InventoryItemListRow[]> {
-    // 자재 조회와 카테고리 조회를 동시에
-    const [rows, categories] = await Promise.all([
-        queryInventoryItemRows(),
-        options.categories ? Promise.resolve(options.categories) : fetchInventoryCategories(),
-    ]);
+    const signImages = options.signImages !== false;
+    // 자재 조회와 카테고리 조회를 동시에. 사진 주소는 자재가 오는 즉시 받기 시작한다
+    // (카테고리 조회는 카테고리 사진 주소까지 받느라 더 오래 걸린다)
+    const rowsPromise = queryInventoryItemRows();
     // 목록 썸네일은 첫 사진만 필요 — 전체 사진을 서명하면 배치 실패·지연이 커짐
-    const photoPaths = [
-        ...new Set(
-            rows
-                .map((row) => {
-                    const photos = [...(row.inventory_item_photos ?? [])].sort(
-                        (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)
-                    );
-                    return photos[0]?.storage_path ?? null;
-                })
-                .filter((path): path is string => !!path)
-        ),
-    ];
-    const signed = await signPaths(photoPaths);
+    const signedPromise = signImages
+        ? rowsPromise.then((rows) =>
+              signPaths(
+                  rows
+                      .map((row) => {
+                          const photos = [...(row.inventory_item_photos ?? [])].sort(
+                              (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)
+                          );
+                          return photos[0]?.storage_path ?? null;
+                      })
+                      .filter((path): path is string => !!path)
+              )
+          )
+        : Promise.resolve(new Map<string, string>());
+    const [rows, categories, signed] = await Promise.all([
+        rowsPromise,
+        options.categories
+            ? Promise.resolve(options.categories)
+            : fetchInventoryCategories({ signImages }),
+        signedPromise,
+    ]);
     const flatCategories = flattenInventoryCategories(categories);
     const flatById = new Map(flatCategories.map((c) => [c.id, c]));
     const items = rows.map((row) => {
@@ -2373,6 +2458,9 @@ export async function fetchInventoryItems(
             thumbUrl:
                 mapped.thumbUrl ||
                 resolveInventoryCategoryImageUrl(categories, mapped.categoryId),
+            thumbPath:
+                mapped.thumbPath ||
+                resolveInventoryCategoryImagePath(categories, mapped.categoryId),
             categoryName: mapped.categoryId
                 ? category?.pathLabel ||
                   getInventoryCategoryPathLabel(categories, mapped.categoryId) ||

@@ -3,6 +3,7 @@ import { createContext, useContext, useCallback, useEffect, useMemo, useState } 
 import { createClient } from "@supabase/supabase-js";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "../lib/supabase"; // ✅ @/lib/supabase → 상대경로
+import { clearMaterialStatusCache } from "../pages/Materials/materialStatusCache";
 
 // ✅ 로그인 전 username 조회용 (auth/session lock 분리)
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
@@ -147,6 +148,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!nextSession?.user?.id) {
         setProfile(null);
       }
+      if (event === "SIGNED_OUT") {
+        // 이 브라우저에 남겨 둔 재고 현황 목록을 지운다
+        clearMaterialStatusCache();
+      }
 
       // ✅ INITIAL_SESSION 포함해서 여기서 로딩 종료
       if (event === "INITIAL_SESSION" || event === "SIGNED_IN" || event === "SIGNED_OUT" || event === "TOKEN_REFRESHED") {
@@ -248,6 +253,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       async signOut() {
         localStorage.removeItem("profile_role");
         localStorage.removeItem("profile_position");
+        clearMaterialStatusCache();
         setProfile(null);
         await supabase.auth.signOut();
       },
