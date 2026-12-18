@@ -4,6 +4,7 @@ import { CalendarEvent } from "../../types";
 import { isVacationEvent, CALENDAR_TAG_ICON_SPACING, CALENDAR_TAG_ICON_SIZES, getDateRangeRole } from "../../utils/calendarUtils";
 import { CELL_PADDING_LEFT, TAG_INNER_PADDING_LEFT } from "../../utils/calendarConstants";
 import { useCalendarTagVisibility } from "../../hooks/useCalendarTagVisibility";
+import type { ScheduleStatusOption } from "../schedule/scheduleStatusOptions";
 
 interface WeekEventSegment {
     event: CalendarEvent;
@@ -62,6 +63,7 @@ interface WeekRowProps {
         shipName: string;
         teamMember: string;
         priorLaneRatios: number[];
+        entryStatus?: ScheduleStatusOption | null;
     }[];
     dayAvailability?: Record<
         string,
@@ -518,6 +520,7 @@ const WeekRow: React.FC<WeekRowProps> = ({
                                       shipName: bar.shipName,
                                       teamMember: bar.teamMember,
                                       priorLaneRatios: bar.priorLaneRatios,
+                                      entryStatus: bar.entryStatus ?? null,
                                   }]
                                 : [];
                         })}

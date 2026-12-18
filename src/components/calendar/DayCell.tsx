@@ -4,6 +4,8 @@ import { IconExclamation } from "../icons/Icons";
 import { CalendarEvent } from "../../types";
 import { CELL_PADDING_LEFT, CELL_PADDING_RIGHT } from "../../utils/calendarConstants";
 import type { DateRangeRole } from "../../utils/calendarUtils";
+import { ScheduleStatusBarTag } from "../schedule/ScheduleStatusBadge";
+import type { ScheduleStatusOption } from "../schedule/scheduleStatusOptions";
 
 interface WeekEventSegment {
     event: CalendarEvent;
@@ -50,6 +52,8 @@ interface DayCellProps {
         teamMember: string;
         priorLaneRatios: number[];
         showLabel?: boolean;
+        /** 출입신청 상태 — 있으면 막대 시작에 아이콘 */
+        entryStatus?: ScheduleStatusOption | null;
     }[];
     scheduleCellHeight?: number;
     dayAvailability?: { leaders: number; members: number; names: string[] };
@@ -102,7 +106,13 @@ function scheduleBarEdgeStyle(
 
 export type DayScheduleHoverInfo = {
     dateKey: string;
-    schedules: { id: string; shipName: string; teamMember: string; color: string }[];
+    schedules: {
+        id: string;
+        shipName: string;
+        teamMember: string;
+        color: string;
+        entryStatus?: ScheduleStatusOption | null;
+    }[];
     anchorEl: HTMLElement;
 };
 
@@ -175,6 +185,7 @@ function stackedScheduleMarks(
         teamMember: string;
         priorLaneRatios: number[];
         showLabel?: boolean;
+        entryStatus?: ScheduleStatusOption | null;
     }[],
     isMobile: boolean,
     cellHeight: number
@@ -348,6 +359,7 @@ const DayCell: React.FC<DayCellProps> = ({
                         shipName: mark.shipName,
                         teamMember: mark.teamMember,
                         color: mark.color,
+                        entryStatus: mark.entryStatus ?? null,
                     })),
                     anchorEl: event.currentTarget,
                 });
@@ -377,15 +389,49 @@ const DayCell: React.FC<DayCellProps> = ({
             }}
         >
             {stackedScheduleMarks(scheduleMarks, isMobile, scheduleCellHeight).map(
-                ({ mark, top, height }) => (
-                    <ScheduleBarMark
-                        key={mark.id}
-                        mark={mark}
-                        top={top}
-                        height={height}
-                        onClick={onScheduleBarClick}
-                    />
-                )
+                ({ mark, top, height }) => {
+                    // 출입신청 아이콘은 막대가 시작하는 칸과, 다음 주로 넘어간 막대의 첫 칸에만
+                    const showEntryStatus =
+                        mark.entryStatus != null &&
+                        (mark.role === "start" ||
+                            mark.role === "single" ||
+                            dayIdx === 0);
+                    return (
+                        <React.Fragment key={mark.id}>
+                            <ScheduleBarMark
+                                mark={mark}
+                                top={top}
+                                height={height}
+                                onClick={onScheduleBarClick}
+                            />
+                            {showEntryStatus && mark.entryStatus ? (
+                                <ScheduleStatusBarTag
+                                    option={mark.entryStatus}
+                                    iconOnly={isMobile}
+                                    className="pointer-events-none absolute z-[3]"
+                                    style={{
+                                        left:
+                                            mark.role === "start" ||
+                                            mark.role === "single"
+                                                ? 8
+                                                : 3,
+                                        top:
+                                            top +
+                                            height / 2 -
+                                            (isMobile ? 8 : 9),
+                                        // 막대가 이 칸에서 끝나면 칸 밖으로 넘치지 않게 줄인다
+                                        maxWidth:
+                                            mark.role === "single" ||
+                                            mark.role === "end" ||
+                                            dayIdx === 6
+                                                ? "calc(100% - 14px)"
+                                                : 168,
+                                    }}
+                                />
+                            ) : null}
+                        </React.Fragment>
+                    );
+                }
             )}
             {rangeRole && rangeRole !== "single" && rangeRole !== "pending" && (
                 <div

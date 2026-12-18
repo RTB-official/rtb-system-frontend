@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import ActionMenu from "../common/ActionMenu";
 import ScheduleStatusBadge from "./ScheduleStatusBadge";
+import ScheduleStatusHistory from "./ScheduleStatusHistory";
 import {
     formatScheduleStatusCellValue,
     getScheduleStatusOptions,
@@ -17,6 +18,11 @@ type ScheduleStatusCellProps = {
     /** false면 뱃지/상세만 표시 (목록) */
     editable?: boolean;
     locked?: boolean;
+    /**
+     * 저장된 판의 줄 위치. 주면 상태 고르기 메뉴 아래에 변경 기록을 보여 준다.
+     * undefined 면 기록 칸 자체를 숨기고(목록 등), null 이면 「기록 없음」(새 줄 · 엑셀 줄).
+     */
+    historySource?: { versionId: string; position: number } | null;
 };
 
 type OpenMenu = "badge" | "detail" | null;
@@ -218,6 +224,7 @@ export default function ScheduleStatusCell({
     onChange,
     editable = true,
     locked = false,
+    historySource,
 }: ScheduleStatusCellProps) {
     const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
     const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
@@ -323,38 +330,46 @@ export default function ScheduleStatusCell({
                     onClose={closeMenus}
                     placement="bottom-right"
                     width="w-72"
-                    estimatedHeight={120}
+                    estimatedHeight={historySource !== undefined ? 280 : 120}
                     showDelete={false}
                     showLogout={false}
                 >
                     <div
-                        className="grid grid-cols-2 gap-1 p-0.5"
                         onMouseDown={(event) => event.stopPropagation()}
                         onClick={(event) => event.stopPropagation()}
                     >
-                        {options.map((option) => {
-                            const selected = option.value === draftStatus;
-                            return (
-                                <button
-                                    key={`${field}-${option.tone}-${option.value || "empty"}`}
-                                    type="button"
-                                    className={`flex min-h-[34px] items-center justify-center rounded-lg px-1 py-1 transition-colors ${
-                                        selected
-                                            ? "bg-gray-100"
-                                            : "hover:bg-gray-50 active:bg-gray-100"
-                                    }`}
-                                    onClick={(event) => {
-                                        event.stopPropagation();
-                                        selectBadge(option.value);
-                                    }}
-                                >
-                                    <ScheduleStatusBadge
-                                        option={option}
-                                        className="w-full"
-                                    />
-                                </button>
-                            );
-                        })}
+                        <div
+                            className="grid grid-cols-2 gap-1 p-0.5"
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onClick={(event) => event.stopPropagation()}
+                        >
+                            {options.map((option) => {
+                                const selected = option.value === draftStatus;
+                                return (
+                                    <button
+                                        key={`${field}-${option.tone}-${option.value || "empty"}`}
+                                        type="button"
+                                        className={`flex min-h-[34px] items-center justify-center rounded-lg px-1 py-1 transition-colors ${
+                                            selected
+                                                ? "bg-gray-100"
+                                                : "hover:bg-gray-50 active:bg-gray-100"
+                                        }`}
+                                        onClick={(event) => {
+                                            event.stopPropagation();
+                                            selectBadge(option.value);
+                                        }}
+                                    >
+                                        <ScheduleStatusBadge
+                                            option={option}
+                                            className="w-full"
+                                        />
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        {historySource !== undefined ? (
+                            <ScheduleStatusHistory field={field} source={historySource} />
+                        ) : null}
                     </div>
                 </ActionMenu>
             ) : null}

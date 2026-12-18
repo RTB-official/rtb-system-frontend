@@ -77,6 +77,12 @@ export type SaveScheduleVersionResult = {
     versionLabel: string;
     versionKey: string;
     rowCount: number;
+    /**
+     * 저장에 들어간 줄의 「화면 id → 새 판의 줄 id」.
+     * 화면이 저장 뒤에도 같은 줄을 들고 있으므로, 다음 저장 · 변경 기록이 방금 저장한 판을 기준으로 하도록 바꿔 끼운다.
+     * 서버가 센 줄 수가 보낸 줄 수와 다르면 비어 있다 (어긋난 줄 번호를 붙이지 않기 위해).
+     */
+    savedRowIds: Map<string, string>;
 };
 
 function isBlankScheduleRow(row: ScheduleRowInput): boolean {
@@ -98,6 +104,37 @@ function isBlankScheduleRow(row: ScheduleRowInput): boolean {
     );
 }
 
+const SHEET_ROW_ID_PATTERN =
+    /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(\d+):[^:]+$/i;
+
+/** 저장된 판의 몇 번째 줄인지 담은 화면용 줄 id. 형식: `판 id:position:꼬리` */
+export function scheduleSheetRowId(versionId: string, position: number, tail: string) {
+    return `${versionId}:${position}:${tail}`;
+}
+
+/**
+ * 저장된 판의 줄이면 그 판 id 와 줄 번호를 돌려준다.
+ * (불러온 줄 = mapVersionSheet, 방금 저장한 줄 = saveScheduleVersion 의 savedRowIds)
+ * 새 줄 · 엑셀 줄 · 달력에서 추가한 줄은 null.
+ */
+export function parseScheduleSheetRowSource(
+    id: string | undefined
+): { versionId: string; position: number } | null {
+    const match = id ? SHEET_ROW_ID_PATTERN.exec(id) : null;
+    if (!match) return null;
+    const position = Number(match[2]);
+    if (!Number.isInteger(position) || position < 1) return null;
+    return { versionId: match[1].toLowerCase(), position };
+}
+
+function sourcePayload(id: string | undefined) {
+    const source = parseScheduleSheetRowSource(id);
+    return {
+        source_version_id: source?.versionId ?? null,
+        source_position: source?.position ?? null,
+    };
+}
+
 /**
  * Saves the sheet. Version label is resolved on the server at save time
  * (not the stale UI label), so concurrent deletes/repacks still land on the next slot.
@@ -113,8 +150,8 @@ export async function saveScheduleVersion(params: {
         ...row,
         id: row.id ?? `save-row-${index}`,
     }));
-    const payload = rowsWithIds
-        .filter((row) => !isBlankScheduleRow(row))
+    const savedRows = rowsWithIds.filter((row) => !isBlankScheduleRow(row));
+    const payload = savedRows
         .map((row) => ({
             customer_company: row.customerCompany,
             customer_contact: row.customerContact,
@@ -130,6 +167,9 @@ export async function saveScheduleVersion(params: {
             remark: row.remark,
             entry_application: row.entryApplication,
             material_prep: row.materialPrep,
+            // 출입신청 · 자재준비 변경 로그용 「원래 줄」. 새 줄 · 엑셀 줄은 null.
+            // 키가 있다는 것 자체가 서버에 「로그를 남겨도 된다」는 표시다 (예전 화면은 키를 보내지 않음).
+            ...sourcePayload(row.id),
         }));
 
     if (payload.length === 0) {
@@ -158,13 +198,69 @@ export async function saveScheduleVersion(params: {
         row_count: number;
     };
 
+    const savedRowIds = new Map<string, string>();
+    if (Number(raw.row_count) === savedRows.length) {
+        savedRows.forEach((row, index) => {
+            savedRowIds.set(
+                row.id,
+                scheduleSheetRowId(raw.version_id, index + 1, "saved")
+            );
+        });
+    } else {
+        console.warn(
+            "저장된 줄 수가 보낸 줄 수와 다릅니다. 줄 id 를 바꾸지 않습니다.",
+            raw.row_count,
+            savedRows.length
+        );
+    }
+
     return {
         versionId: raw.version_id,
         scheduleDate: String(raw.schedule_date),
         versionLabel: raw.version_label,
         versionKey: raw.version_key,
         rowCount: raw.row_count,
+        savedRowIds,
     };
+}
+
+export type ScheduleStatusLogField = "entry_application" | "material_prep";
+
+export type ScheduleStatusHistoryEntry = {
+    id: number;
+    changedAt: string;
+    changedByName: string | null;
+    oldValue: string | null;
+    newValue: string;
+};
+
+/** 저장된 판의 한 칸(출입신청 · 자재준비)의 변경 기록. 최근 것부터. */
+export async function fetchScheduleStatusHistory(params: {
+    versionId: string;
+    position: number;
+    field: ScheduleStatusLogField;
+    limit?: number;
+}): Promise<ScheduleStatusHistoryEntry[]> {
+    const { data, error } = await supabase.rpc("get_schedule_status_history", {
+        p_version_id: params.versionId,
+        p_position: params.position,
+        p_field: params.field,
+        p_limit: params.limit ?? 10,
+    });
+    if (error) throw error;
+    return ((data ?? []) as Array<{
+        id: number;
+        changed_at: string;
+        changed_by_name: string | null;
+        old_value: string | null;
+        new_value: string;
+    }>).map((item) => ({
+        id: Number(item.id),
+        changedAt: String(item.changed_at),
+        changedByName: item.changed_by_name,
+        oldValue: item.old_value,
+        newValue: item.new_value ?? "",
+    }));
 }
 
 export type DeleteScheduleVersionResult = {
@@ -268,14 +364,18 @@ function mapVersionSheet(version: DbScheduleVersion): ScheduleVersionSheet {
             const raw = m.schedule_rows;
             const row = Array.isArray(raw) ? raw[0] : raw;
             if (!row) return null;
-            return mapDbRow(row);
+            return { row: mapDbRow(row), position: m.position };
         })
-        .filter((row): row is ScheduleRowInput & { id: string } => row != null);
+        .filter(
+            (item): item is { row: ScheduleRowInput & { id: string }; position: number } =>
+                item != null
+        );
 
     // Content-addressed rows can share UUIDs; give each sheet position a stable id for merges.
-    const rowsForSheet = rows.map((row, index) => ({
+    // 형식 `판 id:position:행 id` 는 저장 때 상태 변경 로그의 「원래 줄」로도 쓴다 (parseScheduleSheetRowSource).
+    const rowsForSheet = rows.map(({ row, position }) => ({
         ...row,
-        id: `${version.id}:${index + 1}:${row.id}`,
+        id: scheduleSheetRowId(version.id, position, row.id),
     }));
 
     return {

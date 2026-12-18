@@ -23,6 +23,7 @@ import {
     SCHEDULE_TEAM_LEADERS,
     type ScheduleInsertValues,
 } from "./scheduleTableShared";
+import { entryApplicationCalendarStatus } from "./scheduleStatusOptions";
 import PersonalScheduleModal, {
     type PersonalScheduleEntry,
 } from "./PersonalScheduleModal";
@@ -140,6 +141,8 @@ export type ScheduleCalendarEntry = {
     periodFrom?: string;
     teamMember?: string;
     shipName?: string;
+    /** 출입신청 칸 값 (상태 + 상세). 막대에 상태 아이콘을 붙일 때 쓴다. */
+    entryApplication?: string;
 };
 
 /** Table row opened for calendar edit (prefill + update on save). */
@@ -266,6 +269,7 @@ export function scheduleBarsFromEntries(
             color: scheduleBarColor(entry.teamMember ?? ""),
             shipName: entry.shipName?.trim() ?? "",
             teamMember: entry.teamMember?.trim() ?? "",
+            entryStatus: entryApplicationCalendarStatus(entry.entryApplication),
         }];
     });
 }
