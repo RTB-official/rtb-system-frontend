@@ -48,6 +48,7 @@ import {
     formatScheduleStatusCellValue,
     parseScheduleStatusCellValue,
     resolveScheduleStatusOption,
+    type ScheduleStatusOption,
 } from "../../../components/schedule/scheduleStatusOptions";
 import {
     formatPersonalSchedulePeriod,
@@ -109,6 +110,8 @@ interface CalendarGridProps {
         color: string;
         shipName: string;
         teamMember: string;
+        /** 출입신청 상태 (없으면 막대에 아이콘을 붙이지 않음) */
+        entryStatus?: ScheduleStatusOption | null;
     }[];
     /** Per-day available leaders/members (not assigned to a schedule that day). */
     dayAvailability?: Record<
@@ -155,6 +158,7 @@ function assignScheduleBarLanes(
         color: string;
         shipName: string;
         teamMember: string;
+        entryStatus?: ScheduleStatusOption | null;
     }[]
 ) {
     const placed: { start: string; end: string; lane: number; ratio: number }[] = [];
@@ -2161,6 +2165,7 @@ export default function CalendarGrid({
                 shipName: bar.shipName,
                 teamMember: bar.teamMember,
                 color: bar.color,
+                entryStatus: bar.entryStatus ?? null,
             }));
         // 공사 일정이 없으면 상세 팝오버를 열지 않음
         if (schedules.length === 0) {
@@ -2699,6 +2704,17 @@ export default function CalendarGrid({
                                                         {schedule.shipName || "—"}
                                                     </p>
                                                 </div>
+                                            </div>
+                                        ) : null}
+                                        {schedule.entryStatus ? (
+                                            <div>
+                                                <p className="text-[12px] text-gray-500">
+                                                    출입신청
+                                                </p>
+                                                <ScheduleStatusBadge
+                                                    option={schedule.entryStatus}
+                                                    className="mt-1"
+                                                />
                                             </div>
                                         ) : null}
                                         <div>

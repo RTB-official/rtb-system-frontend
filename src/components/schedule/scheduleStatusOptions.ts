@@ -91,6 +91,18 @@ export function resolveScheduleStatusOption(
     return options.find((option) => option.value === status) ?? null;
 }
 
+/**
+ * 캘린더 막대에 붙일 출입신청 상태.
+ * 고르지 않은 줄과 「해당없음」은 표시하지 않는다 (승인완료 · 승인대기중 · 출입신청 필요만).
+ */
+export function entryApplicationCalendarStatus(
+    value: string | undefined
+): ScheduleStatusOption | null {
+    const option = resolveScheduleStatusOption("entryApplication", value ?? "");
+    if (!option || option.value === SCHEDULE_STATUS_NOT_NEEDED) return null;
+    return option;
+}
+
 /** 상태값과 상세 메모를 한 컬럼 문자열에 함께 저장할 때 쓰는 구분선 */
 export const SCHEDULE_STATUS_DETAIL_SEP = "\n---\n";
 

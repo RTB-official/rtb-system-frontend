@@ -55,7 +55,12 @@ import ScheduleDashboardCalendar, {
     type ScheduleCalendarEditTarget,
 } from "../../components/schedule/ScheduleDashboardCalendar";
 import { setNavigationGuard } from "../../lib/navigationGuard";
-import { fetchLatestScheduleSheet, fetchNextScheduleVersion, saveScheduleVersion } from "../../lib/scheduleApi";
+import {
+    fetchLatestScheduleSheet,
+    fetchNextScheduleVersion,
+    parseScheduleSheetRowSource,
+    saveScheduleVersion,
+} from "../../lib/scheduleApi";
 import { parseScheduleExcelFile } from "../../utils/parseScheduleExcel";
 
 const COPY = {
@@ -480,6 +485,21 @@ export default function ScheduleCreatePage() {
                 cellMerges,
             });
             showSuccess(COPY.saveSuccess(saved.versionKey, saved.rowCount));
+            // 화면의 줄이 방금 저장한 판의 줄을 가리키게 한다.
+            // (다음 저장의 출입신청 · 자재준비 비교와 변경 기록이 이 판을 기준으로 하도록)
+            const remap = saved.savedRowIds;
+            if (remap.size > 0) {
+                const swap = (id: string) => remap.get(id) ?? id;
+                setRows((prev) => prev.map((row) => ({ ...row, id: swap(row.id) })));
+                setCellMerges((prev) =>
+                    prev.map((merge) => ({ ...merge, rowIds: merge.rowIds.map(swap) }))
+                );
+                setSelectedRowId((prev) => (prev ? swap(prev) : prev));
+                setSelectedRowIds((prev) => prev.map(swap));
+                setCalendarEditTarget((prev) =>
+                    prev ? { ...prev, id: swap(prev.id) } : prev
+                );
+            }
             await refreshVersionKey();
         } catch (err) {
             console.error(err);
@@ -1178,6 +1198,9 @@ export default function ScheduleCreatePage() {
                                                                     updateCell(row.id, field, v)
                                                                 }
                                                                 locked={multiSelectMode}
+                                                                historySource={parseScheduleSheetRowSource(
+                                                                    row.id
+                                                                )}
                                                             />
                                                         ) : (
                                                             <CellInput
@@ -1243,6 +1266,7 @@ export default function ScheduleCreatePage() {
                                 periodFrom: row.periodFrom,
                                 teamMember: row.teamMember,
                                 shipName: row.shipName,
+                                entryApplication: row.entryApplication,
                             }))}
                         />
                     </PageContainer>
