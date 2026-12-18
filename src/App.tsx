@@ -50,6 +50,9 @@ const MaterialStatusPage = lazy(lazyMaterialStatusPage);
 const MaterialTransferHistoryPage = lazy(
   () => import("./pages/Materials/MaterialTransferHistoryPage")
 );
+const MaterialTransferDetailPage = lazy(
+  () => import("./pages/Materials/MaterialTransferDetailPage")
+);
 const InventoryTransferPreviewPage = import.meta.env.DEV
   ? lazy(() => import("./pages/Materials/inventory/transfer/InventoryTransferPreviewPage"))
   : null;
@@ -138,6 +141,10 @@ function App() {
                 <Route
                     path="/materials/transfer-history"
                     element={<MaterialTransferHistoryPage />}
+                />
+                <Route
+                    path="/materials/transfer-history/:transferId"
+                    element={<MaterialTransferDetailPage />}
                 />
                 <Route path="/materials" element={<MaterialsPage title="목록" />} />
 

@@ -37,7 +37,7 @@ function ChipButton({
     onClick: () => void;
     label: string;
     leading?: ReactNode;
-    /** 모바일 카테고리: 한 줄에 균등 분배 */
+    /** 모바일 카테고리: 한 줄에 글자 길이만큼 나눠 채움(똑같이 나누면 긴 이름만 잘린다) */
     fill?: boolean;
 }) {
     return (
@@ -47,7 +47,7 @@ function ChipButton({
             title={label}
             className={`inline-flex items-center justify-center rounded-lg border font-medium transition-colors ${
                 fill
-                    ? "h-7 min-w-0 flex-1 gap-0.5 px-1 text-[11px] leading-tight"
+                    ? "h-7 min-w-0 flex-auto gap-0.5 px-1 text-[11px] leading-tight"
                     : "h-8 shrink-0 gap-1.5 px-2.5 text-sm"
             } ${
                 active
@@ -341,17 +341,19 @@ export default function InventoryStatusFilterBar({
     if (compact) {
         return (
             <div className="border-b border-gray-200 bg-gray-50">
-                <div className="flex items-center gap-2 px-3 py-2 md:px-4">
+                {/* 모바일: 검색 · 필터 버튼 한 줄, 선택된 필터는 아랫줄에 원래 폭으로(옆으로 밀어 보기).
+                    넓은 화면: 검색 · 선택된 필터 · 필터 버튼 한 줄 */}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-2 sm:flex-nowrap md:px-4">
                     <Input
                         value={search}
                         onChange={onSearchChange}
                         placeholder="자재명(초성), 규격, 코드로 검색"
                         icon={<Search className="h-4 w-4" strokeWidth={2} />}
                         iconPosition="left"
-                        className="min-w-0 w-[38%] max-w-[14rem] shrink-0 !gap-0 sm:w-[42%] sm:max-w-[18rem] md:max-w-[20rem] [&_.relative]:!h-9"
+                        className="order-1 min-w-0 flex-1 !gap-0 sm:w-[42%] sm:max-w-[18rem] sm:flex-none sm:shrink-0 md:max-w-[20rem] [&_.relative]:!h-9"
                         inputClassName="!h-9 !rounded-lg !px-3 !pl-9 !text-sm"
                     />
-                    <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden sm:gap-1.5">
+                    <div className="order-3 flex min-w-0 basis-full items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:order-2 sm:basis-auto sm:flex-1 sm:overflow-hidden">
                         <CompactFilterSummary
                             label="카테고리"
                             value={compactSummaries.category}
@@ -370,7 +372,7 @@ export default function InventoryStatusFilterBar({
                         type="button"
                         aria-expanded={compactOpen}
                         onClick={() => setCompactOpen((open) => !open)}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-lg px-1.5 py-2 text-sm font-semibold text-gray-900 sm:px-2"
+                        className="order-2 inline-flex shrink-0 items-center gap-1 rounded-lg px-1.5 py-2 text-sm font-semibold text-gray-900 sm:order-3 sm:px-2"
                     >
                         필터
                         <span className="inline-flex items-center gap-0.5 font-medium text-gray-500">
@@ -411,17 +413,17 @@ function CompactFilterSummary({
 }) {
     return (
         <div
-            className="flex min-w-0 max-w-[30%] flex-col gap-0.5 sm:max-w-none sm:flex-row sm:items-center sm:gap-1"
+            className="flex shrink-0 items-center gap-1 sm:min-w-0 sm:shrink"
             title={title ?? `${label}: ${value}`}
         >
-            <span className="hidden shrink-0 text-[10px] font-medium text-gray-400 sm:inline sm:text-[11px]">
+            <span className="shrink-0 text-[11px] font-medium text-gray-400">
                 {label}
             </span>
             <Chip
                 color="gray-500"
                 variant="solid"
                 size="sm"
-                className="max-w-full !justify-start truncate"
+                className="max-w-[10rem] !justify-start truncate sm:max-w-full"
             >
                 <span className="truncate">{value}</span>
             </Chip>
