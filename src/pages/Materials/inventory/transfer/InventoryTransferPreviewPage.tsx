@@ -3,7 +3,7 @@
  * 축약 UI·테스트 전환 버튼·안내 배너 없음.
  */
 import { StrictMode, useLayoutEffect, useState } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate } from "react-router-dom";
 import MaterialStatusPage from "../../MaterialStatusPage";
 import {
     buildInventoryTransferFixture,
@@ -46,14 +46,13 @@ export default function InventoryTransferPreviewPage() {
     }, []);
 
     if (!import.meta.env.DEV) {
-        return <Navigate to="/materials/status/factory" replace />;
+        return <Navigate to="/materials/status" replace />;
     }
     if (!ready) return null;
 
     return (
-        <Routes>
-            <Route index element={<Navigate to="factory" replace />} />
-            <Route path=":site" element={<StrictMode><MaterialStatusPage /></StrictMode>} />
-        </Routes>
+        <StrictMode>
+            <MaterialStatusPage />
+        </StrictMode>
     );
 }

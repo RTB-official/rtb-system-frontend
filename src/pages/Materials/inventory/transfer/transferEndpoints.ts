@@ -21,7 +21,7 @@ export type TransferEndpointOption = {
     asDestination: boolean;
 };
 
-function locationPathLabel(locations: InventoryLocation[], locationId: string): string {
+export function locationPathLabel(locations: InventoryLocation[], locationId: string): string {
     const byId = new Map(locations.map((l) => [l.id, l]));
     const parts: string[] = [];
     let cur: string | null = locationId;
@@ -226,4 +226,35 @@ export function formatStockLocationLabel(
     const path = locationPathLabel(locations, stock.locationId);
     const slot = stock.slotCode.trim();
     return slot ? `${path} · 슬롯 ${slot}` : path;
+}
+
+/** 바구니 라인의 stock 위치로부터 제출용 FROM 엔드포인트 유도 */
+export function deriveFromEndpointFromLines(
+    lines: Array<{ fromLocationId: string | null; fromSite: InventorySite }>,
+    locations: InventoryLocation[]
+): TransferEndpoint | null {
+    if (!lines.length) return null;
+    const sites = new Set(lines.map((l) => l.fromSite));
+    if (sites.size !== 1) return null;
+    const site = lines[0]!.fromSite;
+    const locKeys = new Set(lines.map((l) => l.fromLocationId ?? "__null__"));
+    if (locKeys.size === 1) {
+        const only = lines[0]!.fromLocationId;
+        if (only == null) return { kind: "unlocated" };
+        return { kind: "location", locationId: only };
+    }
+    if (site === "factory") return { kind: "factory_all" };
+    const teamId = inventoryLocationTeamRoot(locations, lines[0]!.fromLocationId);
+    if (teamId) return { kind: "team_scope", teamId };
+    return null;
+}
+
+/** 확인 모달 등에서 쓰는 출발지 요약 라벨 */
+export function formatCartLinesFromLabel(
+    lines: Array<{ fromLabel: string }>
+): string {
+    const unique = [...new Set(lines.map((l) => l.fromLabel).filter(Boolean))];
+    if (unique.length === 0) return "—";
+    if (unique.length === 1) return unique[0]!;
+    return `${unique[0]} 외 ${unique.length - 1}곳`;
 }

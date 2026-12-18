@@ -39,7 +39,9 @@ module.exports = async ({ cluster, api, seedItem, shelfA, shelfB, teamA, qty, co
             return result;
         });
         await page.goto(`${origin}/dev/inventory-transfer-preview/factory`);
-        await page.getByTestId("inventory-transfer-bar").waitFor();
+        await page.waitForSelector(
+            '[data-testid="inventory-transfer-fab"], [data-testid="inventory-transfer-cart"]'
+        );
         await page.evaluate(revision => {
             window.__RTB_INVENTORY_FIXTURE__.items.find(i => i.id === "fix-item-torque").stocks[0].revision = revision;
             window.__RTB_INVENTORY_RPC_MOCK__.confirm = payload => window.localConfirm(payload);
@@ -69,9 +71,18 @@ module.exports = async ({ cluster, api, seedItem, shelfA, shelfB, teamA, qty, co
         item = await seedItem("종료 복구", shelfA, 3);
         await start(390);
         console.log("persistent browser", await page.evaluate(() => navigator.userAgent));
-        await page.getByRole("switch").click();
-        await page.getByTestId("inventory-transfer-bar").locator("select").selectOption("location:fix-shelf-a01");
-        await itemCard().click();
+        await fab().waitFor({ state: "visible" });
+        await fab().click();
+        await panel().locator("select").first().selectOption("location:fix-shelf-a01");
+        await panel().getByLabel("닫기").click();
+        await page.waitForFunction(() => {
+            const el = document.querySelector('[data-testid="inventory-transfer-mobile-panel"]');
+            return !el || el.getAttribute("aria-hidden") === "true";
+        });
+        const card = itemCard();
+        const check = card.getByRole("button", { name: /이동 선택/ });
+        if (await check.count()) await check.click();
+        else await card.click();
         await fab().click();
         await panel().locator("select").nth(1).selectOption("team:fix-team-ahn");
         await panel().getByPlaceholder("이동 메모 (선택)").fill("응답 전 종료");
@@ -112,7 +123,9 @@ module.exports = async ({ cluster, api, seedItem, shelfA, shelfB, teamA, qty, co
         await cart().getByTestId("inventory-transfer-ambiguous-banner").waitFor();
         assert.equal(await qty(item.id, shelfB), 1);
         await page.reload();
-        await page.getByTestId("inventory-transfer-bar").waitFor();
+        await page.waitForSelector(
+            '[data-testid="inventory-transfer-fab"], [data-testid="inventory-transfer-cart"]'
+        );
         await page.evaluate(() => {
             window.__RTB_INVENTORY_RPC_MOCK__.confirm = payload => window.localConfirm(payload);
         });

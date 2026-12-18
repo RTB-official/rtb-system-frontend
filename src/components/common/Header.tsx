@@ -10,6 +10,8 @@ interface HeaderProps {
     bottomContent?: React.ReactNode;
     /** 데스크탑에서도 메뉴 버튼 표시 여부 */
     showMenuOnDesktop?: boolean;
+    /** 타이틀 바(하단 고정 영역 제외) 측정용 */
+    chromeRef?: React.Ref<HTMLDivElement>;
 }
 
 export default function Header({
@@ -19,10 +21,12 @@ export default function Header({
     rightContent,
     bottomContent,
     showMenuOnDesktop = false,
+    chromeRef,
 }: HeaderProps) {
     return (
         <div className="sticky top-0 z-10 flex shrink-0 flex-col bg-white">
             <div
+                ref={chromeRef}
                 className={`flex h-14 min-h-0 items-center justify-between gap-2 border-b border-gray-200 px-3 md:h-18 md:px-4 lg:px-10 ${
                     bottomContent ? "shadow-sm" : ""
                 }`}

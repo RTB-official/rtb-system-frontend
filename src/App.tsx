@@ -45,6 +45,9 @@ const CorporateCardPage = lazy(() => import("./pages/Expense/CorporateCardPage")
 const MaterialsPage = lazy(() => import("./pages/Materials/MaterialsPage"));
 const MaterialPurchasePage = lazy(() => import("./pages/Materials/MaterialPurchasePage"));
 const MaterialStatusPage = lazy(() => import("./pages/Materials/MaterialStatusPage"));
+const MaterialTransferHistoryPage = lazy(
+  () => import("./pages/Materials/MaterialTransferHistoryPage")
+);
 const InventoryTransferPreviewPage = import.meta.env.DEV
   ? lazy(() => import("./pages/Materials/inventory/transfer/InventoryTransferPreviewPage"))
   : null;
@@ -117,15 +120,23 @@ function App() {
                 <Route path="/expense/member" element={<MemberExpensePage />} />
                 <Route path="/expense/corporate-card" element={<CorporateCardPage />} />
                 <Route path="/materials/create" element={<MaterialPurchasePage />} />
+                <Route path="/materials/status" element={<MaterialStatusPage />} />
                 <Route
-                    path="/materials/status"
-                    element={<Navigate to="/materials/status/factory" replace />}
+                    path="/materials/status/factory"
+                    element={<Navigate to="/materials/status" replace />}
+                />
+                <Route
+                    path="/materials/status/workteam"
+                    element={<Navigate to="/materials/status" replace />}
                 />
                 <Route
                     path="/materials/status/ulsan"
-                    element={<Navigate to="/materials/status/workteam" replace />}
+                    element={<Navigate to="/materials/status" replace />}
                 />
-                <Route path="/materials/status/:site" element={<MaterialStatusPage />} />
+                <Route
+                    path="/materials/transfer-history"
+                    element={<MaterialTransferHistoryPage />}
+                />
                 <Route path="/materials" element={<MaterialsPage title="목록" />} />
 
                 <Route path="/board" element={<BoardListPage />} />

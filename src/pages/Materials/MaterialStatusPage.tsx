@@ -7,7 +7,6 @@ import {
     type KeyboardEvent,
     type MouseEvent,
 } from "react";
-import { Navigate, useParams } from "react-router-dom";
 import { ShoppingBasket } from "lucide-react";
 import { useSidebarOpen } from "../../hooks/useSidebarOpen";
 import useIsMobile from "../../hooks/useIsMobile";
@@ -16,41 +15,39 @@ import Header from "../../components/common/Header";
 import PageContainer from "../../components/common/PageContainer";
 import Button from "../../components/common/Button";
 import Input from "../../components/common/Input";
-import Tabs from "../../components/common/Tabs";
 import { IconCategory, IconLocation, IconPlus } from "../../components/icons/Icons";
 import { useToast } from "../../components/ui/ToastProvider";
 import { useAuth } from "../../store/auth";
-import { PATHS } from "../../utils/paths";
 import {
-    expandInventoryItemsByStock,
     fetchInventoryCategories,
     fetchInventoryItems,
     fetchInventoryLocations,
     filterInventoryItems,
     flattenInventoryCategories,
     isInventoryUncategorizedCategory,
+    resolveInventoryCategoryImageUrl,
     type InventoryCategory,
     type InventoryItemListRow,
     type InventoryItemStatus,
     type InventoryLocation,
     type InventorySite,
 } from "../../lib/inventoryApi";
-import InventoryListView from "./inventory/InventoryListView";
 import InventoryCategoryView from "./inventory/InventoryCategoryView";
-import InventoryLocationView from "./inventory/InventoryLocationView";
 import InventoryItemSidePanel from "./inventory/InventoryItemSidePanel";
 import InventoryMasterManageSidePanel from "./inventory/InventoryMasterManageSidePanel";
 import InventoryStatusFilterBar from "./inventory/InventoryStatusFilterBar";
-import InventoryTransferBar from "./inventory/transfer/InventoryTransferBar";
 import InventoryTransferCart from "./inventory/transfer/InventoryTransferCart";
 import InventoryTransferConfirmModal from "./inventory/transfer/InventoryTransferConfirmModal";
 import InventoryTransferMobilePanel from "./inventory/transfer/InventoryTransferMobilePanel";
 import InventoryTransferStockPicker from "./inventory/transfer/InventoryTransferStockPicker";
+import InventoryTransferQtyModal, {
+    type TransferQtyPick,
+} from "./inventory/transfer/InventoryTransferQtyModal";
 import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import {
     endpointLabel,
-    stockMatchesFromEndpoint,
-    type TransferEndpoint,
+    formatCartLinesFromLabel,
+    formatStockLocationLabel,
 } from "./inventory/transfer/transferEndpoints";
 import { useInventoryTransferCart } from "./inventory/transfer/useInventoryTransferCart";
 import { readWindowFixture } from "./inventory/transfer/inventoryTransferFixture";
@@ -61,19 +58,10 @@ import {
     returnInventoryTransfer,
 } from "../../lib/inventoryApi";
 
-const PAGE_SIZE = 12;
 const SEARCH_DEBOUNCE_MS = 300;
-
-type MainTab = "list" | "category" | "location";
-type ViewMode = "list" | "card";
-const SITE_META: Record<InventorySite, { title: string }> = {
-    factory: {
-        title: "공구·자재현황 · 공장",
-    },
-    workteam: {
-        title: "공구·자재현황 · 작업팀",
-    },
-};
+const PAGE_TITLE = "재고 현황";
+/** 등록·마스터 패널 기본 사이트 (공장·작업팀 통합 화면) */
+const DEFAULT_SITE: InventorySite = "factory";
 
 const searchIcon = (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -83,21 +71,12 @@ const searchIcon = (
 );
 
 export default function MaterialStatusPage() {
-    const { site } = useParams<{ site: string }>();
     const { user } = useAuth();
-    // Never carry an in-flight cart or stale callbacks to a different account/site.
-    return <ScopedMaterialStatus key={`${user?.id}:${site}`} />;
+    // Never carry an in-flight cart or stale callbacks to a different account.
+    return <ScopedMaterialStatus key={user?.id ?? ""} />;
 }
 
 function ScopedMaterialStatus() {
-    const { site } = useParams<{ site: string }>();
-    const statusSite: InventorySite | null =
-        site === "factory" || site === "workteam" || site === "ulsan"
-            ? site === "ulsan"
-                ? "workteam"
-                : site
-            : null;
-    const siteMeta = statusSite ? SITE_META[statusSite] : SITE_META.factory;
     const { profile, user } = useAuth();
     const isAdmin = profile?.role === "admin";
     const isMobile = useIsMobile();
@@ -109,8 +88,6 @@ function ScopedMaterialStatus() {
     const [mobileCartOpen, setMobileCartOpen] = useState(false);
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
 
-    const [mainTab, setMainTab] = useState<MainTab>("category");
-    const [viewMode, setViewMode] = useState<ViewMode>("list");
     const [search, setSearch] = useState("");
     const [debouncedSearch, setDebouncedSearch] = useState("");
     const [categoryFilter, setCategoryFilter] = useState("");
@@ -123,18 +100,10 @@ function ScopedMaterialStatus() {
     const [locationFilter, setLocationFilter] = useState("");
     const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
     const [selectedLocationId, setSelectedLocationId] = useState<string | null>(null);
-    const [page, setPage] = useState(1);
 
     const [categories, setCategories] = useState<InventoryCategory[]>([]);
     const [allLocations, setAllLocations] = useState<InventoryLocation[]>([]);
-    const locations = useMemo(
-        () =>
-            statusSite
-                ? allLocations.filter((l) => l.site === statusSite)
-                : allLocations,
-        [allLocations, statusSite]
-    );
-    /** 현장 전체 자재 (서버에서 1번만 받음). 필터는 아래 items에서 화면 계산 */
+    /** 공장·작업팀 통합 자재 (서버에서 1번만 받음). 필터는 아래 items에서 화면 계산 */
     const [allItems, setAllItems] = useState<InventoryItemListRow[]>([]);
     const [loading, setLoading] = useState(true);
     const [createMode, setCreateMode] = useState(false);
@@ -146,7 +115,10 @@ function ScopedMaterialStatus() {
     const [focusItemId, setFocusItemId] = useState<string | null>(null);
     const [filterPinned, setFilterPinned] = useState(false);
     const filterSentinelRef = useRef<HTMLDivElement | null>(null);
+    const searchSentinelRef = useRef<HTMLDivElement | null>(null);
+    const headerChromeRef = useRef<HTMLDivElement | null>(null);
     const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+    const filterPinnedRef = useRef(false);
     const savedFiltersRef = useRef<{
         locationSiteFilter: InventorySite | "";
         locationFilter: string;
@@ -158,9 +130,7 @@ function ScopedMaterialStatus() {
         stocks: InventoryStock[];
         anchor: DOMRect | null;
     } | null>(null);
-    const [pendingFromChange, setPendingFromChange] = useState<{
-        endpoint: TransferEndpoint | null;
-    } | null>(null);
+    const [qtyPick, setQtyPick] = useState<TransferQtyPick | null>(null);
 
     const itemsById = useMemo(() => {
         const map = new Map<string, InventoryItemListRow>();
@@ -228,12 +198,13 @@ function ScopedMaterialStatus() {
     const transfer = useInventoryTransferCart({
         locations: allLocations,
         itemsById,
+        categories,
         showError: (message) => showError(message),
         showSuccess: (message) => showSuccess(message),
         adapters: transferAdapters,
         persistenceKey: {
             userKey: readWindowFixture() ? "dev-preview" : user?.id ?? "",
-            siteKey: statusSite ?? "factory",
+            siteKey: "all",
         },
     });
 
@@ -250,19 +221,14 @@ function ScopedMaterialStatus() {
     );
 
     const items = useMemo(() => {
-        const transferUnlocated =
-            transfer.enabled && transfer.from?.kind === "unlocated";
         let filtered = filterInventoryItems(
             allItems,
             categories,
             {
                 search: debouncedSearch,
                 categoryId: categoryFilter || null,
-                locationId: transferUnlocated ? null : locationFilter || null,
-                site:
-                    locationFilter || transferUnlocated
-                        ? undefined
-                        : locationSiteFilter || undefined,
+                locationId: locationFilter || null,
+                site: locationFilter ? undefined : locationSiteFilter || undefined,
                 status: "all",
             },
             allLocations
@@ -274,7 +240,7 @@ function ScopedMaterialStatus() {
         const statusUnlocatedOnly =
             statusFilters.length > 0 &&
             statusFilters.every((s) => s === "unlocated");
-        if (statusUnlocatedOnly && !(transfer.enabled && transfer.from)) {
+        if (statusUnlocatedOnly) {
             filtered = filtered
                 .map((item) => {
                     const stocks = item.stocks.filter(
@@ -290,52 +256,12 @@ function ScopedMaterialStatus() {
                 })
                 .filter((item) => item.stocks.length > 0);
         }
-        if (transfer.enabled && transfer.from) {
-            const from = transfer.from;
-            filtered = filtered
-                .map((item) => {
-                    const stocks = item.stocks.filter((s) =>
-                        stockMatchesFromEndpoint(s, item.site, from, allLocations)
-                    );
-                    const totalQuantity = stocks.reduce((sum, s) => sum + s.quantity, 0);
-                    return {
-                        ...item,
-                        stocks,
-                        totalQuantity,
-                        hasUnlocated: stocks.some((s) => !s.locationId && s.quantity > 0),
-                    };
-                })
-                .filter((item) => item.stocks.some((s) => s.quantity > 0));
-        }
         return filtered;
     }, [
         allItems,
         categories,
         debouncedSearch,
         categoryFilter,
-        locationFilter,
-        locationSiteFilter,
-        allLocations,
-        statusFilters,
-        transfer.enabled,
-        transfer.from,
-    ]);
-
-    /** 목록 탭: 위치가 여러 곳이면 행을 나눔 */
-    const listRows = useMemo(() => {
-        let rows = expandInventoryItemsByStock(items, {
-            locationId: locationFilter || null,
-            locations: allLocations,
-        });
-        if (!locationFilter && locationSiteFilter) {
-            rows = rows.filter((row) => row.site === locationSiteFilter);
-        }
-        if (statusFilters.length > 0) {
-            rows = rows.filter((row) => statusFilters.includes(row.status));
-        }
-        return rows;
-    }, [
-        items,
         locationFilter,
         locationSiteFilter,
         allLocations,
@@ -365,13 +291,11 @@ function ScopedMaterialStatus() {
     useEffect(() => {
         const timer = window.setTimeout(() => {
             setDebouncedSearch(search);
-            setPage(1);
         }, SEARCH_DEBOUNCE_MS);
         return () => window.clearTimeout(timer);
     }, [search]);
 
     const loadMasters = useCallback(async () => {
-        if (!statusSite) return;
         const fixture = readWindowFixture();
         if (fixture) {
             setCategories(fixture.categories);
@@ -384,26 +308,19 @@ function ScopedMaterialStatus() {
         ]);
         setCategories(nextCategories);
         setAllLocations(nextLocations);
-    }, [statusSite]);
+    }, []);
 
     const loadItems = useCallback(async () => {
-        if (!statusSite) return;
         setLoading(true);
         try {
             const fixture = readWindowFixture();
             if (fixture) {
-                setAllItems(
-                    statusSite === "factory"
-                        ? fixture.items
-                        : fixture.items.filter((i) =>
-                              i.stocks.some((s) => s.locationSite === "workteam")
-                          )
-                );
+                setAllItems(fixture.items);
                 return;
             }
             const nextCategories = await fetchInventoryCategories();
             const nextItems = await fetchInventoryItems(
-                { site: statusSite },
+                {},
                 { categories: nextCategories }
             );
             setAllItems(nextItems);
@@ -414,54 +331,81 @@ function ScopedMaterialStatus() {
         } finally {
             setLoading(false);
         }
-    }, [statusSite, showError]);
+    }, [showError]);
 
     useEffect(() => {
-        setSearch("");
-        setDebouncedSearch("");
-        setCategoryFilter("");
-        setStatusFilters([]);
-        setLocationSiteFilter("");
-        setLocationFilter("");
-        setSelectedCategoryId(null);
-        setSelectedLocationId(null);
-        setSelectedItemId(null);
-        setSelectedStockId(null);
-        setCreateMode(false);
-        setMasterManageKind(null);
-        setPage(1);
-        setAllItems([]);
-        setAllLocations([]);
-        setFilterPinned(false);
-    }, [statusSite]);
+        filterPinnedRef.current = filterPinned;
+    }, [filterPinned]);
 
+    /** PC: 본문 검색창이 헤더 타이틀바 아래로 완전히 벗어나면 고정 검색 표시. 모바일: 필터 바 기준 유지 */
     useEffect(() => {
-        setPage(1);
-    }, [categoryFilter, locationFilter, locationSiteFilter, statusFilters]);
-
-    useEffect(() => {
-        const sentinel = filterSentinelRef.current;
         const root = scrollContainerRef.current;
-        if (!sentinel || !root) return;
+        if (!root) return;
 
-        const observer = new IntersectionObserver(
-            ([entry]) => {
-                setFilterPinned(!entry.isIntersecting);
-            },
-            { root, threshold: 0, rootMargin: "0px" }
-        );
-        observer.observe(sentinel);
-        return () => observer.disconnect();
-    }, [statusSite]);
+        if (isMobile) {
+            const sentinel = filterSentinelRef.current;
+            if (!sentinel) return;
+            const observer = new IntersectionObserver(
+                ([entry]) => {
+                    const next = !entry.isIntersecting;
+                    if (filterPinnedRef.current === next) return;
+                    filterPinnedRef.current = next;
+                    setFilterPinned(next);
+                },
+                { root, threshold: 0, rootMargin: "0px" }
+            );
+            observer.observe(sentinel);
+            return () => observer.disconnect();
+        }
+
+        const searchEl = searchSentinelRef.current;
+        const chromeEl = headerChromeRef.current;
+        if (!searchEl || !chromeEl) return;
+
+        let raf = 0;
+        const update = () => {
+            raf = 0;
+            const searchBottom = searchEl.getBoundingClientRect().bottom;
+            // 고정 영역의 bottomContent는 제외한 타이틀 바 하단 = 가림 기준선
+            const coverLine = chromeEl.getBoundingClientRect().bottom;
+            const next = searchBottom <= coverLine;
+            if (filterPinnedRef.current === next) return;
+            filterPinnedRef.current = next;
+            setFilterPinned(next);
+        };
+
+        const onScrollOrResize = () => {
+            if (raf) return;
+            raf = requestAnimationFrame(update);
+        };
+
+        update();
+        root.addEventListener("scroll", onScrollOrResize, { passive: true });
+        window.addEventListener("resize", onScrollOrResize);
+        const ro =
+            typeof ResizeObserver !== "undefined"
+                ? new ResizeObserver(onScrollOrResize)
+                : null;
+        ro?.observe(searchEl);
+        ro?.observe(chromeEl);
+
+        return () => {
+            if (raf) cancelAnimationFrame(raf);
+            root.removeEventListener("scroll", onScrollOrResize);
+            window.removeEventListener("resize", onScrollOrResize);
+            ro?.disconnect();
+        };
+    }, [isMobile]);
 
     const handleCategoryFilterChange = (id: string) => {
         setCategoryFilter(id);
-        setPage(1);
     };
-    const handleLocationSiteChange = (site: InventorySite | "") => {
-        setLocationSiteFilter(site);
-        setLocationFilter("");
-        setPage(1);
+    const handleLocationFilterChange = (next: {
+        site: InventorySite | "";
+        locationId: string;
+    }) => {
+        setLocationSiteFilter(next.site);
+        setLocationFilter(next.locationId);
     };
     const handleStatusToggle = (status: InventoryItemStatus) => {
         setStatusFilters((prev) =>
@@ -469,7 +413,6 @@ function ScopedMaterialStatus() {
                 ? prev.filter((v) => v !== status)
                 : [...prev, status]
         );
-        setPage(1);
     };
     const handleFilterReset = () => {
         setSearch("");
@@ -480,15 +423,18 @@ function ScopedMaterialStatus() {
         setLocationFilter("");
         setSelectedCategoryId(null);
         setSelectedLocationId(null);
-        setPage(1);
     };
 
     const filterBarProps = {
         categoryOptions: categoryL1Options,
         categoryFilterId: categoryFilter,
         onCategoryChange: handleCategoryFilterChange,
-        locationSiteFilter,
-        onLocationSiteChange: handleLocationSiteChange,
+        locations: allLocations,
+        locationFilterValue: {
+            site: locationSiteFilter,
+            locationId: locationFilter,
+        },
+        onLocationFilterChange: handleLocationFilterChange,
         statusFilters,
         onStatusToggle: handleStatusToggle,
         onReset: handleFilterReset,
@@ -521,100 +467,67 @@ function ScopedMaterialStatus() {
         if (
             selectedLocationId &&
             selectedLocationId !== "__unlocated__" &&
-            locations.length > 0 &&
-            !locations.some((l) => l.id === selectedLocationId)
+            allLocations.length > 0 &&
+            !allLocations.some((l) => l.id === selectedLocationId)
         ) {
             setSelectedLocationId(null);
         }
-    }, [locations, selectedLocationId]);
+    }, [allLocations, selectedLocationId]);
 
     const refresh = () => setListVersion((v) => v + 1);
 
-    const applyFromFilter = useCallback((endpoint: TransferEndpoint | null) => {
-        if (!endpoint) {
-            setLocationSiteFilter("");
-            setLocationFilter("");
-            return;
-        }
-        if (endpoint.kind === "factory_all") {
-            setLocationSiteFilter("factory");
-            setLocationFilter("");
-            return;
-        }
-        if (endpoint.kind === "unlocated") {
-            setLocationSiteFilter("factory");
-            setLocationFilter("");
-            return;
-        }
-        if (endpoint.kind === "team_scope") {
-            setLocationSiteFilter("workteam");
-            setLocationFilter(endpoint.teamId);
-            return;
-        }
-        const loc = allLocations.find((l) => l.id === endpoint.locationId);
-        setLocationSiteFilter(loc?.site ?? "");
-        setLocationFilter(endpoint.locationId);
-    }, [allLocations]);
-
-    const handleTransferToggle = useCallback(
-        (next: boolean) => {
-            if (next) {
-                if (!transfer.enabled) {
-                    savedFiltersRef.current = {
-                        locationSiteFilter,
-                        locationFilter,
-                    };
-                    setSelectedItemId(null);
-                    setSelectedStockId(null);
-                    setCreateMode(false);
-                    transfer.requestEnable();
-                    applyFromFilter(transfer.from);
-                }
-                return;
-            }
-            transfer.requestDisable();
-        },
-        [
-            applyFromFilter,
-            locationFilter,
-            locationSiteFilter,
-            transfer,
-        ]
-    );
-
     useEffect(() => {
-        if (!transfer.enabled && savedFiltersRef.current) {
-            setLocationSiteFilter(savedFiltersRef.current.locationSiteFilter);
-            setLocationFilter(savedFiltersRef.current.locationFilter);
-            savedFiltersRef.current = null;
-        }
         if (!transfer.enabled || !isMobile) setMobileCartOpen(false);
     }, [transfer.enabled, isMobile]);
 
+    // PC·모바일 공통: 위치이동 상시 ON (파란 토글 바 없음)
     useEffect(() => {
-        if (!transfer.enabled) return;
-        applyFromFilter(transfer.from);
-    }, [transfer.enabled, transfer.from, applyFromFilter]);
+        if (transfer.enabled) return;
+        if (!savedFiltersRef.current) {
+            savedFiltersRef.current = {
+                locationSiteFilter,
+                locationFilter,
+            };
+        }
+        transfer.requestEnable();
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- 비활성 시에만 강제 ON
+    }, [transfer.enabled, transfer.requestEnable]);
 
-    const commitFromChange = useCallback(
-        (endpoint: TransferEndpoint | null) => {
-            transfer.setFrom(endpoint);
-            transfer.clearLines();
-            setPendingFromChange(null);
+    const handleOpenItemDetail = useCallback(
+        (itemId: string, stockId: string | null) => {
+            setCreateMode(false);
+            setSelectedItemId(itemId);
+            setSelectedStockId(stockId);
         },
-        [transfer]
+        []
     );
 
-    const handleFromChange = useCallback(
-        (endpoint: TransferEndpoint | null) => {
-            if (transfer.resultAmbiguous || transfer.submitting) return;
-            if (transfer.lines.length > 0) {
-                setPendingFromChange({ endpoint });
-                return;
+    const openQtyPickIfNeeded = useCallback(
+        (itemId: string, stock: InventoryStock) => {
+            const item = itemsById.get(itemId);
+            if (isMobile && stock.quantity >= 1) {
+                setQtyPick({
+                    itemId,
+                    stockId: stock.id,
+                    name: item?.name ?? "품목",
+                    spec: item?.spec ?? "",
+                    unit: item?.unit ?? "EA",
+                    maxQty: stock.quantity,
+                    fromLabel: formatStockLocationLabel(
+                        stock,
+                        item?.site ?? DEFAULT_SITE,
+                        allLocations
+                    ),
+                    thumbUrl: item?.thumbUrl ?? null,
+                    categoryThumbUrl: item
+                        ? resolveInventoryCategoryImageUrl(categories, item.categoryId)
+                        : null,
+                });
+                return true;
             }
-            transfer.setFrom(endpoint);
+            return false;
         },
-        [transfer]
+        [allLocations, categories, isMobile, itemsById]
     );
 
     const handleSelectForTransfer = useCallback(
@@ -629,6 +542,30 @@ function ScopedMaterialStatus() {
                 setSelectedStockId(stockId);
                 return;
             }
+
+            // 모바일: 수량 2 이상이면 체크 시 수량 모달 (해제는 즉시)
+            if (isMobile) {
+                const item = itemsById.get(itemId);
+                if (item) {
+                    const positive = item.stocks.filter((s) => s.quantity > 0);
+                    let target: InventoryStock | undefined;
+                    if (stockId) {
+                        target = positive.find((s) => s.id === stockId);
+                    } else if (positive.length === 1) {
+                        target = positive[0];
+                    }
+                    if (target) {
+                        if (transfer.selectedStockIds.has(target.id)) {
+                            transfer.toggleOrPickStocks(itemId, target.id);
+                            return;
+                        }
+                        if (openQtyPickIfNeeded(itemId, target)) return;
+                        void transfer.addStock(itemId, target.id);
+                        return;
+                    }
+                }
+            }
+
             const result = transfer.toggleOrPickStocks(itemId, stockId);
             if (result.action === "need_pick") {
                 const item = itemsById.get(itemId);
@@ -640,13 +577,13 @@ function ScopedMaterialStatus() {
                 setStockPicker({
                     itemId,
                     itemName: item?.name ?? "품목",
-                    itemSite: item?.site ?? statusSite ?? "factory",
+                    itemSite: item?.site ?? DEFAULT_SITE,
                     stocks: result.stocks,
                     anchor,
                 });
             }
         },
-        [itemsById, statusSite, transfer]
+        [isMobile, itemsById, openQtyPickIfNeeded, transfer]
     );
 
     const handleItemPanelClose = useCallback(() => {
@@ -667,17 +604,6 @@ function ScopedMaterialStatus() {
 
     useEffect(() => {
         if (!focusItemId || loading) return;
-
-        if (mainTab === "list") {
-            const idx = listRows.findIndex((row) => row.itemId === focusItemId);
-            if (idx >= 0) {
-                const nextPage = Math.floor(idx / PAGE_SIZE) + 1;
-                if (nextPage !== page) {
-                    setPage(nextPage);
-                    return;
-                }
-            }
-        }
 
         let attempts = 0;
         let clearTimer: number | undefined;
@@ -706,11 +632,7 @@ function ScopedMaterialStatus() {
             window.clearTimeout(timer);
             if (clearTimer) window.clearTimeout(clearTimer);
         };
-    }, [focusItemId, loading, mainTab, listRows, page, items]);
-
-    if (!statusSite) {
-        return <Navigate to={PATHS.materialsStatusFactory} replace />;
-    }
+    }, [focusItemId, loading, items]);
 
     return (
         <div className="flex h-screen bg-white overflow-hidden">
@@ -732,11 +654,12 @@ function ScopedMaterialStatus() {
 
             <div className="flex-1 flex flex-col h-screen overflow-hidden w-full">
                 <Header
-                    title={siteMeta.title}
+                    title={PAGE_TITLE}
                     onMenuClick={() => setSidebarOpen(!sidebarOpen)}
                     showMenuOnDesktop
+                    chromeRef={headerChromeRef}
                     rightContent={
-                        <div className="flex items-center gap-0.5 md:gap-1">
+                        <div className="flex items-center gap-1 md:gap-2">
                             <button
                                 type="button"
                                 className="p-2 rounded-lg text-gray-600 hover:bg-gray-100 hover:text-gray-900 transition-colors"
@@ -755,6 +678,21 @@ function ScopedMaterialStatus() {
                             >
                                 <IconLocation className="w-5 h-5 md:w-6 md:h-6" />
                             </button>
+                            {!isMobile ? (
+                                <Button
+                                    variant="primary"
+                                    size="lg"
+                                    icon={<IconPlus />}
+                                    onClick={() => {
+                                        setSelectedItemId(null);
+                                        setSelectedStockId(null);
+                                        setCreateMode(true);
+                                    }}
+                                    data-testid="inventory-create-inline"
+                                >
+                                    등록
+                                </Button>
+                            ) : null}
                         </div>
                     }
                     bottomContent={
@@ -777,91 +715,30 @@ function ScopedMaterialStatus() {
                                 <InventoryStatusFilterBar {...filterBarProps} />
                             </div>
 
-                            <InventoryTransferBar
-                                enabled={transfer.enabled}
-                                locked={transfer.resultAmbiguous || transfer.submitting}
-                                onToggle={handleTransferToggle}
-                                mobileFrom={isMobile}
-                                locations={allLocations}
-                                from={transfer.from}
-                                onFromChange={handleFromChange}
-                            />
-
                             <div
                                 className={`flex min-w-0 gap-4 ${
-                                    transfer.enabled && !isMobile
+                                    !isMobile
                                         ? "flex-col md:flex-row md:items-start"
                                         : "flex-col"
                                 }`}
                             >
                                 <div className="min-w-0 flex-1 flex flex-col gap-4">
-                                    <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-                                        <Tabs
-                                            items={[
-                                                { value: "category", label: "카테고리별" },
-                                                { value: "location", label: "보관 위치별" },
-                                                { value: "list", label: "자재 리스트" },
-                                            ]}
-                                            value={mainTab}
-                                            onChange={(value) => {
-                                                setMainTab(value as MainTab);
-                                                setPage(1);
-                                            }}
+                                    <div ref={searchSentinelRef}>
+                                        <Input
+                                            value={search}
+                                            onChange={setSearch}
+                                            placeholder="자재명(초성), 규격, 코드로 검색"
+                                            icon={searchIcon}
+                                            iconPosition="left"
+                                            className="w-full"
                                         />
-                                        {(mainTab === "list" || mainTab === "category") && (
-                                            <div className="flex items-center gap-1 self-start rounded-xl border border-gray-200 p-1 md:self-auto">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setViewMode("list")}
-                                                    className={`rounded-lg px-3 py-1.5 text-sm ${
-                                                        viewMode === "list"
-                                                            ? "bg-slate-800 text-white"
-                                                            : "text-gray-600 hover:bg-gray-50"
-                                                    }`}
-                                                >
-                                                    목록
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setViewMode("card")}
-                                                    className={`rounded-lg px-3 py-1.5 text-sm ${
-                                                        viewMode === "card"
-                                                            ? "bg-slate-800 text-white"
-                                                            : "text-gray-600 hover:bg-gray-50"
-                                                    }`}
-                                                >
-                                                    카드
-                                                </button>
-                                            </div>
-                                        )}
                                     </div>
-
-                                    <Input
-                                        value={search}
-                                        onChange={setSearch}
-                                        placeholder="자재명(초성), 규격, 코드로 검색"
-                                        icon={searchIcon}
-                                        iconPosition="left"
-                                        className="w-full"
-                                    />
 
                                     {loading && items.length === 0 ? (
                                         <div className="rounded-2xl border border-gray-200 px-4 py-16 text-center text-gray-400">
                                             불러오는 중...
                                         </div>
-                                    ) : mainTab === "list" ? (
-                                        <InventoryListView
-                                            rows={listRows}
-                                            viewMode={viewMode}
-                                            page={page}
-                                            pageSize={PAGE_SIZE}
-                                            onPageChange={setPage}
-                                            highlightItemId={focusItemId}
-                                            selectionMode={transfer.enabled}
-                                            selectedStockIds={transfer.selectedStockIds}
-                                            onSelect={handleSelectForTransfer}
-                                        />
-                                    ) : mainTab === "category" ? (
+                                    ) : (
                                         <InventoryCategoryView
                                             categories={categories}
                                             items={items}
@@ -869,40 +746,26 @@ function ScopedMaterialStatus() {
                                             selectedCategoryId={selectedCategoryId}
                                             onSelectCategory={setSelectedCategoryId}
                                             onSelectItem={handleSelectForTransfer}
+                                            onOpenItem={handleOpenItemDetail}
                                             highlightItemId={focusItemId}
-                                            viewMode={viewMode}
+                                            viewMode="list"
                                             selectionMode={transfer.enabled}
                                             selectedStockIds={transfer.selectedStockIds}
-                                            canManage={!transfer.enabled}
+                                            canManage
                                             onEditMasters={() => setMasterManageKind("category")}
                                             onCategoriesChanged={() => {
                                                 void loadMasters();
                                                 void loadItems();
                                             }}
                                         />
-                                    ) : (
-                                        <InventoryLocationView
-                                            locations={locations}
-                                            items={items}
-                                            selectedLocationId={selectedLocationId}
-                                            onSelectLocation={setSelectedLocationId}
-                                            onSelectItem={handleSelectForTransfer}
-                                            highlightItemId={focusItemId}
-                                            selectionMode={transfer.enabled}
-                                            selectedStockIds={transfer.selectedStockIds}
-                                            canManage={!transfer.enabled}
-                                            onEditMasters={() => setMasterManageKind("location")}
-                                        />
                                     )}
                                 </div>
 
-                                {transfer.enabled && !isMobile ? (
-                                    <div className="w-full shrink-0 md:w-[380px] xl:w-[400px]">
+                                {!isMobile ? (
+                                    <div className="sticky top-4 z-10 mb-4 w-full shrink-0 self-start md:w-[380px] xl:w-[400px]">
                                         <InventoryTransferCart
                                             locations={allLocations}
-                                            from={transfer.from}
                                             to={transfer.to}
-                                            toSlotCode={transfer.toSlotCode}
                                             lines={transfer.lines}
                                             memo={transfer.memo}
                                             summary={transfer.summary}
@@ -910,10 +773,7 @@ function ScopedMaterialStatus() {
                                             canSubmit={transfer.canSubmit}
                                             submitting={transfer.submitting}
                                             resultAmbiguous={transfer.resultAmbiguous}
-                                            onFromChange={handleFromChange}
                                             onToChange={transfer.setTo}
-                                            onToSlotChange={transfer.setToSlotCode}
-                                            onSwapRequest={transfer.requestSwap}
                                             onMemoChange={transfer.setMemo}
                                             onClearLinesRequest={() => setClearConfirmOpen(true)}
                                             onRemoveLine={transfer.removeLine}
@@ -931,7 +791,11 @@ function ScopedMaterialStatus() {
                                                 }
                                             }}
                                             onConfirmClick={() => transfer.setConfirmOpen(true)}
-                                            onCancelClick={transfer.requestDisable}
+                                            onCancelClick={() => {
+                                                if (transfer.lines.length > 0) {
+                                                    setClearConfirmOpen(true);
+                                                }
+                                            }}
                                         />
                                     </div>
                                 ) : null}
@@ -940,8 +804,27 @@ function ScopedMaterialStatus() {
                     </PageContainer>
                 </div>
 
-                {!transfer.enabled ? (
-                    <div className="fixed bottom-4 right-4 z-20 pb-[env(safe-area-inset-bottom)] md:bottom-6 md:right-6">
+                {/* 모바일만 하단 FAB: 바구니 + 등록. PC 등록은 툴바 인라인 */}
+                {isMobile ? (
+                    <div className="pointer-events-none fixed inset-x-0 bottom-4 z-20 flex items-end justify-between px-4 pb-[env(safe-area-inset-bottom)]">
+                        {transfer.enabled ? (
+                            <button
+                                type="button"
+                                data-testid="inventory-transfer-fab"
+                                aria-label="이동 바구니 열기"
+                                onClick={() => setMobileCartOpen(true)}
+                                className="pointer-events-auto relative flex h-14 w-14 items-center justify-center rounded-full bg-slate-900 text-white shadow-lg"
+                            >
+                                <ShoppingBasket className="h-6 w-6" aria-hidden />
+                                {transfer.summary.itemCount > 0 ? (
+                                    <span className="absolute -right-1 -top-1 flex h-6 min-w-6 items-center justify-center rounded-full bg-sky-500 px-1.5 text-xs font-bold text-white">
+                                        {transfer.summary.itemCount}
+                                    </span>
+                                ) : null}
+                            </button>
+                        ) : (
+                            <span className="h-14 w-14" aria-hidden />
+                        )}
                         <Button
                             variant="primary"
                             size="lg"
@@ -951,51 +834,25 @@ function ScopedMaterialStatus() {
                                 setSelectedStockId(null);
                                 setCreateMode(true);
                             }}
-                            className="shadow-lg rounded-full h-14 px-5"
+                            className="pointer-events-auto h-14 rounded-full px-5 shadow-lg"
                         >
                             등록
                         </Button>
-                    </div>
-                ) : isMobile ? (
-                    <div className="fixed bottom-4 right-4 z-20 pb-[env(safe-area-inset-bottom)] md:bottom-6 md:right-6">
-                        <button
-                            type="button"
-                            data-testid="inventory-transfer-fab"
-                            aria-label="이동 장바구니 열기"
-                            onClick={() => setMobileCartOpen(true)}
-                            className="relative flex h-14 items-center gap-2 rounded-full bg-slate-900 px-5 text-white shadow-lg"
-                        >
-                            <ShoppingBasket className="h-5 w-5" />
-                            <span className="text-sm font-semibold">장바구니</span>
-                            {transfer.summary.itemCount > 0 ? (
-                                <span className="absolute -right-1 -top-1 flex h-6 min-w-6 items-center justify-center rounded-full bg-sky-500 px-1.5 text-xs font-bold text-white">
-                                    {transfer.summary.itemCount}
-                                </span>
-                            ) : null}
-                        </button>
                     </div>
                 ) : null}
             </div>
 
             <InventoryItemSidePanel
-                site={statusSite}
-                itemId={transfer.enabled ? null : selectedItemId}
-                focusStockId={transfer.enabled ? null : selectedStockId}
-                createMode={transfer.enabled ? false : createMode}
-                createPresetCategoryId={
-                    mainTab === "category" ? selectedCategoryId : null
-                }
-                createPresetLocationId={
-                    mainTab === "location" &&
-                    selectedLocationId &&
-                    selectedLocationId !== "__unlocated__"
-                        ? selectedLocationId
-                        : null
-                }
+                site={DEFAULT_SITE}
+                itemId={createMode ? null : selectedItemId}
+                focusStockId={createMode ? null : selectedStockId}
+                createMode={createMode}
+                createPresetCategoryId={selectedCategoryId}
+                createPresetLocationId={null}
                 createStayOpen
                 categories={categories}
                 locations={allLocations}
-                preferredLocationSite={statusSite}
+                preferredLocationSite={DEFAULT_SITE}
                 itemCountByCategoryId={itemCountByCategoryId}
                 itemCountByLocationId={itemCountByLocationId}
                 isAdmin={!!isAdmin}
@@ -1007,7 +864,7 @@ function ScopedMaterialStatus() {
             />
 
             <InventoryMasterManageSidePanel
-                site={statusSite}
+                site={DEFAULT_SITE}
                 kind={masterManageKind}
                 categories={categories}
                 locations={allLocations}
@@ -1020,7 +877,7 @@ function ScopedMaterialStatus() {
 
             <InventoryTransferConfirmModal
                 open={transfer.confirmOpen}
-                fromLabel={endpointLabel(transfer.from, allLocations)}
+                fromLabel={formatCartLinesFromLabel(transfer.lines)}
                 toLabel={endpointLabel(transfer.to, allLocations)}
                 toSlotCode={transfer.toSlotCode}
                 memo={transfer.memo}
@@ -1049,9 +906,7 @@ function ScopedMaterialStatus() {
                 <InventoryTransferMobilePanel
                     open={transfer.enabled && mobileCartOpen}
                     locations={allLocations}
-                    from={transfer.from}
                     to={transfer.to}
-                    toSlotCode={transfer.toSlotCode}
                     lines={transfer.lines}
                     memo={transfer.memo}
                     summary={transfer.summary}
@@ -1059,21 +914,22 @@ function ScopedMaterialStatus() {
                     canSubmit={transfer.canSubmit}
                     submitting={transfer.submitting}
                     resultAmbiguous={transfer.resultAmbiguous}
-                    confirmOpen={transfer.confirmOpen || transfer.exitConfirmOpen ||
-                        transfer.abandonConfirmOpen || clearConfirmOpen || transfer.swapConfirmOpen || !!pendingFromChange}
+                    confirmOpen={
+                        transfer.confirmOpen ||
+                        transfer.exitConfirmOpen ||
+                        transfer.abandonConfirmOpen ||
+                        clearConfirmOpen ||
+                        !!qtyPick
+                    }
                     onClose={() => setMobileCartOpen(false)}
                     onDismissConfirm={() => {
-                        if (transfer.confirmOpen) transfer.setConfirmOpen(false);
+                        if (qtyPick) setQtyPick(null);
+                        else if (transfer.confirmOpen) transfer.setConfirmOpen(false);
                         else if (transfer.abandonConfirmOpen) transfer.setAbandonConfirmOpen(false);
                         else if (transfer.exitConfirmOpen) transfer.setExitConfirmOpen(false);
                         else if (clearConfirmOpen) setClearConfirmOpen(false);
-                        else if (transfer.swapConfirmOpen) transfer.setSwapConfirmOpen(false);
-                        else setPendingFromChange(null);
                     }}
-                    onFromChange={handleFromChange}
                     onToChange={transfer.setTo}
-                    onToSlotChange={transfer.setToSlotCode}
-                    onSwapRequest={transfer.requestSwap}
                     onMemoChange={transfer.setMemo}
                     onClearLinesRequest={() => setClearConfirmOpen(true)}
                     onRemoveLine={transfer.removeLine}
@@ -1090,7 +946,7 @@ function ScopedMaterialStatus() {
                         }
                     }}
                     onConfirmClick={() => transfer.setConfirmOpen(true)}
-                    onCancelClick={transfer.requestDisable}
+                    onCancelClick={() => setMobileCartOpen(false)}
                 />
             ) : null}
 
@@ -1103,7 +959,7 @@ function ScopedMaterialStatus() {
                 }}
                 title="위치이동 종료"
                 message={
-                    "선택한 품목이 있습니다.\n장바구니를 비우고 위치이동을 종료하시겠습니까?"
+                    "선택한 품목이 있습니다.\n바구니를 비우고 위치이동을 종료하시겠습니까?"
                 }
                 confirmText="종료"
                 cancelText="계속"
@@ -1131,33 +987,9 @@ function ScopedMaterialStatus() {
                     transfer.clearLines();
                     setClearConfirmOpen(false);
                 }}
-                title="장바구니 비우기"
+                title="바구니 비우기"
                 message={"선택한 품목을 모두 비우시겠습니까?"}
                 confirmText="비우기"
-                cancelText="취소"
-            />
-
-            <ConfirmDialog
-                isOpen={transfer.swapConfirmOpen}
-                onClose={() => transfer.setSwapConfirmOpen(false)}
-                onConfirm={transfer.confirmSwap}
-                title="출발지·도착지 전환"
-                message={
-                    "출발지와 도착지를 변경하면 선택한 품목이 초기화됩니다.\n계속하시겠습니까?"
-                }
-                confirmText="계속"
-                cancelText="취소"
-            />
-
-            <ConfirmDialog
-                isOpen={!!pendingFromChange}
-                onClose={() => setPendingFromChange(null)}
-                onConfirm={() => commitFromChange(pendingFromChange?.endpoint ?? null)}
-                title="출발지 변경"
-                message={
-                    "출발지와 도착지를 변경하면 선택한 품목이 초기화됩니다.\n계속하시겠습니까?"
-                }
-                confirmText="변경"
                 cancelText="취소"
             />
 
@@ -1173,8 +1005,23 @@ function ScopedMaterialStatus() {
                 onClose={() => setStockPicker(null)}
                 onPick={(stockId) => {
                     if (!stockPicker) return;
-                    void transfer.addStock(stockPicker.itemId, stockId);
+                    const stock = stockPicker.stocks.find((s) => s.id === stockId);
                     setStockPicker(null);
+                    if (stock && openQtyPickIfNeeded(stockPicker.itemId, stock)) {
+                        return;
+                    }
+                    void transfer.addStock(stockPicker.itemId, stockId);
+                }}
+            />
+
+            <InventoryTransferQtyModal
+                pick={qtyPick}
+                onClose={() => setQtyPick(null)}
+                onConfirm={(quantity) => {
+                    if (!qtyPick) return;
+                    const { itemId, stockId } = qtyPick;
+                    setQtyPick(null);
+                    void transfer.addStock(itemId, stockId, quantity);
                 }}
             />
         </div>

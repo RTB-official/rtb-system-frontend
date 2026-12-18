@@ -21,11 +21,16 @@ export const PATHS = {
     expenseCorporateCard: "/expense/corporate-card",
     materialsList: "/materials",
     materialsCreate: "/materials/create",
+    /** 공구·자재 관리 > 재고 현황 (공장·작업팀 통합) */
     materialsStatus: "/materials/status",
+    /** 공구·자재 관리 > 이동 이력 */
+    materialsTransferHistory: "/materials/transfer-history",
+    /** @deprecated 통합 경로로 리다이렉트 */
     materialsStatusFactory: "/materials/status/factory",
+    /** @deprecated 통합 경로로 리다이렉트 */
     materialsStatusWorkteam: "/materials/status/workteam",
-    /** @deprecated workteam으로 이전 — 구 북마크 호환 */
-    materialsStatusUlsan: "/materials/status/workteam",
+    /** @deprecated workteam → 통합 경로 */
+    materialsStatusUlsan: "/materials/status/ulsan",
     vacation: "/vacation",
     members: "/members",
     vehicles: "/vehicles",
