@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useSidebarOpen } from "../../hooks/useSidebarOpen";
 import useIsMobile from "../../hooks/useIsMobile";
 import Sidebar from "../../components/Sidebar";
@@ -37,6 +37,7 @@ import {
 
 const ITEMS_PER_PAGE = 10;
 const SEARCH_DEBOUNCE_MS = 300;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const searchIcon = (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -55,6 +56,7 @@ function approvalStatusLabel(item: Pick<MaterialPurchaseListItem, "urgent" | "am
 
 export default function MaterialsPage({ title }: { title: string }) {
     const navigate = useNavigate();
+    const [searchParams, setSearchParams] = useSearchParams();
     const isMobile = useIsMobile();
     const { user } = useAuth();
     const [sidebarOpen, setSidebarOpen] = useSidebarOpen();
@@ -128,6 +130,19 @@ export default function MaterialsPage({ title }: { title: string }) {
             cancelled = true;
         };
     }, []);
+
+    // 알림에서 온 주소(/materials?purchase=…&line=…)면 그 품목 상세를 연다.
+    // 주소에서는 바로 지운다: 창을 닫은 뒤 같은 알림을 다시 눌러도 열리게
+    useEffect(() => {
+        const purchaseId = searchParams.get("purchase");
+        const lineId = searchParams.get("line");
+        if (!purchaseId && !lineId) return;
+        if (purchaseId && lineId && UUID_RE.test(purchaseId) && UUID_RE.test(lineId)) {
+            setDetail(null);
+            setDetailTarget({ purchaseId, lineId });
+        }
+        setSearchParams({}, { replace: true });
+    }, [searchParams, setSearchParams]);
 
     useEffect(() => {
         if (!detailTarget) {

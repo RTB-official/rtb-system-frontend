@@ -1,0 +1,10 @@
+{
+    "name": "RTB통합 관리 시스템",
+    "short_name": "RTB",
+    "start_url": "/",
+    "scope": "/",
+    "display": "standalone",
+    "background_color": "#ffffff",
+    "theme_color": "#ffffff",
+    "icons": [{ "src": "/images/RTBlogo.png", "sizes": "201x202", "type": "image/png" }]
+}

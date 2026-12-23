@@ -20,6 +20,7 @@ import {
     type MaterialPurchaseListItem,
     type MaterialPurchaseListReceipt,
 } from "../../lib/materialPurchaseApi";
+import { notifyMaterialPurchase } from "../../lib/materialPurchaseNotifyApi";
 import Chip from "../../components/ui/Chip";
 import ImagePreviewModal from "../../components/ui/ImagePreviewModal";
 import SchedulePickModal, { type SchedulePickItem } from "./SchedulePickModal";
@@ -667,7 +668,7 @@ export default function MaterialPurchasePage() {
         const isWork = purchaseKind === "work";
         setSaving(true);
         try {
-            await createMaterialPurchase({
+            const purchaseId = await createMaterialPurchase({
                 status: "confirmed",
                 kind: purchaseKind,
                 vesselName: isWork ? vessel : "",
@@ -686,6 +687,7 @@ export default function MaterialPurchasePage() {
                     receipts: line.receipts.map((receipt) => receipt.file),
                 })),
             });
+            void notifyMaterialPurchase(purchaseId); // 기다리지 않는다. 화면을 옮겨도 요청은 이어진다
             showSuccess("등록되었습니다.");
             navigate(PATHS.materialsList);
         } catch (error) {

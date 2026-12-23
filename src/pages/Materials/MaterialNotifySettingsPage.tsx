@@ -1,4 +1,4 @@
-// 자재(구매·가공) > 알림 관리. 금액대별로 알림을 받을 공무팀 직원을 넣고 뺀다
+// 자재(구매·가공) > 알림 관리. 금액대 · 긴급 구매별로 알림을 받을 공무팀 직원을 넣고 빼고, 지금 쓰는 기기를 등록한다
 // 공무팀 admin 만 쓸 수 있다. 그 밖의 사람이 주소로 들어오면 목록으로 돌려보낸다 (DB 도 같은 기준으로 막는다)
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Navigate } from "react-router-dom";
@@ -21,8 +21,10 @@ import {
     type GongmuMember,
     type NotifyTier,
 } from "../../lib/materialPurchaseNotifyApi";
+import { fetchGongmuPushDevices } from "../../lib/webPush";
+import NotifyThisDevice from "./NotifyThisDevice";
 
-const TIERS: NotifyTier[] = ["mid", "high"];
+const TIERS: NotifyTier[] = ["mid", "high", "urgent"];
 
 export default function MaterialNotifySettingsPage() {
     const { profile } = useAuth();
@@ -44,13 +46,30 @@ function NotifySettingsScreen() {
     const [recipients, setRecipients] = useState<Record<NotifyTier, Set<string>>>({
         mid: new Set(),
         high: new Set(),
+        urgent: new Set(),
     });
+    /** 직원별 등록 기기 이름. null 이면 불러오지 못한 것이라 「기기 없음」으로 말하지 않는다 */
+    const [devices, setDevices] = useState<Map<string, string[]> | null>(null);
     const [state, setState] = useState<LoadState>("loading");
     const [error, setError] = useState("");
     /** 저장 중인 줄 (tier:userId) — 같은 줄을 연달아 눌러 요청이 엇갈리지 않게 */
     const [saving, setSaving] = useState<Set<string>>(new Set());
 
+    const loadDevices = useCallback(async () => {
+        try {
+            const next = new Map<string, string[]>();
+            for (const d of await fetchGongmuPushDevices()) {
+                next.set(d.userId, [...(next.get(d.userId) ?? []), d.label]);
+            }
+            setDevices(next);
+        } catch (err) {
+            console.error(err);
+            setDevices(null);
+        }
+    }, []);
+
     const load = useCallback(async () => {
+        void loadDevices(); // 기기 목록이 안 와도 받는 사람은 고칠 수 있게 따로 부른다
         setState("loading");
         try {
             const [nextMembers, nextRecipients] = await Promise.all([
@@ -68,7 +87,7 @@ function NotifySettingsScreen() {
                 setState("error");
             }
         }
-    }, []);
+    }, [loadDevices]);
 
     useEffect(() => {
         void load();
@@ -115,7 +134,8 @@ function NotifySettingsScreen() {
     const countOf = (t: NotifyTier) => [...recipients[t]].filter((id) => memberIds.has(id)).length;
     const tabItems = TIERS.map((t) => ({
         value: t,
-        label: state === "ready" ? `${NOTIFY_TIER_LABEL[t]} (${countOf(t)})` : NOTIFY_TIER_LABEL[t],
+        // \u00a0: 좁은 화면에서 사람 수만 다음 줄로 떨어지지 않게
+        label: state === "ready" ? `${NOTIFY_TIER_LABEL[t]}\u00a0(${countOf(t)})` : NOTIFY_TIER_LABEL[t],
     }));
 
     return (
@@ -139,11 +159,14 @@ function NotifySettingsScreen() {
 
                 <div className="flex-1 overflow-y-auto px-4 py-4 md:px-6 md:py-6 lg:px-9 lg:py-9">
                     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
-                        <Tabs items={tabItems} value={tier} onChange={(v) => setTier(v as NotifyTier)} />
+                        <NotifyThisDevice onChanged={() => void loadDevices()} />
 
-                        <p className="rounded-lg bg-gray-50 px-3 py-2 text-[13px] text-gray-500">
-                            카카오 알림톡 발송은 아직 연결되지 않았습니다. 받을 사람만 미리 정해 둡니다.
-                        </p>
+                        <Tabs
+                            items={tabItems}
+                            value={tier}
+                            onChange={(v) => setTier(v as NotifyTier)}
+                            className="break-keep"
+                        />
 
                         {state === "loading" ? (
                             <Notice>불러오는 중...</Notice>
@@ -167,6 +190,7 @@ function NotifySettingsScreen() {
                                 {members.map((m) => {
                                     const on = recipients[tier].has(m.id);
                                     const busy = saving.has(`${tier}:${m.id}`);
+                                    const labels = devices?.get(m.id) ?? [];
                                     return (
                                         <li key={m.id}>
                                             {/* 줄 전체가 스위치 (작은 스위치만 눌리지 않게) */}
@@ -189,13 +213,19 @@ function NotifySettingsScreen() {
                                                             </span>
                                                         ) : null}
                                                     </p>
-                                                    <p
-                                                        className={`mt-0.5 text-xs ${
-                                                            m.phone ? "text-gray-500" : "text-orange-600"
-                                                        }`}
-                                                    >
-                                                        {m.phone || "전화번호 없음 · 알림톡을 받을 수 없습니다"}
-                                                    </p>
+                                                    {devices ? (
+                                                        <p
+                                                            className={`mt-0.5 text-xs ${
+                                                                on && labels.length === 0
+                                                                    ? "text-orange-600"
+                                                                    : "text-gray-500"
+                                                            }`}
+                                                        >
+                                                            {labels.length > 0
+                                                                ? [...new Set(labels)].join(", ")
+                                                                : "등록된 기기 없음"}
+                                                        </p>
+                                                    ) : null}
                                                 </div>
                                                 <span
                                                     aria-hidden
