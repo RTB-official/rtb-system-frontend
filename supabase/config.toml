@@ -4,3 +4,10 @@ verify_jwt = false
 
 [functions.create-notifications]
 verify_jwt = false
+
+# 로그인 확인은 함수 안에서 한다 (create-notifications 와 같은 방식)
+[functions.web-push-test]
+verify_jwt = false
+
+[functions.material-purchase-notify]
+verify_jwt = false

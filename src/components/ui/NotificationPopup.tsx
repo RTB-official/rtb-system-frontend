@@ -157,6 +157,8 @@ export default function NotificationPopup({
         item: NotificationItem
     ): "vehicles" | "members" | "vacation" | null => {
         const meta = parseMeta(item.meta);
+        // 자재명에 「검사」「차량」 같은 말이 있어도 다른 메뉴 알림으로 보지 않는다
+        if (meta?.kind === "material_purchase") return null;
         const title = `${item.title ?? ""} ${item.message ?? ""}`;
 
         // 🚗 차량

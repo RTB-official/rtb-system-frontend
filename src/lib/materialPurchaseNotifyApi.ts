@@ -1,13 +1,15 @@
-// 자재(구매·가공) > 알림 관리: 금액대별 알림 받는 공무팀 직원
+// 자재(구매·가공) > 알림 관리: 금액대 · 긴급 구매별 알림 받는 공무팀 직원, 그리고 품목 알림 보내기
 // DB: supabase/migrations/20261218150000_material_purchase_notify_recipients.sql (공무팀 admin 만)
+//     supabase/migrations/20261223140000_material_purchase_notify_send.sql
 import { supabase } from "./supabase";
 import { ROLE_ORDER } from "../pages/Members/constants";
 
-export type NotifyTier = "mid" | "high";
+export type NotifyTier = "mid" | "high" | "urgent";
 
 export const NOTIFY_TIER_LABEL: Record<NotifyTier, string> = {
-    mid: "10만 원 초과 ~ 30만 원 미만",
+    mid: "10만 원 이상 ~ 30만 원 미만",
     high: "30만 원 이상",
+    urgent: "긴급 구매",
 };
 
 export type GongmuMember = {
@@ -15,7 +17,6 @@ export type GongmuMember = {
     name: string;
     email: string;
     position: string;
-    phone: string;
 };
 
 export class NotifySetupMissingError extends Error {}
@@ -32,7 +33,7 @@ function toError(error: { code?: string; message?: string } | null, fallback: st
 export async function fetchGongmuMembers(): Promise<GongmuMember[]> {
     const { data, error } = await supabase
         .from("profiles")
-        .select("id, name, username, email, position, phone_number")
+        .select("id, name, username, email, position")
         .eq("department", "공무팀");
     if (error) throw toError(error, "공무팀 직원 목록을 불러오지 못했습니다.");
     return (data ?? [])
@@ -41,7 +42,6 @@ export async function fetchGongmuMembers(): Promise<GongmuMember[]> {
             name: ((p.name as string | null) || (p.username as string | null) || "").trim(),
             email: (p.email as string | null) ?? "",
             position: ((p.position as string | null) ?? "").trim(),
-            phone: ((p.phone_number as string | null) ?? "").trim(),
         }))
         .sort(
             (a, b) =>
@@ -50,13 +50,13 @@ export async function fetchGongmuMembers(): Promise<GongmuMember[]> {
         );
 }
 
-/** 금액대별 받는 사람 id */
+/** 구분별 받는 사람 id */
 export async function fetchNotifyRecipients(): Promise<Record<NotifyTier, Set<string>>> {
     const { data, error } = await supabase
         .from("material_purchase_notify_recipients")
         .select("tier, user_id");
     if (error) throw toError(error, "알림 받는 사람을 불러오지 못했습니다.");
-    const out: Record<NotifyTier, Set<string>> = { mid: new Set(), high: new Set() };
+    const out: Record<NotifyTier, Set<string>> = { mid: new Set(), high: new Set(), urgent: new Set() };
     for (const row of data ?? []) {
         const tier = row.tier as NotifyTier;
         if (tier in out) out[tier].add(row.user_id as string);
@@ -79,4 +79,17 @@ export async function removeNotifyRecipient(tier: NotifyTier, userId: string): P
         .eq("tier", tier)
         .eq("user_id", userId);
     if (error) throw toError(error, "알림 받는 사람을 빼지 못했습니다.");
+}
+
+/**
+ * 구매를 등록하거나 고친 뒤 부른다. 알려야 하는 품목인지는 서버가 정하고, 이미 알린 품목은 다시 보내지 않는다.
+ * 알림이 실패해도 구매는 이미 저장됐으므로 화면에 오류를 내지 않는다.
+ */
+export async function notifyMaterialPurchase(purchaseId: string): Promise<void> {
+    try {
+        const { error } = await supabase.functions.invoke("material-purchase-notify", { body: { purchaseId } });
+        if (error) console.error("자재 구매 알림 실패:", error);
+    } catch (err) {
+        console.error("자재 구매 알림 실패:", err);
+    }
 }

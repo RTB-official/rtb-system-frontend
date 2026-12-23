@@ -570,8 +570,9 @@ export async function fetchMaterialPurchaseDetail(
             "id, user_id, status, kind, approval_status, purchased, vessel_name, order_group, order_persons, trip_purpose, created_at, material_purchase_lines(id, sort_order, material_name, vendor, amount, currency, spec, grade, note, urgent, material_purchase_receipts(id, storage_path, file_name, content_type))"
         )
         .eq("id", purchaseId)
-        .single();
+        .maybeSingle();
 
+    if (!error && !data) throw new Error("삭제된 자재입니다.");
     if (error || !data) {
         throw new Error(error?.message || "상세 정보를 불러오지 못했습니다.");
     }
@@ -587,7 +588,7 @@ export async function fetchMaterialPurchaseDetail(
         .filter((line) => !lineId || line.id === lineId);
 
     if (lineId && lines.length === 0) {
-        throw new Error("해당 자재 정보를 찾을 수 없습니다.");
+        throw new Error("삭제된 자재입니다.");
     }
 
     const receiptPaths = [

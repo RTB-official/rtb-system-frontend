@@ -61,7 +61,10 @@ function LoginPage() {
       : "";
 
     const nextRole = res.role;
-    if (nextRole === "admin") {
+    if (redirectTo.startsWith("/materials?purchase=")) {
+      // 자재 알림을 눌렀는데 로그인이 풀려 있던 경우: 보던 품목 상세로 보낸다
+      nav(redirectTo, { replace: true });
+    } else if (nextRole === "admin") {
       nav("/dashboard", { replace: true });
     } else {
       if (redirectTo && redirectTo.startsWith("/report/pdf")) {

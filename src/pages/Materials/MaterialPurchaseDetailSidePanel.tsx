@@ -21,6 +21,7 @@ import {
     type MaterialPurchaseKind,
     type MaterialPurchaseReceiptDetail,
 } from "../../lib/materialPurchaseApi";
+import { notifyMaterialPurchase } from "../../lib/materialPurchaseNotifyApi";
 import { useAuth } from "../../store/auth";
 import {
     RECEIPT_TYPE_ERROR,
@@ -401,6 +402,7 @@ export default function MaterialPurchaseDetailSidePanel({
                 keptReceiptIds: draft.keptReceiptIds,
                 newReceipts: draft.newReceipts.map((receipt) => receipt.file),
             });
+            void notifyMaterialPurchase(view.id); // 금액대가 올라갔거나 긴급으로 바꿨으면 서버가 알린다
             await onSaved();
             revokeNewReceipts(draft.newReceipts);
             setDraft(null);
