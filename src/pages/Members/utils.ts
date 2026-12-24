@@ -47,3 +47,49 @@ export function formatPassportExpiry(
     }
     return { formatted, isWithinYear };
 }
+
+export type PassportExpiryDdayStatus = "ok" | "soon" | "expired";
+
+export interface PassportExpiryDdayInfo {
+    daysLeft: number;
+    label: string;
+    status: PassportExpiryDdayStatus;
+}
+
+const PASSPORT_EXPIRY_WARN_DAYS = 365;
+
+function parseIsoDateLocal(value: string): Date | null {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+    if (!match) return null;
+    const y = Number(match[1]);
+    const m = Number(match[2]);
+    const d = Number(match[3]);
+    if (!y || !m || !d) return null;
+    return new Date(y, m - 1, d);
+}
+
+/** 여권 만료일 기준 D-Day. 예: D-30, D-day, 만료 D+3 */
+export function getPassportExpiryDdayInfo(
+    isoDate?: string | null,
+    today: Date = new Date()
+): PassportExpiryDdayInfo | null {
+    const target = parseIsoDateLocal((isoDate || "").slice(0, 10));
+    if (!target) return null;
+    const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    const daysLeft = Math.round((target.getTime() - start.getTime()) / (24 * 60 * 60 * 1000));
+    if (daysLeft < 0) {
+        return {
+            daysLeft,
+            label: `만료 D+${Math.abs(daysLeft)}`,
+            status: "expired",
+        };
+    }
+    if (daysLeft === 0) {
+        return { daysLeft: 0, label: "D-day", status: "soon" };
+    }
+    return {
+        daysLeft,
+        label: `D-${daysLeft}`,
+        status: daysLeft <= PASSPORT_EXPIRY_WARN_DAYS ? "soon" : "ok",
+    };
+}
