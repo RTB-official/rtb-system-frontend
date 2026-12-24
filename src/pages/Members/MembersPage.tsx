@@ -6,7 +6,6 @@ import { supabase } from "../../lib/supabase";
 import Header from "../../components/common/Header";
 import Tabs from "../../components/common/Tabs";
 import ActionMenu from "../../components/common/ActionMenu";
-import AddMemberModal from "../../components/modals/AddMemberModal";
 import ResetPasswordModal from "../../components/modals/ResetPasswordModal";
 import PageContainer from "../../components/common/PageContainer";
 import MembersSkeleton from "../../components/common/skeletons/MembersSkeleton";
@@ -16,9 +15,9 @@ import { uploadPassportPhoto, uploadProfilePhoto, uploadSignature } from "../../
 import { useMembersData } from "./useMembersData";
 import { getFilteredMembers, getMembersByRole } from "./membersListUtils";
 import { normalizeDateToISO } from "./utils";
-import type { MembersTab } from "./types";
+import type { MemberEditPayload, MembersTab } from "./types";
 import MembersMobileList from "./MembersMobileList";
-import MembersMobileDetailSheet from "./MembersMobileDetailSheet";
+import MembersDetailSidePanel from "./MembersDetailSidePanel";
 import MembersTableDesktop from "./MembersTableDesktop";
 
 export default function MembersPage() {
@@ -41,13 +40,13 @@ export default function MembersPage() {
     const [activeTab, setActiveTab] = useState<MembersTab>("ALL");
     const [page, setPage] = useState(1);
     const [sidebarOpen, setSidebarOpen] = useSidebarOpen();
-    const [editModalOpen, setEditModalOpen] = useState(false);
+    const [panelStartInEdit, setPanelStartInEdit] = useState(false);
     const [resetPasswordModalOpen, setResetPasswordModalOpen] = useState(false);
     const [actionOpen, setActionOpen] = useState(false);
     const [actionAnchor, setActionAnchor] = useState<HTMLElement | null>(null);
     const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
     const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
-    const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+    const [detailOpen, setDetailOpen] = useState(false);
 
     const PAGE_SIZE = isStaff ? 14 : 10;
     const filteredMembers = useMemo(
@@ -127,41 +126,23 @@ export default function MembersPage() {
                                         sections={membersByRole}
                                         onMemberClick={(member) => {
                                             setSelectedMemberId(member.id);
-                                            setMobileDetailOpen(true);
+                                            setPanelStartInEdit(false);
+                                            setDetailOpen(true);
                                         }}
                                     />
                                 </div>
-
-                                {mobileDetailOpen && selectedMember && (
-                                    <MembersMobileDetailSheet
-                                        member={selectedMember}
-                                        onClose={() => setMobileDetailOpen(false)}
-                                        onEdit={() => {
-                                            setMobileDetailOpen(false);
-                                            setEditModalOpen(true);
-                                        }}
-                                        onResetPassword={() => {
-                                            setMobileDetailOpen(false);
-                                            setResetPasswordModalOpen(true);
-                                        }}
-                                        onDelete={() => {
-                                            setMobileDetailOpen(false);
-                                            setDeleteConfirmOpen(true);
-                                        }}
-                                        isAdmin={isAdmin}
-                                        myUserId={myUserId}
-                                        isStaff={isStaff}
-                                        isStaffRole={isStaffRole}
-                                        downloadStorageFile={downloadStorageFile}
-                                        showError={showError}
-                                    />
-                                )}
 
                                 <MembersTableDesktop
                                     data={pagedMembers}
                                     page={page}
                                     pageCount={pageCount}
                                     onPageChange={setPage}
+                                    selectedMemberId={detailOpen ? selectedMemberId : null}
+                                    onRowClick={(member) => {
+                                        setSelectedMemberId(member.id);
+                                        setPanelStartInEdit(false);
+                                        setDetailOpen(true);
+                                    }}
                                     isAdmin={isAdmin}
                                     myUserId={myUserId}
                                     isStaff={isStaff}
@@ -179,20 +160,30 @@ export default function MembersPage() {
                 </div>
             </div>
 
-            <AddMemberModal
-                isOpen={editModalOpen}
-                onClose={() => setEditModalOpen(false)}
+            <MembersDetailSidePanel
+                isOpen={detailOpen && !!selectedMember}
                 member={selectedMember}
+                canEdit={!!selectedMember && ((isAdmin && !isStaffRole) || selectedMember.id === myUserId)}
+                canViewFiles={!!selectedMember && (isAdmin || selectedMember.id === myUserId)}
                 canEditTeamPosition={isRoleAdmin}
-                onSubmit={async (payload) => {
-                    if (!selectedMemberId || !selectedMember) return;
+                startInEdit={panelStartInEdit}
+                onClose={() => {
+                    setDetailOpen(false);
+                    setPanelStartInEdit(false);
+                }}
+                onSave={async (payload: MemberEditPayload) => {
+                    if (!selectedMemberId || !selectedMember) return false;
                     if ((isStaffRole || !isAdmin) && selectedMemberId !== myUserId) {
                         showError("본인 계정만 수정할 수 있습니다.");
-                        return;
+                        return false;
                     }
                     const domain = selectedMember.email?.split("@")[1] || "rtb-kor.com";
-                    const localPart = (payload.emailPrefix || "").split("@")[0].trim();
-                    const nextEmail = localPart ? `${localPart}@${domain}` : selectedMember.email || "";
+                    const rawEmail = (payload.email || "").trim();
+                    const nextEmail = rawEmail.includes("@")
+                        ? rawEmail
+                        : rawEmail
+                          ? `${rawEmail}@${domain}`
+                          : selectedMember.email || "";
                     const joinISO = normalizeDateToISO(payload.joinDate);
                     const birthISO = normalizeDateToISO(payload.birthDate);
                     const passportExpiryISO = normalizeDateToISO(payload.passportExpiry);
@@ -200,6 +191,7 @@ export default function MembersPage() {
                     const { error } = await supabase
                         .from("profiles")
                         .update({
+                            name: payload.name,
                             join_date: joinISO,
                             birth_date: birthISO,
                             email: nextEmail,
@@ -212,7 +204,7 @@ export default function MembersPage() {
 
                     if (error) {
                         showError("구성원 정보 수정에 실패했습니다.");
-                        return;
+                        return false;
                     }
                     if (payload.profilePhotoFile) {
                         try {
@@ -232,6 +224,25 @@ export default function MembersPage() {
                             }
                         } catch (e: any) {
                             showError(e?.message || "증명사진 업로드에 실패했습니다.");
+                        }
+                    } else if (payload.removeProfilePhoto) {
+                        try {
+                            const prevBucket = selectedMember.profilePhotoBucket;
+                            const prevPath = selectedMember.profilePhotoPath;
+                            const { error: clearError } = await supabase
+                                .from("profiles")
+                                .update({
+                                    profile_photo_bucket: null,
+                                    profile_photo_path: null,
+                                    profile_photo_name: null,
+                                })
+                                .eq("id", selectedMemberId);
+                            if (clearError) throw clearError;
+                            if (prevBucket && prevPath) {
+                                await deleteStorageFile(prevBucket, prevPath);
+                            }
+                        } catch (e: any) {
+                            showError(e?.message || "증명사진 삭제에 실패했습니다.");
                         }
                     }
                     if (payload.signatureFile) {
@@ -253,6 +264,25 @@ export default function MembersPage() {
                         } catch (e: any) {
                             showError(e?.message || "서명 업로드에 실패했습니다.");
                         }
+                    } else if (payload.removeSignature) {
+                        try {
+                            const prevBucket = selectedMember.signatureBucket;
+                            const prevPath = selectedMember.signaturePath;
+                            const { error: clearError } = await supabase
+                                .from("profiles")
+                                .update({
+                                    signature_bucket: null,
+                                    signature_path: null,
+                                    signature_name: null,
+                                })
+                                .eq("id", selectedMemberId);
+                            if (clearError) throw clearError;
+                            if (prevBucket && prevPath) {
+                                await deleteStorageFile(prevBucket, prevPath);
+                            }
+                        } catch (e: any) {
+                            showError(e?.message || "서명 삭제에 실패했습니다.");
+                        }
                     }
                     const { error: ppError } = await supabase.from("profile_passports").upsert(
                         {
@@ -266,7 +296,7 @@ export default function MembersPage() {
                     );
                     if (ppError) {
                         showError("여권정보 저장에 실패했습니다.");
-                        return;
+                        return false;
                     }
                     if (payload.passportPhotoFile) {
                         try {
@@ -288,10 +318,31 @@ export default function MembersPage() {
                         } catch (e: any) {
                             showError(e?.message || "여권사진 업로드에 실패했습니다.");
                         }
+                    } else if (payload.removePassportPhoto) {
+                        try {
+                            const prevBucket = selectedMember.passportPhotoBucket;
+                            const prevPath = selectedMember.passportPhotoPath;
+                            const { error: clearError } = await supabase.from("profile_passports").upsert(
+                                {
+                                    user_id: selectedMemberId,
+                                    passport_image_bucket: null,
+                                    passport_image_path: null,
+                                    passport_image_name: null,
+                                },
+                                { onConflict: "user_id" }
+                            );
+                            if (clearError) throw clearError;
+                            if (prevBucket && prevPath) {
+                                await deleteStorageFile(prevBucket, prevPath);
+                            }
+                        } catch (e: any) {
+                            showError(e?.message || "여권사진 삭제에 실패했습니다.");
+                        }
                     }
                     showSuccess("구성원 정보가 수정되었습니다.");
-                    setEditModalOpen(false);
+                    setPanelStartInEdit(false);
                     await fetchMembers();
+                    return true;
                 }}
             />
 
@@ -302,7 +353,8 @@ export default function MembersPage() {
                 onEdit={() => {
                     if ((isStaffRole || !isAdmin) && selectedMemberId !== myUserId) return;
                     setActionOpen(false);
-                    setEditModalOpen(true);
+                    setPanelStartInEdit(true);
+                    setDetailOpen(true);
                 }}
                 onResetPassword={() => {
                     if ((isStaffRole || !isAdmin) && selectedMemberId !== myUserId) return;
@@ -328,6 +380,7 @@ export default function MembersPage() {
                     showSuccess("삭제 완료");
                     setActionOpen(false);
                     setActionAnchor(null);
+                    setDetailOpen(false);
                     await fetchMembers();
                 }}
                 title="구성원 삭제"

@@ -27,6 +27,27 @@ export type Member = {
     signatureName: string;
 };
 
+export type MemberEditPayload = {
+    name: string;
+    email: string;
+    phone: string;
+    address: string;
+    team: string;
+    position: string;
+    joinDate: string;
+    birthDate: string;
+    passportLastName: string;
+    passportFirstName: string;
+    passportNo: string;
+    passportExpiry: string;
+    profilePhotoFile?: File | null;
+    passportPhotoFile?: File | null;
+    signatureFile?: File | null;
+    removeProfilePhoto?: boolean;
+    removePassportPhoto?: boolean;
+    removeSignature?: boolean;
+};
+
 export type MembersTab = "ALL" | "ADMIN" | "STAFF";
 
 export type MemberSection = { role: string; members: Member[] };

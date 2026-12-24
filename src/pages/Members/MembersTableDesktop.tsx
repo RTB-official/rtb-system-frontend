@@ -7,6 +7,8 @@ interface MembersTableDesktopProps extends MembersTableColumnOpts {
     page: number;
     pageCount: number;
     onPageChange: (page: number) => void;
+    selectedMemberId?: string | null;
+    onRowClick?: (member: Member) => void;
 }
 
 export default function MembersTableDesktop({
@@ -14,6 +16,8 @@ export default function MembersTableDesktop({
     page,
     pageCount,
     onPageChange,
+    selectedMemberId,
+    onRowClick,
     ...columnOpts
 }: MembersTableDesktopProps) {
     return (
@@ -23,6 +27,10 @@ export default function MembersTableDesktop({
                 data={data}
                 rowKey="id"
                 emptyText="등록된 구성원이 없습니다."
+                onRowClick={onRowClick}
+                rowClassName={(row) =>
+                    selectedMemberId && row.id === selectedMemberId ? "bg-blue-50" : ""
+                }
                 pagination={{
                     currentPage: page,
                     totalPages: pageCount,

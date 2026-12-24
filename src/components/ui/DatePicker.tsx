@@ -14,8 +14,8 @@ interface DatePickerProps {
     placeholder?: string;
     className?: string;
     inputClassName?: string;
-    /** korean: "2026년 9월 22일" (default). iso: "2026-09-22" for narrow fields. */
-    displayFormat?: "korean" | "iso";
+    /** korean: "2026년 9월 22일" (default). iso: "2026-09-22" for narrow fields. dot: "2026.09.22". */
+    displayFormat?: "korean" | "iso" | "dot";
     label?: string;
     icon?: React.ReactNode;
     iconPosition?: "left" | "right";
@@ -215,6 +215,7 @@ export default function DatePicker({
     const formatDisplayValue = () => {
         if (!value) return "";
         if (displayFormat === "iso") return value;
+        if (displayFormat === "dot") return value.replace(/-/g, ".");
         // Parse YYYY-MM-DD as local date (avoid UTC shift)
         const [y, m, d] = value.split("-").map(Number);
         if (!y || !m || !d) return value;
