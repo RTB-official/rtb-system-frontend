@@ -79,18 +79,22 @@ function groupByDepth<T extends { sourceDepth: number }>(
 
 function DepthChipRow({
     depth,
+    badge,
     children,
     uniform = false,
 }: {
-    depth: number;
+    depth?: number;
+    /** depth 대신 표시할 배지 문구 (예: 공통) */
+    badge?: string;
     children: ReactNode;
     /** true면 가로 3열 균일 배지 */
     uniform?: boolean;
 }) {
+    const label = badge ?? (depth != null ? `${depth}단` : "");
     return (
         <div className="flex flex-col gap-1">
             <span className="w-fit rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-bold leading-none text-gray-600">
-                {depth}단
+                {label}
             </span>
             <div
                 className={
@@ -320,6 +324,17 @@ export default function InventoryCategoryFieldsSidePanel({
     const dateInheritedFields = inheritedFields.filter(isInventoryDateFormField);
     const textFields = fields.filter((f) => !isInventoryDateFormField(f));
     const dateFields = fields.filter(isInventoryDateFormField);
+    /** 수량·EA는 단수와 무관하게 최상위 "공통"으로 표시 */
+    const quantityInheritedFields = textInheritedFields.filter(
+        isInventoryQuantityFormField
+    );
+    const nonQuantityInheritedFields = textInheritedFields.filter(
+        (f) => !isInventoryQuantityFormField(f)
+    );
+    const quantityOwnFields = textFields.filter(isInventoryQuantityFormField);
+    const nonQuantityOwnFields = textFields.filter(
+        (f) => !isInventoryQuantityFormField(f)
+    );
 
     const clearFieldDraft = () => {
         setEditingFieldId(null);
@@ -1056,9 +1071,75 @@ export default function InventoryCategoryFieldsSidePanel({
                             {editingFieldId ? "수정 저장" : "추가"}
                         </Button>
                     </div>
-                    {(textInheritedFields.length > 0 || textFields.length > 0) && (
+                    {(quantityInheritedFields.length > 0 ||
+                        quantityOwnFields.length > 0 ||
+                        nonQuantityInheritedFields.length > 0 ||
+                        nonQuantityOwnFields.length > 0) && (
                         <div className="flex flex-col gap-1.5">
-                            {groupByDepth(textInheritedFields).map(
+                            {(quantityInheritedFields.length > 0 ||
+                                quantityOwnFields.length > 0) && (
+                                <DepthChipRow badge="공통" uniform>
+                                    {quantityInheritedFields.map((field) => {
+                                        const on = !disabledFieldSet.has(field.id);
+                                        return (
+                                            <Chip
+                                                key={`inherited-qty-${field.id}`}
+                                                color={on ? "blue-500" : "gray-400"}
+                                                variant={on ? "filled" : "outline"}
+                                                size="md"
+                                                className={`w-full min-w-0 max-w-full overflow-hidden transition-all duration-150 ${
+                                                    on
+                                                        ? "hover:brightness-110 hover:shadow-sm hover:ring-2 hover:ring-black/10"
+                                                        : "hover:border-gray-500 hover:bg-gray-50 hover:text-gray-700"
+                                                } ${controlsDisabled ? "pointer-events-none opacity-60" : ""}`}
+                                                onClick={
+                                                    controlsDisabled
+                                                        ? undefined
+                                                        : () =>
+                                                              toggleInheritedField(
+                                                                  field.id
+                                                              )
+                                                }
+                                            >
+                                                <span className="min-w-0 truncate">
+                                                    {formatFieldChipLabel(field)}
+                                                </span>
+                                            </Chip>
+                                        );
+                                    })}
+                                    {quantityOwnFields.map((field) => {
+                                        const isEditing = editingFieldId === field.id;
+                                        return (
+                                            <Chip
+                                                key={field.id}
+                                                color="blue-500"
+                                                variant="filled"
+                                                size="md"
+                                                className={`w-full min-w-0 max-w-full overflow-hidden transition-all duration-150 hover:brightness-110 hover:shadow-sm hover:ring-2 hover:ring-black/15 ${
+                                                    isEditing
+                                                        ? "ring-2 ring-gray-900 ring-offset-1"
+                                                        : ""
+                                                } ${controlsDisabled ? "pointer-events-none opacity-60" : ""}`}
+                                                onClick={
+                                                    controlsDisabled
+                                                        ? undefined
+                                                        : () => startEditField(field)
+                                                }
+                                                onRemove={
+                                                    controlsDisabled
+                                                        ? undefined
+                                                        : () => removeField(field.id)
+                                                }
+                                            >
+                                                <span className="min-w-0 truncate">
+                                                    {formatFieldChipLabel(field)}
+                                                </span>
+                                            </Chip>
+                                        );
+                                    })}
+                                </DepthChipRow>
+                            )}
+                            {groupByDepth(nonQuantityInheritedFields).map(
                                 ({ depth, items: depthFields }) => (
                                     <DepthChipRow
                                         key={`fields-${depth}`}
@@ -1083,7 +1164,8 @@ export default function InventoryCategoryFieldsSidePanel({
                                                             : "hover:border-gray-500 hover:bg-gray-50 hover:text-gray-700"
                                                     } ${controlsDisabled ? "pointer-events-none opacity-60" : ""}`}
                                                     onClick={
-                                                        controlsDisabled ? undefined
+                                                        controlsDisabled
+                                                            ? undefined
                                                             : () =>
                                                                   toggleInheritedField(
                                                                       field.id
@@ -1099,9 +1181,9 @@ export default function InventoryCategoryFieldsSidePanel({
                                     </DepthChipRow>
                                 )
                             )}
-                            {textFields.length > 0 && (
+                            {nonQuantityOwnFields.length > 0 && (
                                 <DepthChipRow depth={ownDepth} uniform>
-                                    {textFields.map((field) => {
+                                    {nonQuantityOwnFields.map((field) => {
                                         const isEditing = editingFieldId === field.id;
                                         return (
                                             <Chip
@@ -1115,11 +1197,13 @@ export default function InventoryCategoryFieldsSidePanel({
                                                         : ""
                                                 } ${controlsDisabled ? "pointer-events-none opacity-60" : ""}`}
                                                 onClick={
-                                                    controlsDisabled ? undefined
+                                                    controlsDisabled
+                                                        ? undefined
                                                         : () => startEditField(field)
                                                 }
                                                 onRemove={
-                                                    controlsDisabled ? undefined
+                                                    controlsDisabled
+                                                        ? undefined
                                                         : () => removeField(field.id)
                                                 }
                                             >

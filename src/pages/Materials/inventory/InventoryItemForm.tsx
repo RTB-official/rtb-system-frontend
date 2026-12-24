@@ -634,7 +634,7 @@ export default function InventoryItemForm({
         (p) => !values.removePhotoIds.includes(p.id)
     );
     const selectedCategory = flatCategories.find((c) => c.id === values.categoryId) ?? null;
-    // 4단계+ 조상 설정 상속 + 기본 수량·EA
+    // 3단계+ 조상 설정 상속 + 기본 수량·EA
     const categoryFields = resolveInventoryCategoryFormFields(
         selectedCategory,
         categories
@@ -655,6 +655,16 @@ export default function InventoryItemForm({
         () => findInventoryUncategorizedCategory(categories),
         [categories]
     );
+
+    const selectedHashtags = useMemo(() => {
+        if (!selectedCategory) return [] as string[];
+        return resolveInventoryCategoryFormHashtags(
+            selectedCategory,
+            categories
+        )
+            .map((tag) => tag.label.trim())
+            .filter(Boolean);
+    }, [categories, selectedCategory]);
 
     const suggestedLeaves = useMemo(() => {
         const query = values.name.trim();
@@ -970,6 +980,20 @@ export default function InventoryItemForm({
                 placeholder="자재명 (초성 검색 가능)"
                 disabled={disabled}
             />
+            {selectedHashtags.length > 0 ? (
+                <div className="-mt-1 flex flex-wrap gap-1.5">
+                    {selectedHashtags.map((label) => (
+                        <Chip
+                            key={label}
+                            color="gray-500"
+                            variant="outline"
+                            size="sm"
+                        >
+                            {label}
+                        </Chip>
+                    ))}
+                </div>
+            ) : null}
             <div>
                 <p className="text-sm font-medium text-gray-700 mb-2">
                     카테고리 <span className="text-red-500">*</span>
