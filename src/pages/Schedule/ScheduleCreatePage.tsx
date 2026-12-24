@@ -47,6 +47,7 @@ import ScheduleExtraColumnsToggle from "../../components/schedule/ScheduleExtraC
 import ScheduleFormLinks from "../../components/schedule/ScheduleFormLinks";
 import ScheduleSheetSkeleton from "../../components/schedule/ScheduleSheetSkeleton";
 import ScheduleStatusCell from "../../components/schedule/ScheduleStatusCell";
+import { formatStatusChangedAt } from "../../components/schedule/ScheduleStatusHistory";
 import ScheduleStatusDetailModal from "../../components/schedule/ScheduleStatusDetailModal";
 import ScheduleTableZoom from "../../components/schedule/ScheduleTableZoom";
 import {
@@ -61,13 +62,17 @@ import ScheduleDashboardCalendar, {
 } from "../../components/schedule/ScheduleDashboardCalendar";
 import { setNavigationGuard } from "../../lib/navigationGuard";
 import {
+    fetchLatestScheduleSavedAt,
     fetchLatestScheduleSheet,
     fetchNextScheduleVersion,
     fetchScheduleRowStatuses,
+    fetchScheduleSavedAt,
+    fetchScheduleVersionsSavedAfter,
     getLocalScheduleDate,
     parseScheduleSheetRowSource,
     saveScheduleVersion,
     updateScheduleRowStatuses,
+    type SavedScheduleVersion,
     type ScheduleStatusChange,
 } from "../../lib/scheduleApi";
 import { parseScheduleExcelFile } from "../../utils/parseScheduleExcel";
@@ -400,6 +405,12 @@ export default function ScheduleCreatePage() {
     const cellMergesRef = useRef(cellMerges);
     cellMergesRef.current = cellMerges;
     const loadedSheetRef = useRef<LoadedSheet | null>(null);
+    /**
+     * 이 화면이 알고 있는 마지막 저장 시각. 이 뒤에 저장된 일정표가 있으면 저장 전에 묻는다.
+     * 불러왔으면 그 일정표, 새로 작성이면 화면을 연 때의 최신 일정표 기준. 읽지 못했으면 null (묻지 않는다).
+     */
+    const knownSavedAtRef = useRef<string | null>(null);
+    const [newerVersions, setNewerVersions] = useState<SavedScheduleVersion[]>([]);
     const [detailEditor, setDetailEditor] = useState<{
         rowId: string;
         field: ScheduleStatusField;
@@ -521,8 +532,14 @@ export default function ScheduleCreatePage() {
         let cancelled = false;
         void (async () => {
             try {
-                const next = await fetchNextScheduleVersion();
-                if (!cancelled) setVersionKey(next.versionKey);
+                const [next, savedAt] = await Promise.all([
+                    fetchNextScheduleVersion(),
+                    fetchLatestScheduleSavedAt(),
+                ]);
+                if (cancelled) return;
+                setVersionKey(next.versionKey);
+                // 그 사이 일정표를 불러왔으면 불러온 것이 기준이다
+                knownSavedAtRef.current ??= savedAt;
             } catch (err) {
                 console.error(err);
                 if (!cancelled) {
@@ -632,7 +649,8 @@ export default function ScheduleCreatePage() {
         });
     };
 
-    const handleSave = async () => {
+    /** acknowledgedAt = 경고 창에서 보고도 그대로 저장하기로 한 일정표의 저장 시각 */
+    const handleSave = async (acknowledgedAt?: string) => {
         if (saving) return;
         setSaving(true);
         try {
@@ -649,6 +667,15 @@ export default function ScheduleCreatePage() {
             if (statusChanges && loaded?.scheduleDate === getLocalScheduleDate()) {
                 showError("변경된 내용이 없습니다.");
                 return;
+            }
+
+            const knownSavedAt = acknowledgedAt ?? knownSavedAtRef.current;
+            if (knownSavedAt) {
+                const newer = await fetchScheduleVersionsSavedAfter(knownSavedAt);
+                if (newer.length > 0) {
+                    setNewerVersions(newer);
+                    return;
+                }
             }
 
             const rowsToSave = await withLatestStatuses(rows);
@@ -695,7 +722,17 @@ export default function ScheduleCreatePage() {
                     prev ? { ...prev, id: swap(prev.id) } : prev
                 );
             }
-            await refreshVersionKey();
+            // 저장은 끝났으므로 여기서 실패해도 저장 실패로 알리지 않는다
+            try {
+                const [savedAt] = await Promise.all([
+                    // 방금 내가 저장한 것이 다음 저장 때 경고로 뜨지 않게 한다
+                    fetchScheduleSavedAt(saved.versionId),
+                    refreshVersionKey(),
+                ]);
+                if (savedAt) knownSavedAtRef.current = savedAt;
+            } catch (err) {
+                console.error(err);
+            }
         } catch (err) {
             console.error(err);
             showError(err instanceof Error ? err.message : COPY.saveFailed);
@@ -980,6 +1017,7 @@ export default function ScheduleCreatePage() {
             }
             setRows(sheet.rows.map((row) => ({ ...row })));
             setCellMerges(sheet.cellMerges);
+            knownSavedAtRef.current = sheet.createdAt;
             loadedSheetRef.current = {
                 scheduleDate: sheet.scheduleDate,
                 rows: sheet.rows,
@@ -1527,6 +1565,30 @@ export default function ScheduleCreatePage() {
                 confirmText="불러오기"
                 cancelText="새로 작성"
                 isLoading={importingLatest}
+            />
+            <ConfirmDialog
+                isOpen={newerVersions.length > 0}
+                onClose={() => setNewerVersions([])}
+                onConfirm={() => {
+                    const acknowledgedAt = newerVersions[0]?.savedAt;
+                    setNewerVersions([]);
+                    void handleSave(acknowledgedAt);
+                }}
+                title="새로 저장된 일정표가 있습니다"
+                message={[
+                    "작성하는 동안 저장된 일정표입니다.",
+                    "",
+                    ...newerVersions.map(
+                        (item) =>
+                            `${item.versionKey} · ${item.savedByName?.trim() || "알 수 없음"} · ${formatStatusChangedAt(item.savedAt)}`
+                    ),
+                    "",
+                    "그대로 저장하면 위 일정표에서 바뀐 내용은 최신 일정표에 들어가지 않습니다.",
+                    "저장하시겠습니까?",
+                ].join("\n")}
+                confirmText="그대로 저장"
+                cancelText="취소"
+                confirmVariant="danger"
             />
             <ConfirmDialog
                 isOpen={leaveConfirmOpen}

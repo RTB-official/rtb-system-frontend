@@ -224,6 +224,65 @@ export async function saveScheduleVersion(params: {
     };
 }
 
+/** 가장 나중에 저장된 일정표의 저장 시각. 일정표가 하나도 없으면 아주 옛 시각. */
+export async function fetchLatestScheduleSavedAt(): Promise<string> {
+    const { data, error } = await supabase
+        .from("schedule_versions")
+        .select("created_at")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+    if (error) throw new Error(error.message);
+    return data ? String(data.created_at) : "1970-01-01T00:00:00Z";
+}
+
+/** 일정표 하나의 저장 시각. 지워졌으면 null. */
+export async function fetchScheduleSavedAt(versionId: string): Promise<string | null> {
+    const { data, error } = await supabase
+        .from("schedule_versions")
+        .select("created_at")
+        .eq("id", versionId)
+        .maybeSingle();
+    if (error) throw new Error(error.message);
+    return data ? String(data.created_at) : null;
+}
+
+export type SavedScheduleVersion = {
+    versionKey: string;
+    savedAt: string;
+    savedByName: string | null;
+};
+
+/** 그 시각 뒤에 새로 저장된 일정표. 최근 것부터. */
+export async function fetchScheduleVersionsSavedAfter(
+    savedAt: string
+): Promise<SavedScheduleVersion[]> {
+    const { data, error } = await supabase
+        .from("schedule_versions")
+        .select("schedule_date, version_label, created_at, created_by")
+        .gt("created_at", savedAt)
+        .order("created_at", { ascending: false });
+    if (error) throw new Error(error.message);
+    const versions = data ?? [];
+    if (versions.length === 0) return [];
+
+    // 이름을 못 읽어도 경고는 띄운다
+    const { data: profiles, error: profileError } = await supabase
+        .from("profiles")
+        .select("id, name")
+        .in("id", [...new Set(versions.map((item) => String(item.created_by)))]);
+    if (profileError) console.error(profileError);
+    const names = new Map(
+        (profiles ?? []).map((item) => [String(item.id), item.name as string | null])
+    );
+
+    return versions.map((item) => ({
+        versionKey: `${item.schedule_date}${item.version_label}`,
+        savedAt: String(item.created_at),
+        savedByName: names.get(String(item.created_by)) ?? null,
+    }));
+}
+
 export type ScheduleStatusLogField = "entry_application" | "material_prep";
 
 export const SCHEDULE_STATUS_LOG_FIELD = {
