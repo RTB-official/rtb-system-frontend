@@ -63,7 +63,7 @@ import {
 } from "../../lib/inventoryApi";
 
 const SEARCH_DEBOUNCE_MS = 300;
-const PAGE_TITLE = "재고 현황";
+const PAGE_TITLE = "보유 현황";
 /** 등록·마스터 패널 기본 사이트 (공장·작업팀 통합 화면) */
 const DEFAULT_SITE: InventorySite = "factory";
 
@@ -1004,8 +1004,8 @@ function ScopedMaterialStatus() {
                 title={leaveConfirm.kind === "reload" ? "새로고침" : "페이지 나가기"}
                 message={
                     leaveConfirm.kind === "reload"
-                        ? "재고 현황을 새로고침하시겠습니까?"
-                        : "재고 현황에서 나가시겠습니까?"
+                        ? "보유 현황을 새로고침하시겠습니까?"
+                        : "보유 현황에서 나가시겠습니까?"
                 }
                 confirmText={leaveConfirm.kind === "reload" ? "새로고침" : "나가기"}
                 cancelText="머무르기"

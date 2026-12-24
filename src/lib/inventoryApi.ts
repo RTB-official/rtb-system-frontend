@@ -316,8 +316,8 @@ function parseCategoryFormHashtags(metadata: unknown): InventoryCategoryFormHash
 /** 카테고리 깊이: 1=루트(공구/자재 등), 공구 하위 4단계 포함 최대 5 */
 export const INVENTORY_CATEGORY_MAX_DEPTH = 6;
 
-/** 입력란·버튼 설정 패널/상속이 시작되는 깊이 (4단계~) */
-export const INVENTORY_FORM_CONFIG_MIN_DEPTH = 4;
+/** 입력란·버튼 설정 패널/상속이 시작되는 깊이 (3단계~) */
+export const INVENTORY_FORM_CONFIG_MIN_DEPTH = 3;
 
 export function getInventoryCategoryDepth(
     categories: InventoryCategory[],
@@ -699,8 +699,9 @@ export function buildInventoryItemSpecLabel(
         if (isInventoryDateFormField(field)) continue;
         const raw = formData.fieldValues[field.id]?.trim();
         if (!raw) continue;
-        const unit = field.unit?.trim();
-        parts.push(unit ? `${raw} ${unit}` : raw);
+        parts.push(
+            formatInventoryFieldValueWithUnit(raw, field.unit, field.unitFirst)
+        );
     }
 
     const orderedButtonIds = normalizeInventoryActiveButtonIds(
@@ -817,6 +818,19 @@ export function formatInventoryDateFieldDisplay(value: string): string {
     return `${Number(match[1])}년 ${Number(match[2])}월 ${Number(match[3])}일`;
 }
 
+/** 값+단위 표시. unitFirst면 단위를 앞에 붙인다. 예: M + 5 → "M5", 5 + M → "5 M" */
+export function formatInventoryFieldValueWithUnit(
+    value: string,
+    unit?: string | null,
+    unitFirst?: boolean
+): string {
+    const raw = value.trim();
+    const u = unit?.trim() ?? "";
+    if (!raw) return "";
+    if (!u) return raw;
+    return unitFirst ? `${u}${raw}` : `${raw} ${u}`;
+}
+
 /** 문자열이 숫자로 시작하면 그 수치. 예: "1400 Nm" → 1400, "롱" → null */
 export function parseInventoryLeadingNumber(raw: string): number | null {
     const trimmed = raw.trim();
@@ -840,7 +854,11 @@ export function parseInventoryLeadingNumber(raw: string): number | null {
 export function parseInventorySpecSortNumber(spec: string): number | null {
     const first = (spec || "").split(/\s*·\s*/)[0]?.trim() ?? "";
     if (!first) return null;
-    return parseInventoryLeadingNumber(first);
+    const leading = parseInventoryLeadingNumber(first);
+    if (leading != null) return leading;
+    // 단위가 앞인 경우: "M5" → 5
+    const afterPrefix = first.replace(/^[^\d]+/, "");
+    return parseInventoryLeadingNumber(afterPrefix);
 }
 
 /** 목록 정렬용 (규격 선두 숫자) */
@@ -850,14 +868,18 @@ export function getInventoryItemInputSortNumber(
     return parseInventorySpecSortNumber(item.spec || "");
 }
 
-/** 카테고리 상세와 동일하게 기본 수량·EA 입력란을 포함 */
+/** 카테고리 상세와 동일하게 기본 수량·EA 입력란을 최상단에 포함 */
 export function withInventoryDefaultQuantityField(
     fields: InventoryCategoryFormField[]
 ): InventoryCategoryFormField[] {
-    if (fields.length === 0) return [{ ...INVENTORY_DEFAULT_QUANTITY_FIELD }];
-    const hasQuantity = fields.some(isInventoryQuantityFormField);
-    if (hasQuantity) return fields.map((f) => ({ ...f }));
-    return [{ ...INVENTORY_DEFAULT_QUANTITY_FIELD }, ...fields.map((f) => ({ ...f }))];
+    const quantity = fields.filter(isInventoryQuantityFormField).map((f) => ({ ...f }));
+    const rest = fields
+        .filter((f) => !isInventoryQuantityFormField(f))
+        .map((f) => ({ ...f }));
+    if (quantity.length === 0) {
+        return [{ ...INVENTORY_DEFAULT_QUANTITY_FIELD }, ...rest];
+    }
+    return [...quantity, ...rest];
 }
 
 /** 루트→자신 순 조상 체인 */
@@ -915,14 +937,14 @@ export type InventoryInheritedFormHashtag = InventoryCategoryFormHashtag & {
     sourceName: string;
 };
 
-/** 상위 상속 칩 색 (4단계 / 5단계 / 그 외) */
+/** 상위 상속 칩 색 (3·4단계 / 5단계 / 그 외) */
 export function inventoryInheritedDepthColor(depth: number): string {
     if (depth <= 4) return "orange-500";
     if (depth === 5) return "purple-500";
     return "green-700";
 }
 
-/** 자신 제외, 4단계+ 조상에서만 상속되는 입력란 (출처 깊이 포함) */
+/** 자신 제외, 3단계+ 조상에서만 상속되는 입력란 (출처 깊이 포함) */
 export function getInventoryInheritedFormFields(
     categories: InventoryCategory[],
     categoryId: string
@@ -959,7 +981,7 @@ export function getInventoryInheritedFormFields(
     return out;
 }
 
-/** 자신 제외, 4단계+ 조상에서만 상속되는 버튼 그룹 (출처 깊이 포함) */
+/** 자신 제외, 3단계+ 조상에서만 상속되는 버튼 그룹 (출처 깊이 포함) */
 export function getInventoryInheritedFormButtonGroups(
     categories: InventoryCategory[],
     categoryId: string
@@ -985,7 +1007,7 @@ export function getInventoryInheritedFormButtonGroups(
     return order.map((id) => byId.get(id)!);
 }
 
-/** 자신 제외, 4단계+ 조상에서만 상속되는 해시태그 (출처 깊이 포함) */
+/** 자신 제외, 3단계+ 조상에서만 상속되는 해시태그 (출처 깊이 포함) */
 export function getInventoryInheritedFormHashtags(
     categories: InventoryCategory[],
     categoryId: string
@@ -1083,7 +1105,7 @@ function mergeInheritedHashtags(
 
 /**
  * 등록/상세용 입력란.
- * allCategories를 주면 4단계 이상 조상 설정을 하위로 상속·병합한다.
+ * allCategories를 주면 3단계 이상 조상 설정을 하위로 상속·병합한다.
  */
 export function resolveInventoryCategoryFormFields(
     category: InventoryCategory | null | undefined,
@@ -1106,7 +1128,7 @@ export function resolveInventoryCategoryFormFields(
 
 /**
  * 등록/상세용 버튼 그룹.
- * allCategories를 주면 4단계 이상 조상 설정을 하위로 상속·병합한다.
+ * allCategories를 주면 3단계 이상 조상 설정을 하위로 상속·병합한다.
  */
 export function resolveInventoryCategoryFormButtonGroups(
     category: InventoryCategory | null | undefined,
@@ -1129,7 +1151,7 @@ export function resolveInventoryCategoryFormButtonGroups(
     return mergeInheritedButtonGroups([inherited, category.formButtonGroups]);
 }
 
-/** 등록/상세용 해시태그 (4단계+ 상속) */
+/** 등록/상세용 해시태그 (3단계+ 상속) */
 export function resolveInventoryCategoryFormHashtags(
     category: InventoryCategory | null | undefined,
     allCategories?: InventoryCategory[]

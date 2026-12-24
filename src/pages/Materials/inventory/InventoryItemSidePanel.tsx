@@ -15,6 +15,7 @@ import {
     deleteInventoryItem,
     fetchInventoryItemDetail,
     flattenInventoryCategories,
+    formatInventoryFieldValueWithUnit,
     formatInventoryPrimaryLocationLabel,
     formatInventoryDateFieldDisplay,
     getInventoryDateDdayInfo,
@@ -896,10 +897,16 @@ export default function InventoryItemSidePanel({
                                                 : detail.formData.fieldValues[
                                                       field.id
                                                   ]?.trim() || "";
-                                            const value = raw || "—";
                                             const unit = isQty
                                                 ? detail.unit || field.unit
                                                 : field.unit;
+                                            const value = raw
+                                                ? formatInventoryFieldValueWithUnit(
+                                                      raw,
+                                                      unit,
+                                                      isQty ? false : field.unitFirst
+                                                  )
+                                                : "—";
                                             return (
                                                 <dd
                                                     key={field.id}
@@ -910,9 +917,6 @@ export default function InventoryItemSidePanel({
                                                     </span>
                                                     <span className="font-medium text-gray-900 truncate">
                                                         {value}
-                                                        {unit && value !== "—"
-                                                            ? ` ${unit}`
-                                                            : ""}
                                                     </span>
                                                 </dd>
                                             );
