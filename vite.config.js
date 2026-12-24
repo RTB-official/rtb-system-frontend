@@ -43,6 +43,14 @@ export default defineConfig({
                         if (id.includes("recharts")) {
                             return "vendor-charts";
                         }
+                        // 양식 PDF 편집용. 내려받을 때만 불러오므로 공통 묶음에 넣지 않는다
+                        if (id.includes("pdf-lib")) {
+                            return "vendor-pdf-lib";
+                        }
+                        // 위험성평가 본문의 순서 바꾸기에서만 쓴다
+                        if (id.includes("@dnd-kit")) {
+                            return "vendor-dnd";
+                        }
                         if (id.includes("jspdf")) {
                             return "vendor-pdf";
                         }

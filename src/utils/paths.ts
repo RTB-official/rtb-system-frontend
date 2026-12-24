@@ -7,6 +7,9 @@ export const PATHS = {
     scheduleList: "/schedule",
     scheduleCreate: "/schedule/create",
     schedulePersonal: "/schedule/personal",
+    /** 일정 등록 > 양식 작성 (hyundai · hanwha · unipass) */
+    scheduleForm: (key: string, rowKey?: string | null) =>
+        `/schedule/forms/${key}${rowKey ? `?row=${rowKey}` : ""}`,
     reportList: "/report",
     reportCreate: "/reportcreate",
     invoice: "/invoice",
