@@ -67,6 +67,11 @@ export const SCHEDULE_STATUS_FIELDS = [
 
 export type ScheduleStatusField = (typeof SCHEDULE_STATUS_FIELDS)[number];
 
+export const SCHEDULE_STATUS_FIELD_LABEL: Record<ScheduleStatusField, string> = {
+    entryApplication: "출입신청",
+    materialPrep: "자재준비",
+};
+
 export function isScheduleStatusField(
     field: string
 ): field is ScheduleStatusField {

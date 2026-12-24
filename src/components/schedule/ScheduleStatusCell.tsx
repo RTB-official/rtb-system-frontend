@@ -14,7 +14,12 @@ import {
 type ScheduleStatusCellProps = {
     field: ScheduleStatusField;
     value: string;
-    onChange?: (value: string) => void;
+    /** 상태를 골랐을 때 (상세 내용은 그대로 둔 칸 값) */
+    onStatusChange?: (value: string) => void;
+    /** 상세 내용 모달을 연다. 모달은 표가 다시 그려져도 닫히지 않도록 페이지가 띄운다. */
+    onEditDetail?: () => void;
+    /** 이 칸의 상세 내용 모달이 열려 있는지 */
+    detailOpen?: boolean;
     /** false면 뱃지/상세만 표시 (목록) */
     editable?: boolean;
     locked?: boolean;
@@ -24,8 +29,6 @@ type ScheduleStatusCellProps = {
      */
     historySource?: { versionId: string; position: number } | null;
 };
-
-type OpenMenu = "badge" | "detail" | null;
 
 const DETAIL_BOX_CLASS =
     "rounded-md border border-gray-200 bg-gray-50 px-1.5 text-left outline-none";
@@ -125,7 +128,7 @@ function DetailPreviewBox({
         clearHideTimer();
         setGrown(false);
         setExpanded(false);
-        // 원본 상세 박스 클릭과 동일하게 팝오버 오픈
+        // 원본 상세 박스 클릭과 동일하게 모달 오픈
         queueMicrotask(() => {
             boxRef.current?.click();
         });
@@ -143,7 +146,7 @@ function DetailPreviewBox({
                     className={`h-[22px] w-full shrink-0 overflow-hidden ${DETAIL_BOX_CLASS} transition-colors hover:border-gray-300 hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-sky-300 ${
                         showPortal ? "invisible" : ""
                     }`}
-                    aria-haspopup="menu"
+                    aria-haspopup="dialog"
                     aria-expanded={menuOpen}
                     aria-label="상세 내용 편집"
                 >
@@ -221,69 +224,46 @@ function DetailPreviewBox({
 export default function ScheduleStatusCell({
     field,
     value,
-    onChange,
+    onStatusChange,
+    onEditDetail,
+    detailOpen = false,
     editable = true,
     locked = false,
     historySource,
 }: ScheduleStatusCellProps) {
-    const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
+    const [menuOpen, setMenuOpen] = useState(false);
     const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
     const parsed = parseScheduleStatusCellValue(field, value);
-    const [draftStatus, setDraftStatus] = useState(parsed.status);
-    const [draftDetail, setDraftDetail] = useState(parsed.detail);
     const options = getScheduleStatusOptions(field);
     const current = resolveScheduleStatusOption(field, value);
-    const canEdit = editable && !locked && !!onChange;
+    const canEdit = editable && !locked && !!onStatusChange && !!onEditDetail;
     const detailPreview = parsed.detail.trim();
 
-    useEffect(() => {
-        if (openMenu) return;
-        const next = parseScheduleStatusCellValue(field, value);
-        setDraftStatus(next.status);
-        setDraftDetail(next.detail);
-    }, [field, value, openMenu]);
-
-    const closeMenus = () => {
-        setOpenMenu(null);
+    const closeMenu = () => {
+        setMenuOpen(false);
         setAnchorEl(null);
     };
 
-    const openBadgeMenu = (event: React.MouseEvent<HTMLElement>) => {
+    const toggleMenu = (event: React.MouseEvent<HTMLElement>) => {
         event.stopPropagation();
-        if (openMenu === "badge") {
-            closeMenus();
+        if (menuOpen) {
+            closeMenu();
             return;
         }
-        const next = parseScheduleStatusCellValue(field, value);
-        setDraftStatus(next.status);
-        setDraftDetail(next.detail);
         setAnchorEl(event.currentTarget);
-        setOpenMenu("badge");
+        setMenuOpen(true);
     };
 
-    const openDetailMenu = (event: React.MouseEvent<HTMLElement>) => {
+    const openDetail = (event: React.MouseEvent<HTMLElement>) => {
         event.stopPropagation();
-        if (openMenu === "detail") {
-            commitDetailAndClose();
-            return;
-        }
-        const next = parseScheduleStatusCellValue(field, value);
-        setDraftStatus(next.status);
-        setDraftDetail(next.detail);
-        setAnchorEl(event.currentTarget);
-        setOpenMenu("detail");
+        closeMenu();
+        onEditDetail?.();
     };
 
     const selectBadge = (status: string) => {
         const next = formatScheduleStatusCellValue(status, parsed.detail);
-        if (next !== value) onChange?.(next);
-        closeMenus();
-    };
-
-    const commitDetailAndClose = () => {
-        const next = formatScheduleStatusCellValue(parsed.status, draftDetail);
-        if (next !== value) onChange?.(next);
-        closeMenus();
+        closeMenu();
+        if (next !== value) onStatusChange?.(next);
     };
 
     const triggerLabel = current?.label ?? "선택";
@@ -295,9 +275,9 @@ export default function ScheduleStatusCell({
                 <button
                     type="button"
                     className="shrink-0 rounded-full outline-none transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-sky-300"
-                    onClick={openBadgeMenu}
+                    onClick={toggleMenu}
                     aria-haspopup="menu"
-                    aria-expanded={openMenu === "badge"}
+                    aria-expanded={menuOpen}
                     aria-label={`${triggerLabel} 선택`}
                 >
                     {current ? (
@@ -318,16 +298,16 @@ export default function ScheduleStatusCell({
                 <DetailPreviewBox
                     detailPreview={detailPreview}
                     canEdit={canEdit}
-                    menuOpen={openMenu === "detail"}
-                    onOpenDetail={canEdit ? openDetailMenu : undefined}
+                    menuOpen={detailOpen}
+                    onOpenDetail={canEdit ? openDetail : undefined}
                 />
             ) : null}
 
-            {canEdit && openMenu === "badge" ? (
+            {canEdit && menuOpen ? (
                 <ActionMenu
                     isOpen
                     anchorEl={anchorEl}
-                    onClose={closeMenus}
+                    onClose={closeMenu}
                     placement="bottom-right"
                     width="w-72"
                     estimatedHeight={historySource !== undefined ? 280 : 120}
@@ -344,7 +324,7 @@ export default function ScheduleStatusCell({
                             onClick={(event) => event.stopPropagation()}
                         >
                             {options.map((option) => {
-                                const selected = option.value === draftStatus;
+                                const selected = option.value === parsed.status;
                                 return (
                                     <button
                                         key={`${field}-${option.tone}-${option.value || "empty"}`}
@@ -370,37 +350,6 @@ export default function ScheduleStatusCell({
                         {historySource !== undefined ? (
                             <ScheduleStatusHistory field={field} source={historySource} />
                         ) : null}
-                    </div>
-                </ActionMenu>
-            ) : null}
-
-            {canEdit && openMenu === "detail" ? (
-                <ActionMenu
-                    isOpen
-                    anchorEl={anchorEl}
-                    onClose={commitDetailAndClose}
-                    placement="bottom-right"
-                    width="w-64"
-                    estimatedHeight={140}
-                    showDelete={false}
-                    showLogout={false}
-                >
-                    <div
-                        className="flex flex-col gap-1 p-0.5"
-                        onMouseDown={(event) => event.stopPropagation()}
-                        onClick={(event) => event.stopPropagation()}
-                    >
-                        <label className="px-0.5 text-left text-[11px] font-medium text-gray-600">
-                            상세 내용
-                        </label>
-                        <textarea
-                            value={draftDetail}
-                            onChange={(event) => setDraftDetail(event.target.value)}
-                            rows={3}
-                            autoFocus
-                            placeholder="상세 내용을 입력하세요"
-                            className="w-full resize-none rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-[12px] leading-snug text-gray-800 outline-none placeholder:text-gray-400 focus:border-sky-300 focus:ring-2 focus:ring-sky-100"
-                        />
                     </div>
                 </ActionMenu>
             ) : null}

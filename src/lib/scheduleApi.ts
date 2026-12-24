@@ -226,6 +226,68 @@ export async function saveScheduleVersion(params: {
 
 export type ScheduleStatusLogField = "entry_application" | "material_prep";
 
+export const SCHEDULE_STATUS_LOG_FIELD = {
+    entryApplication: "entry_application",
+    materialPrep: "material_prep",
+} as const satisfies Record<string, ScheduleStatusLogField>;
+
+export type ScheduleStatusChange = {
+    position: number;
+    field: keyof typeof SCHEDULE_STATUS_LOG_FIELD;
+    /** 화면이 불러온 값. 그 사이 DB 값이 달라졌으면 서버가 거절한다. */
+    oldValue: string;
+    newValue: string;
+};
+
+/** 저장된 판의 출입신청 · 자재준비를 새 판 없이 바로 고친다. 하나라도 거절되면 전부 저장되지 않는다. */
+export async function updateScheduleRowStatuses(
+    versionId: string,
+    changes: ScheduleStatusChange[]
+): Promise<{ versionKey: string }> {
+    const { data, error } = await supabase.rpc("update_schedule_row_status", {
+        p_version_id: versionId,
+        p_changes: changes.map((change) => ({
+            position: change.position,
+            field: SCHEDULE_STATUS_LOG_FIELD[change.field],
+            old_value: change.oldValue,
+            new_value: change.newValue,
+        })),
+    });
+    // supabase 오류는 Error 가 아닌 객체로 올 수 있어 안내 문구를 옮겨 담는다
+    if (error) throw new Error(error.message);
+    return { versionKey: String((data as { version_key: string }).version_key) };
+}
+
+export type ScheduleRowStatuses = { entryApplication: string; materialPrep: string };
+
+/** 저장된 판의 지금 출입신청 · 자재준비 값 (줄 번호 → 값). 판이 지워졌으면 비어 있다. */
+export async function fetchScheduleRowStatuses(
+    versionId: string
+): Promise<Map<number, ScheduleRowStatuses>> {
+    const { data, error } = await supabase
+        .from("schedule_version_rows")
+        .select("position, schedule_rows (entry_application, material_prep)")
+        .eq("version_id", versionId);
+    if (error) throw new Error(error.message);
+
+    type StatusRow = { entry_application: string | null; material_prep: string | null };
+    const result = new Map<number, ScheduleRowStatuses>();
+    for (const item of (data ?? []) as Array<{
+        position: number;
+        schedule_rows: StatusRow | StatusRow[] | null;
+    }>) {
+        const row = Array.isArray(item.schedule_rows)
+            ? item.schedule_rows[0]
+            : item.schedule_rows;
+        if (!row) continue;
+        result.set(item.position, {
+            entryApplication: row.entry_application ?? "",
+            materialPrep: row.material_prep ?? "",
+        });
+    }
+    return result;
+}
+
 export type ScheduleStatusHistoryEntry = {
     id: number;
     changedAt: string;

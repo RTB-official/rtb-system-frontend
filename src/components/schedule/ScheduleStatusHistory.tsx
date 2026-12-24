@@ -1,19 +1,14 @@
 import { useEffect, useState } from "react";
 import {
     fetchScheduleStatusHistory,
+    SCHEDULE_STATUS_LOG_FIELD,
     type ScheduleStatusHistoryEntry,
-    type ScheduleStatusLogField,
 } from "../../lib/scheduleApi";
 import {
     parseScheduleStatusCellValue,
     resolveScheduleStatusOption,
     type ScheduleStatusField,
 } from "./scheduleStatusOptions";
-
-const LOG_FIELD: Record<ScheduleStatusField, ScheduleStatusLogField> = {
-    entryApplication: "entry_application",
-    materialPrep: "material_prep",
-};
 
 const HISTORY_LIMIT = 5;
 
@@ -32,7 +27,7 @@ function describeChange(field: ScheduleStatusField, entry: ScheduleStatusHistory
     return prevDetail !== nextDetail ? `${next} · 상세 내용 수정` : next;
 }
 
-function formatChangedAt(iso: string) {
+export function formatStatusChangedAt(iso: string) {
     const date = new Date(iso);
     if (Number.isNaN(date.getTime())) return "";
     const pad = (n: number) => String(n).padStart(2, "0");
@@ -74,7 +69,7 @@ export default function ScheduleStatusHistory({
         fetchScheduleStatusHistory({
             versionId,
             position,
-            field: LOG_FIELD[field],
+            field: SCHEDULE_STATUS_LOG_FIELD[field],
             limit: HISTORY_LIMIT,
         })
             .then((entries) => {
@@ -114,7 +109,7 @@ export default function ScheduleStatusHistory({
                                 {describeChange(field, entry)}
                             </p>
                             <p className="truncate text-[11px] text-gray-500">
-                                {formatChangedAt(entry.changedAt)} ·{" "}
+                                {formatStatusChangedAt(entry.changedAt)} ·{" "}
                                 {entry.changedByName?.trim() || "알 수 없음"}
                             </p>
                         </li>

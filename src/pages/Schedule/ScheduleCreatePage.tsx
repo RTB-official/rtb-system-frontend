@@ -47,10 +47,14 @@ import ScheduleExtraColumnsToggle from "../../components/schedule/ScheduleExtraC
 import ScheduleFormLinks from "../../components/schedule/ScheduleFormLinks";
 import ScheduleSheetSkeleton from "../../components/schedule/ScheduleSheetSkeleton";
 import ScheduleStatusCell from "../../components/schedule/ScheduleStatusCell";
+import ScheduleStatusDetailModal from "../../components/schedule/ScheduleStatusDetailModal";
 import ScheduleTableZoom from "../../components/schedule/ScheduleTableZoom";
 import {
     isScheduleStatusField,
+    SCHEDULE_STATUS_FIELD_LABEL,
+    SCHEDULE_STATUS_FIELDS,
     SCHEDULE_STATUS_HEADER_BG,
+    type ScheduleStatusField,
 } from "../../components/schedule/scheduleStatusOptions";
 import ScheduleDashboardCalendar, {
     type ScheduleCalendarEditTarget,
@@ -59,8 +63,12 @@ import { setNavigationGuard } from "../../lib/navigationGuard";
 import {
     fetchLatestScheduleSheet,
     fetchNextScheduleVersion,
+    fetchScheduleRowStatuses,
+    getLocalScheduleDate,
     parseScheduleSheetRowSource,
     saveScheduleVersion,
+    updateScheduleRowStatuses,
+    type ScheduleStatusChange,
 } from "../../lib/scheduleApi";
 import { parseScheduleExcelFile } from "../../utils/parseScheduleExcel";
 
@@ -137,6 +145,53 @@ function createEmptyRow(): ScheduleRow {
 
 function rowHasInput(row: ScheduleRow): boolean {
     return EDITABLE_FIELDS.some((key) => row[key].trim() !== "");
+}
+
+/** 화면의 줄이 나온 저장된 일정표. 무엇이 바뀌었는지 가리는 기준이다. */
+type LoadedSheet = {
+    scheduleDate: string;
+    rows: ScheduleRow[];
+    cellMerges: ScheduleFieldMerge[];
+};
+
+const NON_STATUS_FIELDS = SCHEDULE_EDITABLE_FIELDS.filter(
+    (field) => !isScheduleStatusField(field)
+);
+
+function mergesKey(merges: ScheduleFieldMerge[], rows: ScheduleRow[]): string {
+    return pruneScheduleFieldMerges(merges, rows)
+        .map((merge) => `${merge.field}|${merge.rowIds.join(",")}`)
+        .sort()
+        .join("\n");
+}
+
+/**
+ * 불러온 일정표와 비교해 출입신청 · 자재준비만 바뀌었으면 그 목록을, 다른 것도 바뀌었으면 null 을 돌려준다.
+ * 빈 배열이면 바뀐 것이 없다.
+ */
+function getStatusOnlyChanges(
+    loaded: LoadedSheet,
+    rows: ScheduleRow[],
+    merges: ScheduleFieldMerge[]
+): Array<{ rowId: string; field: ScheduleStatusField; value: string }> | null {
+    const current = rows.filter(rowHasInput);
+    if (current.length !== loaded.rows.length) return null;
+    const changes: Array<{ rowId: string; field: ScheduleStatusField; value: string }> = [];
+    for (let i = 0; i < current.length; i += 1) {
+        const row = current[i]!;
+        const base = loaded.rows[i]!;
+        if (row.id !== base.id) return null;
+        if (NON_STATUS_FIELDS.some((field) => row[field].trim() !== base[field].trim())) {
+            return null;
+        }
+        for (const field of SCHEDULE_STATUS_FIELDS) {
+            if (row[field].trim() !== base[field].trim()) {
+                changes.push({ rowId: row.id, field, value: row[field] });
+            }
+        }
+    }
+    if (mergesKey(merges, current) !== mergesKey(loaded.cellMerges, loaded.rows)) return null;
+    return changes;
 }
 
 function hasAnyTableInput(rows: ScheduleRow[]): boolean {
@@ -344,6 +399,14 @@ export default function ScheduleCreatePage() {
     const [cellMerges, setCellMerges] = useState<ScheduleFieldMerge[]>([]);
     const cellMergesRef = useRef(cellMerges);
     cellMergesRef.current = cellMerges;
+    const loadedSheetRef = useRef<LoadedSheet | null>(null);
+    const [detailEditor, setDetailEditor] = useState<{
+        rowId: string;
+        field: ScheduleStatusField;
+    } | null>(null);
+    const detailEditorRow = detailEditor
+        ? rows.find((row) => row.id === detailEditor.rowId)
+        : undefined;
     const [copiedRow, setCopiedRow] = useState<Omit<ScheduleRow, "id"> | null>(null);
     const [calendarEditTarget, setCalendarEditTarget] =
         useState<ScheduleCalendarEditTarget | null>(null);
@@ -477,12 +540,120 @@ export default function ScheduleCreatePage() {
         setImportConfirmOpen(true);
     }, []);
 
+    /** 저장된 줄의 출입신청 · 자재준비를 새 일정표 없이 그 자리에서 저장하고 화면에 반영한다. */
+    const saveStatuses = async (
+        changes: Array<{ rowId: string; field: ScheduleStatusField; value: string }>
+    ) => {
+        const loaded = loadedSheetRef.current;
+        let versionId: string | null = null;
+        const payload: ScheduleStatusChange[] = changes.map(({ rowId, field, value }) => {
+            const source = parseScheduleSheetRowSource(rowId);
+            const base = loaded?.rows.find((row) => row.id === rowId);
+            if (!source || !base || (versionId && versionId !== source.versionId)) {
+                throw new Error(COPY.saveFailed);
+            }
+            versionId = source.versionId;
+            return {
+                position: source.position,
+                field,
+                oldValue: base[field],
+                newValue: value,
+            };
+        });
+        if (!versionId) throw new Error(COPY.saveFailed);
+        const saved = await updateScheduleRowStatuses(versionId, payload);
+
+        const apply = (row: ScheduleRow): ScheduleRow => {
+            const mine = changes.filter((change) => change.rowId === row.id);
+            if (mine.length === 0) return row;
+            const next = { ...row };
+            for (const change of mine) next[change.field] = change.value;
+            return next;
+        };
+        if (loaded && loadedSheetRef.current === loaded) {
+            loadedSheetRef.current = { ...loaded, rows: loaded.rows.map(apply) };
+        }
+        setRows((prev) => prev.map(apply));
+        return saved;
+    };
+
+    /** 상태 고르기 · 상세 내용 모달의 저장. 합친 칸이면 합친 줄 모두에 적용한다. */
+    const submitStatus = async (rowId: string, field: ScheduleStatusField, value: string) => {
+        const merge = cellMergesRef.current.find(
+            (item) => item.field === field && item.rowIds.includes(rowId)
+        );
+        const rowIds = merge?.rowIds ?? [rowId];
+        const isSaved = (id: string) =>
+            parseScheduleSheetRowSource(id) !== null &&
+            !!loadedSheetRef.current?.rows.some((row) => row.id === id);
+        const savedIds = rowIds.filter(isSaved);
+        if (savedIds.length > 0) {
+            if (saving) {
+                showError("저장 중입니다. 잠시 후 다시 시도하세요.");
+                throw new Error(COPY.saveFailed);
+            }
+            setSaving(true);
+            try {
+                await saveStatuses(savedIds.map((id) => ({ rowId: id, field, value })));
+                showSuccess(`${SCHEDULE_STATUS_FIELD_LABEL[field]} 저장 완료`);
+            } catch (err) {
+                console.error(err);
+                showError(err instanceof Error ? err.message : COPY.saveFailed);
+                throw err;
+            } finally {
+                setSaving(false);
+            }
+        }
+        // 아직 저장하지 않은 줄은 화면에만 적용하고, 일정표를 저장할 때 같이 저장한다
+        if (savedIds.length < rowIds.length) updateCell(rowId, field, value);
+    };
+
+    /**
+     * 이 화면을 열어 둔 사이 다른 사람이 출입신청 · 자재준비를 그 자리에서 고쳤으면 그 값을 가져온다.
+     * 화면에서 직접 바꾼 칸은 화면 값을 그대로 둔다. (옛 값으로 새 일정표를 만들어 되돌려 놓지 않도록)
+     */
+    const withLatestStatuses = async (current: ScheduleRow[]): Promise<ScheduleRow[]> => {
+        const loaded = loadedSheetRef.current;
+        const versionId = loaded?.rows
+            .map((row) => parseScheduleSheetRowSource(row.id)?.versionId)
+            .find(Boolean);
+        if (!loaded || !versionId) return current;
+        const latest = await fetchScheduleRowStatuses(versionId);
+        return current.map((row) => {
+            const base = loaded.rows.find((item) => item.id === row.id);
+            const position = parseScheduleSheetRowSource(row.id)?.position;
+            const now = position == null ? undefined : latest.get(position);
+            if (!base || !now) return row;
+            const next = { ...row };
+            for (const field of SCHEDULE_STATUS_FIELDS) {
+                if (row[field].trim() === base[field].trim()) next[field] = now[field];
+            }
+            return next;
+        });
+    };
+
     const handleSave = async () => {
         if (saving) return;
         setSaving(true);
         try {
+            const loaded = loadedSheetRef.current;
+            const statusChanges = loaded
+                ? getStatusOnlyChanges(loaded, rows, cellMerges)
+                : null;
+            if (statusChanges && statusChanges.length > 0) {
+                const { versionKey: savedKey } = await saveStatuses(statusChanges);
+                showSuccess(`${savedKey} 상태 저장 완료`);
+                return;
+            }
+            // 바뀐 것이 없으면 똑같은 일정표를 또 만들지 않는다 (지난 날짜 것을 오늘 일정표로 저장하는 건 그대로 둔다)
+            if (statusChanges && loaded?.scheduleDate === getLocalScheduleDate()) {
+                showError("변경된 내용이 없습니다.");
+                return;
+            }
+
+            const rowsToSave = await withLatestStatuses(rows);
             const saved = await saveScheduleVersion({
-                rows,
+                rows: rowsToSave,
                 cellMerges,
             });
             showSuccess(COPY.saveSuccess(saved.versionKey, saved.rowCount));
@@ -491,10 +662,33 @@ export default function ScheduleCreatePage() {
             const remap = saved.savedRowIds;
             if (remap.size > 0) {
                 const swap = (id: string) => remap.get(id) ?? id;
-                setRows((prev) => prev.map((row) => ({ ...row, id: swap(row.id) })));
-                setCellMerges((prev) =>
-                    prev.map((merge) => ({ ...merge, rowIds: merge.rowIds.map(swap) }))
+                const swapMerge = (merge: ScheduleFieldMerge) => ({
+                    ...merge,
+                    rowIds: merge.rowIds.map(swap),
+                });
+                const savedRows = rowsToSave
+                    .filter((row) => remap.has(row.id))
+                    .map((row) => ({ ...row, id: swap(row.id) }));
+                loadedSheetRef.current = {
+                    scheduleDate: saved.scheduleDate,
+                    rows: savedRows,
+                    cellMerges: cellMerges.map(swapMerge),
+                };
+                // 저장하는 사이 화면에서 더 고친 칸은 그대로 두고, 가져온 상태 값만 반영한다
+                setRows((prev) =>
+                    prev.map((row) => {
+                        const before = rows.find((item) => item.id === row.id);
+                        const after = rowsToSave.find((item) => item.id === row.id);
+                        const next = { ...row, id: swap(row.id) };
+                        if (before && after) {
+                            for (const field of SCHEDULE_STATUS_FIELDS) {
+                                if (row[field] === before[field]) next[field] = after[field];
+                            }
+                        }
+                        return next;
+                    })
                 );
+                setCellMerges((prev) => prev.map(swapMerge));
                 setSelectedRowId((prev) => (prev ? swap(prev) : prev));
                 setSelectedRowIds((prev) => prev.map(swap));
                 setCalendarEditTarget((prev) =>
@@ -551,6 +745,11 @@ export default function ScheduleCreatePage() {
             const updated = prev.map((row) =>
                 row.id === id ? { ...row, ...values } : row
             );
+            // 기간이 그대로면 줄 순서도 그대로 둔다 (상태만 바꿨는데 순서가 바뀌어 새 일정표가 되지 않도록)
+            const before = prev.find((row) => row.id === id);
+            if (before && before.period.trim() === (values.period ?? before.period).trim()) {
+                return updated;
+            }
             const blank = updated.filter((row) => !rowHasInput(row));
             const filled = updated.filter(rowHasInput);
             const sorted = [...filled].sort((a, b) =>
@@ -781,6 +980,11 @@ export default function ScheduleCreatePage() {
             }
             setRows(sheet.rows.map((row) => ({ ...row })));
             setCellMerges(sheet.cellMerges);
+            loadedSheetRef.current = {
+                scheduleDate: sheet.scheduleDate,
+                rows: sheet.rows,
+                cellMerges: sheet.cellMerges,
+            };
             showSuccess(COPY.importLatestSuccess(sheet.versionKey, sheet.rows.length));
         } catch (err) {
             showError(err instanceof Error ? err.message : COPY.importLatestFailed);
@@ -1195,13 +1399,29 @@ export default function ScheduleCreatePage() {
                                                             <ScheduleStatusCell
                                                                 field={field}
                                                                 value={row[field]}
-                                                                onChange={(v) =>
-                                                                    updateCell(row.id, field, v)
+                                                                onStatusChange={(v) =>
+                                                                    void submitStatus(
+                                                                        row.id,
+                                                                        field,
+                                                                        v
+                                                                    ).catch(() => {
+                                                                        /* 안내는 submitStatus 가 띄운다 */
+                                                                    })
                                                                 }
-                                                                locked={multiSelectMode}
                                                                 historySource={parseScheduleSheetRowSource(
                                                                     row.id
                                                                 )}
+                                                                onEditDetail={() =>
+                                                                    setDetailEditor({
+                                                                        rowId: row.id,
+                                                                        field,
+                                                                    })
+                                                                }
+                                                                detailOpen={
+                                                                    detailEditor?.rowId === row.id &&
+                                                                    detailEditor.field === field
+                                                                }
+                                                                locked={multiSelectMode}
                                                             />
                                                         ) : (
                                                             <CellInput
@@ -1282,6 +1502,19 @@ export default function ScheduleCreatePage() {
                 </div>
             </div>
 
+            {detailEditor && detailEditorRow ? (
+                <ScheduleStatusDetailModal
+                    key={`${detailEditor.rowId}-${detailEditor.field}`}
+                    field={detailEditor.field}
+                    value={detailEditorRow[detailEditor.field]}
+                    rowLabel={detailEditorRow.shipName.trim()}
+                    source={parseScheduleSheetRowSource(detailEditor.rowId)}
+                    onSubmit={(value) =>
+                        submitStatus(detailEditor.rowId, detailEditor.field, value)
+                    }
+                    onClose={() => setDetailEditor(null)}
+                />
+            ) : null}
             <ConfirmDialog
                 isOpen={importConfirmOpen}
                 onClose={() => {
