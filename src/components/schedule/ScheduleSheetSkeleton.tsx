@@ -124,6 +124,7 @@ export default function ScheduleSheetSkeleton({
                                     }
                                 />
                             ))}
+                            <SkeletonCell />
                         </tr>
                     ))}
                 </tbody>

@@ -30,6 +30,9 @@ export const SCHEDULE_BASE_MIN_WIDTH = 1280;
 /** Extra columns after Remark (출입신청 / 자재준비). 배지 폭에 맞춤. */
 export const SCHEDULE_EXTRA_COL_WIDTH_PX = 102;
 
+/** 양식 작성 컬럼. 버튼 3개(현대 · 한화 · 유니패스)가 한 줄에 들어가는 폭. */
+export const SCHEDULE_FORM_COL_WIDTH_PX = 164;
+
 type ScheduleColumnDef = {
     key: string;
     label: string;
@@ -69,6 +72,14 @@ const SCHEDULE_EXTRA_COLUMN_DEFS: ScheduleColumnDef[] = [
         label: "자재준비",
         widthPx: SCHEDULE_EXTRA_COL_WIDTH_PX,
         center: false,
+        extra: true,
+    },
+    {
+        // 저장하는 값이 없는 버튼 컬럼 (SCHEDULE_EDITABLE_FIELDS 에 넣지 않는다)
+        key: "forms",
+        label: "양식 작성",
+        widthPx: SCHEDULE_FORM_COL_WIDTH_PX,
+        center: true,
         extra: true,
     },
 ];

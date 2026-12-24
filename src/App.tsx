@@ -71,6 +71,7 @@ const InvoiceDraftListPage = lazy(() => import("./pages/Invoice/InvoiceDraftList
 const InvoiceCreatePage = lazy(() => import("./pages/Invoice/InvoiceCreatePage"));
 const ScheduleListPage = lazy(() => import("./pages/Schedule/ScheduleListPage"));
 const ScheduleCreatePage = lazy(() => import("./pages/Schedule/ScheduleCreatePage"));
+const ScheduleFormPage = lazy(() => import("./pages/Schedule/ScheduleFormPage"));
 const PersonalSchedulePage = lazy(() => import("./pages/Schedule/PersonalSchedulePage"));
 
 
@@ -158,6 +159,7 @@ function App() {
                 <Route path="/schedule" element={<ScheduleListPage />} />
                 <Route path="/schedule/create" element={<ScheduleCreatePage />} />
                 <Route path="/schedule/personal" element={<PersonalSchedulePage />} />
+                <Route path="/schedule/forms/:formKey" element={<ScheduleFormPage />} />
 
                 <Route path="/members" element={<MembersPage />} />
                 <Route path="/vehicles" element={<VehiclesPage />} />

@@ -44,6 +44,7 @@ import {
     type ScheduleInsertValues,
 } from "../../components/schedule/scheduleTableShared";
 import ScheduleExtraColumnsToggle from "../../components/schedule/ScheduleExtraColumnsToggle";
+import ScheduleFormLinks from "../../components/schedule/ScheduleFormLinks";
 import ScheduleSheetSkeleton from "../../components/schedule/ScheduleSheetSkeleton";
 import ScheduleStatusCell from "../../components/schedule/ScheduleStatusCell";
 import ScheduleTableZoom from "../../components/schedule/ScheduleTableZoom";
@@ -1219,6 +1220,14 @@ export default function ScheduleCreatePage() {
                                                     </td>
                                                 );
                                             })}
+                                            <td
+                                                className={`${CELL_BORDER} min-h-[72px] p-0 align-middle transition-colors ${selectedBg}`}
+                                            >
+                                                <ScheduleFormLinks
+                                                    row={row}
+                                                    locked={multiSelectMode}
+                                                />
+                                            </td>
                                         </tr>
                                         );
                                         });

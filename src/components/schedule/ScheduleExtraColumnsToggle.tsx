@@ -7,7 +7,7 @@ type ScheduleExtraColumnsToggleProps = {
     className?: string;
 };
 
-/** Remark 오른쪽 출입신청/자재준비 컬럼을 보이게 가로 스크롤하는 토글. */
+/** Remark 오른쪽 출입신청/자재준비/양식 작성 컬럼을 보이게 가로 스크롤하는 토글. */
 export default function ScheduleExtraColumnsToggle({
     open,
     onToggle,
