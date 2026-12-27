@@ -4,7 +4,13 @@ import { IconEdit } from "../icons/Icons";
 import FormSignatureImageButton from "./FormSignatureImageButton";
 
 /** 서명 그리기 · 불러오기 · 빼기 버튼과 상태 */
-export default function FormSignatureFields({ state }: { state: FormSignatureState }) {
+export default function FormSignatureFields({
+    state,
+    homeLabel = "(인) 자리로",
+}: {
+    state: FormSignatureState;
+    homeLabel?: string;
+}) {
     const { leader, drawing, hidden, signature } = state;
     const { status, retry } = leader.registered;
 
@@ -47,7 +53,7 @@ export default function FormSignatureFields({ state }: { state: FormSignatureSta
                         disabled={drawing}
                         onClick={state.resetPlacement}
                     >
-                        (인) 자리로
+                        {homeLabel}
                     </Button>
                 ) : null}
                 {signature ? (

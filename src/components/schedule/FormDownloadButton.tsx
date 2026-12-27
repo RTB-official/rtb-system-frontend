@@ -10,6 +10,7 @@ type FormDownloadButtonProps = {
     fileName: string;
     build: () => Promise<Blob>;
     disabled: boolean;
+    variant?: "primary" | "outline";
 };
 
 export default function FormDownloadButton({
@@ -18,6 +19,7 @@ export default function FormDownloadButton({
     fileName,
     build,
     disabled,
+    variant = "primary",
 }: FormDownloadButtonProps) {
     const { showSuccess, showError } = useToast();
     const [downloading, setDownloading] = useState(false);
@@ -40,6 +42,7 @@ export default function FormDownloadButton({
     return (
         <Button
             type="button"
+            variant={variant}
             size="lg"
             fullWidth
             icon={<IconDownload className="h-5 w-5" />}

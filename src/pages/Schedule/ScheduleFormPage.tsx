@@ -5,6 +5,7 @@ import { useAuth } from "../../store/auth";
 import Sidebar from "../../components/Sidebar";
 import Header from "../../components/common/Header";
 import PageContainer from "../../components/common/PageContainer";
+import HanwhaSafetyPledgeForm from "../../components/schedule/HanwhaSafetyPledgeForm";
 import HyundaiForms from "../../components/schedule/HyundaiForms";
 import { readScheduleFormRow } from "../../components/schedule/scheduleFormHandoff";
 import { findScheduleForm } from "../../components/schedule/scheduleForms";
@@ -67,6 +68,8 @@ export default function ScheduleFormPage() {
                         ) : null}
                         {form.key === "hyundai" ? (
                             <HyundaiForms key={rowKey ?? ""} row={row} />
+                        ) : form.key === "hanwha" ? (
+                            <HanwhaSafetyPledgeForm key={rowKey ?? ""} row={row} />
                         ) : (
                             <div className="rounded-xl border border-gray-200 bg-white px-4 py-16 text-center text-sm text-gray-500">
                                 양식 준비 중입니다.
