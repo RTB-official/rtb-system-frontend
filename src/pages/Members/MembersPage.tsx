@@ -167,6 +167,8 @@ export default function MembersPage() {
                 canViewFiles={!!selectedMember && (isAdmin || selectedMember.id === myUserId)}
                 canEditTeamPosition={isRoleAdmin}
                 startInEdit={panelStartInEdit}
+                downloadStorageFile={downloadStorageFile}
+                showError={showError}
                 onClose={() => {
                     setDetailOpen(false);
                     setPanelStartInEdit(false);
