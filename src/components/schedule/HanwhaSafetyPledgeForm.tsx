@@ -1,6 +1,6 @@
 import { useId, useMemo, useRef, useState } from "react";
-import { useFormStaff } from "../../hooks/useFormStaff";
-import { useHanwhaPledgeData } from "../../hooks/useHanwhaPledgeData";
+import type { FormStaff } from "../../hooks/useFormStaff";
+import type { HanwhaFormData } from "../../hooks/useHanwhaPledgeData";
 import { usePledgeSignatures } from "../../hooks/usePledgeSignatures";
 import {
     buildHanwhaPledge,
@@ -39,6 +39,7 @@ import HanwhaPledgeMemberList, {
     getVehicleOptions,
 } from "./HanwhaPledgeMemberList";
 import HanwhaPledgePreview from "./HanwhaPledgePreview";
+import { DEFAULT_END_TIME, DEFAULT_START_TIME, FORM_TIME_OPTIONS } from "./formTimeOptions";
 import {
     getScheduleTeam,
     parseSchedulePeriod,
@@ -55,14 +56,6 @@ type Scope = "all" | "one";
 
 /** 일정의 차량이 여러 대여도 이 사람은 이 차를 기본으로 둔다 (번호 뒤 네 자리) */
 const MEMBER_DEFAULT_PLATES: Record<string, string> = { 온권태: "5423", 안재훈: "4272" };
-
-const DEFAULT_START_TIME = "08:00";
-const DEFAULT_END_TIME = "20:00";
-/** 00:00 ~ 24:00, 30분 간격 */
-const TIME_OPTIONS = Array.from({ length: 49 }, (_, index) => {
-    const time = `${String(Math.floor(index / 2)).padStart(2, "0")}:${index % 2 ? "30" : "00"}`;
-    return { value: time, label: time };
-});
 
 function getMissing(fields: PledgeFields): { shared: string[]; own: string[] } {
     const placeLines = layoutPlace(fields.place).length;
@@ -88,12 +81,16 @@ function getMissing(fields: PledgeFields): { shared: string[]; own: string[] } {
     return { shared: names(shared), own: names(own) };
 }
 
+type HanwhaSafetyPledgeFormProps = {
+    row: ScheduleFormRow | null;
+    staff: FormStaff;
+    data: HanwhaFormData;
+};
+
 /** 한화 출입자 안전수칙 준수 서약서. Team member 마다 한 장씩 만든다. */
-export default function HanwhaSafetyPledgeForm({ row }: { row: ScheduleFormRow | null }) {
+export default function HanwhaSafetyPledgeForm({ row, staff, data }: HanwhaSafetyPledgeFormProps) {
     const purposeId = useId();
     const placeId = useId();
-    const staff = useFormStaff();
-    const data = useHanwhaPledgeData();
     const { phones, vehicles, contacts } = data;
 
     const nextKeyRef = useRef(0);
@@ -501,7 +498,7 @@ export default function HanwhaSafetyPledgeForm({ row }: { row: ScheduleFormRow |
                         fullWidth
                         value={startTime ?? ""}
                         placeholder={mixedText}
-                        options={TIME_OPTIONS}
+                        options={FORM_TIME_OPTIONS}
                         onChange={(next) => edit({ startTime: next })}
                     />
                     <Select
@@ -509,7 +506,7 @@ export default function HanwhaSafetyPledgeForm({ row }: { row: ScheduleFormRow |
                         fullWidth
                         value={endTime ?? ""}
                         placeholder={mixedText}
-                        options={TIME_OPTIONS}
+                        options={FORM_TIME_OPTIONS}
                         onChange={(next) => edit({ endTime: next })}
                     />
                     {startTime !== null && startTime === endTime ? (
