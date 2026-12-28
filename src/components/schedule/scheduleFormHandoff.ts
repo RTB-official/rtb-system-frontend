@@ -54,6 +54,14 @@ export function getScheduleTeam(teamMember: string): { names: string[]; unnamed:
     return { names: names.trim().split(/\s+/).filter(Boolean), unnamed };
 }
 
+/** Team member 를 적힌 순서대로 나눈다. 「외주2명」처럼 이름 없이 적은 것도 그대로 둔다 (named: false) */
+export function getScheduleTeamMembers(teamMember: string): { text: string; named: boolean }[] {
+    return (teamMember.match(/[^\s\d]*\s*\d+\s*명(?=\s|$)|\S+/g) ?? []).map((part) => {
+        const text = part.replace(/\s+/g, " ").trim();
+        return { text, named: !/\d+\s*명$/.test(text) };
+    });
+}
+
 /** 인원 = Team member 의 사람 수. 「외주2명」처럼 적은 것은 그 숫자만큼 센다. */
 export function countScheduleTeam(teamMember: string): number {
     const { names, unnamed } = getScheduleTeam(teamMember);

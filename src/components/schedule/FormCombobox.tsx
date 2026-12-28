@@ -14,6 +14,7 @@ type FormComboboxProps = {
     options: FormComboboxOption[];
     placeholder?: string;
     error?: string;
+    maxLength?: number;
     /** 이름표 오른쪽에 두는 버튼 */
     action?: ReactNode;
 };
@@ -26,6 +27,7 @@ export default function FormCombobox({
     options,
     placeholder = "이름 입력",
     error,
+    maxLength = 20,
     action,
 }: FormComboboxProps) {
     const id = useId();
@@ -95,7 +97,7 @@ export default function FormCombobox({
                     aria-controls={`${id}-list`}
                     autoComplete="off"
                     spellCheck={false}
-                    maxLength={20}
+                    maxLength={maxLength}
                     value={value}
                     placeholder={placeholder}
                     onChange={(event) => {
