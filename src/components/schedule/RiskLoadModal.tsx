@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
     deleteRiskBody,
     fetchRiskBodies,
@@ -7,6 +7,7 @@ import {
     type RiskLibraryKind,
 } from "../../lib/riskAssessmentApi";
 import type { RiskBody } from "../../lib/riskBody";
+import { searchRiskLibrary } from "../../lib/riskLibrarySearch";
 import Button from "../common/Button";
 import Input from "../common/Input";
 import Tabs from "../common/Tabs";
@@ -19,6 +20,10 @@ const TABS = [
     { value: "snapshot", label: "저장된 양식" },
     { value: "work", label: "작업" },
 ];
+
+const SEARCH_DEBOUNCE_MS = 300;
+/** 항목마다 보여 주는 찾은 글의 수. 더 있으면 ... 을 붙인다 */
+const MAX_SHOWN_MATCHES = 2;
 
 type RiskLoadModalProps = {
     /** 이미 적은 본문이 있는지. 양식을 불러오면 사라지므로 물어본다 */
@@ -45,6 +50,7 @@ export default function RiskLoadModal({
     const [library, setLibrary] = useState<Library>({ kind: "snapshot", entries: null, error: "" });
     const [reloadKey, setReloadKey] = useState(0);
     const [search, setSearch] = useState("");
+    const [debouncedSearch, setDebouncedSearch] = useState("");
     /** 고른 순서대로 더한다 */
     const [picked, setPicked] = useState<string[]>([]);
     const [loading, setLoading] = useState(false);
@@ -65,16 +71,24 @@ export default function RiskLoadModal({
         };
     }, [kind, reloadKey]);
 
+    useEffect(() => {
+        const timer = window.setTimeout(() => setDebouncedSearch(search), SEARCH_DEBOUNCE_MS);
+        return () => window.clearTimeout(timer);
+    }, [search]);
+
     const { entries, error } =
         library.kind === kind ? library : { entries: null, error: "" };
-    const keyword = search.trim().toLowerCase();
-    const visible = entries?.filter(({ name }) => name.toLowerCase().includes(keyword));
+    const visible = useMemo(
+        () => entries && searchRiskLibrary(entries, debouncedSearch),
+        [entries, debouncedSearch]
+    );
     const isWork = kind === "work";
 
     const changeKind = (next: string) => {
         setKind(next as RiskLibraryKind);
         setPicked([]);
         setSearch("");
+        setDebouncedSearch("");
     };
     const togglePick = (id: string) =>
         setPicked((current) => {
@@ -167,8 +181,8 @@ export default function RiskLoadModal({
                 <Input
                     value={search}
                     onChange={setSearch}
-                    placeholder="이름 검색"
-                    aria-label="이름 검색"
+                    placeholder="이름 · 내용 검색"
+                    aria-label="이름 · 내용 검색"
                     autoComplete="off"
                 />
                 {error ? (
@@ -186,7 +200,7 @@ export default function RiskLoadModal({
                     <p className="py-10 text-center text-sm text-gray-500">불러오는 중</p>
                 ) : visible.length === 0 ? (
                     <p className="py-10 text-center text-sm text-gray-500">
-                        {keyword
+                        {debouncedSearch.trim()
                             ? "검색 결과가 없습니다."
                             : isWork
                               ? "저장된 작업이 없습니다."
@@ -194,7 +208,7 @@ export default function RiskLoadModal({
                     </p>
                 ) : (
                     <ul className="flex flex-col gap-1">
-                        {visible.map((entry) => (
+                        {visible.map(({ entry, matches }) => (
                             <li key={entry.id} className="flex items-center gap-1">
                                 <label
                                     className={`flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-sm transition-colors ${
@@ -210,7 +224,20 @@ export default function RiskLoadModal({
                                         onChange={() => togglePick(entry.id)}
                                         className="h-4 w-4 shrink-0 accent-blue-600"
                                     />
-                                    <span className="min-w-0 flex-1 break-words">{entry.name}</span>
+                                    <span className="min-w-0 flex-1 break-words">
+                                        {entry.name}
+                                        {matches.slice(0, MAX_SHOWN_MATCHES).map(({ label, text }) => (
+                                            <span
+                                                key={`${label}-${text}`}
+                                                className="mt-0.5 block text-xs text-gray-500"
+                                            >
+                                                {label}: {text}
+                                            </span>
+                                        ))}
+                                        {matches.length > MAX_SHOWN_MATCHES ? (
+                                            <span className="block text-xs text-gray-500">...</span>
+                                        ) : null}
+                                    </span>
                                     {isWork ? null : (
                                         <span className="shrink-0 text-xs tabular-nums text-gray-500">
                                             {formatDate(entry.updatedAt)}
