@@ -1,11 +1,18 @@
 // 비일상작업 위험성평가 본문의 저장 · 불러오기 (admin 만)
 // DB: supabase/migrations/20261224090000_risk_assessment_library.sql
 import { fromStoredRiskBody, type RiskBody, type StoredRiskBody } from "./riskBody";
+import { getRiskSearchTexts, type RiskSearchText } from "./riskLibrarySearch";
 import { supabase } from "./supabase";
 
 /** work: 골라서 더하는 작업, snapshot: 저장한 본문 전체 */
 export type RiskLibraryKind = "work" | "snapshot";
-export type RiskLibraryEntry = { id: string; name: string; updatedAt: string };
+export type RiskLibraryEntry = {
+    id: string;
+    name: string;
+    updatedAt: string;
+    /** 검색에 쓰는 본문의 글 */
+    texts: RiskSearchText[];
+};
 
 const TABLE: Record<RiskLibraryKind, string> = {
     work: "risk_assessment_works",
@@ -21,9 +28,13 @@ function toError(error: { code?: string; message?: string }, fallback: string): 
     return new Error(fallback);
 }
 
-/** 목록에는 이름과 날짜만. 본문은 그림이 들어 있어 고를 때 받는다 */
+/** 검색할 수 있게 본문의 글까지 받는다. 그림은 커서 빼고, 고를 때 fetchRiskBodies 로 받는다 */
 export async function fetchRiskLibrary(kind: RiskLibraryKind): Promise<RiskLibraryEntry[]> {
-    const query = supabase.from(TABLE[kind]).select("id, name, updated_at");
+    const query = supabase
+        .from(TABLE[kind])
+        .select(
+            "id, name, updated_at, info:content->info, steps:content->steps, caution:content->caution"
+        );
     const { data, error } = await (kind === "work"
         ? query.order("name")
         : query.order("updated_at", { ascending: false }).order("name"));
@@ -32,6 +43,7 @@ export async function fetchRiskLibrary(kind: RiskLibraryKind): Promise<RiskLibra
         id: row.id as string,
         name: row.name as string,
         updatedAt: row.updated_at as string,
+        texts: getRiskSearchTexts(fromStoredRiskBody(row)),
     }));
 }
 
