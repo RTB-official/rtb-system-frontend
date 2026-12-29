@@ -1,5 +1,6 @@
 // 한화 「출입자 안전수칙 준수 서약서」에 들어갈 글자와, 출입목적의 줄 수에 따른 자리
-// 미리보기와 워드 파일이 같은 값을 쓴다. 자리는 받은 양식을 워드에서 PDF 로 저장해 잰 값이다 (pt).
+// 미리보기 · 워드 · PDF 가 같은 값을 쓴다. 자리는 받은 양식을 워드에서 PDF 로 저장해 잰 값이다 (pt).
+import { PLEDGE_GLYPH_WIDTHS } from "./hanwhaPledgeGlyphs";
 
 export type HanwhaPledgeValues = {
     purpose: string;
@@ -67,22 +68,27 @@ export function splitWideSpaces(text: string): { text: string; wide: boolean }[]
         .map((part) => ({ text: part, wide: part.trim() === "" }));
 }
 
-let canvas: CanvasRenderingContext2D | null | undefined;
-function measure(text: string, size: number, weight: "bold" | "normal"): number {
-    if (canvas === undefined) canvas = document.createElement("canvas").getContext("2d");
-    if (!canvas) return text.length * size * 0.6;
-    // 1000 배로 재서 화면용 반올림을 없앤다
-    canvas.font = `${weight} 1000px ${PLEDGE_FONT}`;
-    const extra = splitWideSpaces(text).reduce(
-        (sum, part) => sum + (part.wide ? part.text.length * WIDE_SPACE_EXTRA : 0),
+export type PledgeWeight = "bold" | "normal";
+
+/** 맑은 고딕 글자 하나의 폭 (글자 크기 1 기준). 빈칸은 넓히기 전의 폭 */
+export const pledgeCharWidth = (char: string, weight: PledgeWeight): number =>
+    PLEDGE_GLYPH_WIDTHS[weight][char] ?? 1;
+
+/** 맑은 고딕으로 적었을 때의 폭 (pt). 글꼴이 없는 기기에서도 워드 · PDF 와 같은 자리에서 줄이 바뀐다 */
+export function measurePledgeText(text: string, size: number, weight: PledgeWeight): number {
+    const width = splitWideSpaces(text).reduce(
+        (sum, part) =>
+            sum +
+            [...part.text].reduce((partSum, char) => partSum + pledgeCharWidth(char, weight), 0) +
+            (part.wide ? part.text.length * WIDE_SPACE_EXTRA : 0),
         0
     );
-    return (canvas.measureText(text).width / 1000 + extra) * size;
+    return width * size;
 }
 
 /** 폭에 맞춰 낱말 단위로 나눈 줄 */
-function wrap(text: string, size: number, maxWidth: number, weight: "bold" | "normal"): string[] {
-    const isOver = (line: string) => measure(line, size, weight) > maxWidth;
+function wrap(text: string, size: number, maxWidth: number, weight: PledgeWeight): string[] {
+    const isOver = (line: string) => measurePledgeText(line, size, weight) > maxWidth;
     return text.split("\n").flatMap((paragraph) => {
         const lines: string[] = [];
         let line = "";
@@ -197,4 +203,12 @@ export const HANWHA_SIGNATURE_BOX = { x: 367, y: 738, width: 46, height: 28 };
 export function parseHanwhaPlace(workLocation: string): string {
     const found = [...workLocation.matchAll(/(\d+(?:\s*-\s*\d+)?)\s*공장/g)];
     return [...new Set(found.map((match) => `${match[1].replace(/\s+/g, "")} 공장`))].join("\n");
+}
+
+const FILE_TITLE = "한화엔진 출입자 안전수칙 준수 서약서";
+
+/** 양식의 파일 이름에서 「양식」 자리에 출입자 이름이나 배 이름을 넣는다 */
+export function hanwhaPledgeFileName(name: string, extension: "docx" | "pdf"): string {
+    const safeName = name.replace(/\s+/g, " ").replace(/[\\/:*?"<>|]/g, "_").trim();
+    return `${FILE_TITLE}${safeName ? `_${safeName}` : ""}.${extension}`;
 }
