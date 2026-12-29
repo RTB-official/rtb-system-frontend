@@ -3,6 +3,7 @@ export const SKILLED_FITTER_KOREAN_NAMES = [
     "김춘근",
     "안재훈",
     "온권태",
+    "정영철",
     "이효익",
     "정상민",
     "김희규",
