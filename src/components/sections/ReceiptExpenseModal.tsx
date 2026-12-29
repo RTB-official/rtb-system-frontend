@@ -8,6 +8,8 @@ import Select from "../common/Select";
 import RequiredIndicator from "../ui/RequiredIndicator";
 import { useWorkReportStore, formatCurrency, parseCurrency, sanitizeDecimalAmountInput, EXPENSE_TYPES, EXPENSE_CURRENCY_OPTIONS, FileCategory, UploadedFile, ExpenseEntry } from "../../store/workReportStore";
 import { IconChevronLeft, IconChevronRight } from "../icons/Icons";
+import { isReceiptOcrEnabled, type ReceiptOcrItem } from "../../lib/receiptOcrApi";
+import { useReceiptReads } from "../../hooks/useReceiptReads";
 
 interface ReceiptExpenseModalProps {
     isOpen: boolean;
@@ -15,12 +17,27 @@ interface ReceiptExpenseModalProps {
     receiptsByCategory: Record<FileCategory, UploadedFile[]>;
 }
 
+const NO_READ_VALUES = { date: "", amount: "", type: "" };
+
+// 한 사진의 영수증들을 한 줄로 합쳐 넣을 때 쓰는 값. 날짜나 통화가 다르거나 금액을 못 읽은 것이 있으면 합치지 않는다
+function sumReceipts(items: ReceiptOcrItem[]): ReceiptOcrItem | null {
+    if (items.length < 2 || !items[0].currency) return null;
+    const [first] = items;
+    if (items.some((r) => r.amount === null || r.date !== first.date || r.currency !== first.currency)) return null;
+    const total = items.reduce((sum, r) => sum + (r.amount ?? 0), 0);
+    return {
+        ...first,
+        amount: Math.round(total * 100) / 100,
+        kind: items.every((r) => r.kind === first.kind) ? first.kind : null,
+    };
+}
+
 export default function ReceiptExpenseModal({
     isOpen,
     onClose,
     receiptsByCategory,
 }: ReceiptExpenseModalProps) {
-    const { workers, vehicles, workLogEntries, addExpense, expenses, deleteExpense, updateExpense, editingExpenseId, editExpense, cancelEditExpense } = useWorkReportStore();
+    const { reportType, workers, vehicles, workLogEntries, addExpense, expenses, deleteExpense, updateExpense, editingExpenseId, editExpense, cancelEditExpense } = useWorkReportStore();
 
     const [currentReceiptIndex, setCurrentReceiptIndex] = useState(0);
     const [sortOrder, setSortOrder] = useState<'category' | 'time'>('category');
@@ -77,6 +94,16 @@ export default function ReceiptExpenseModal({
     const [isAmountFocused, setIsAmountFocused] = useState(false);
     const [currency, setCurrency] = useState<string>("원");
 
+    // 영수증 읽기
+    const [isReading, setIsReading] = useState(false);
+    const [readMessage, setReadMessage] = useState<{ text: string; isError: boolean } | null>(null);
+    const [readItems, setReadItems] = useState<ReceiptOcrItem[]>([]);
+    const [readItemIndex, setReadItemIndex] = useState(0);
+    const readAbortRef = useRef<AbortController | null>(null);
+    const readValuesRef = useRef(NO_READ_VALUES);
+    const inputValuesRef = useRef(NO_READ_VALUES);
+    inputValuesRef.current = { date, amount, type: typeCustom || type };
+
     // 이미지 확대/축소 및 드래그 상태 (모바일 전용)
     const [imageScale, setImageScale] = useState(1);
     const [imageTranslate, setImageTranslate] = useState({ x: 0, y: 0 });
@@ -91,6 +118,8 @@ export default function ReceiptExpenseModal({
 
     // 현재 영수증
     const currentReceipt = allReceipts[currentReceiptIndex];
+    const receiptFiles = useMemo(() => allReceipts.map((receipt) => receipt.file), [allReceipts]);
+    const startRead = useReceiptReads(receiptFiles, currentReceipt?.file.id, isReceiptOcrEnabled && reportType === "work");
     const isVehicleManageSelected =
         currentReceipt?.category === "기타" &&
         (typeCustom || type) === "차량 정비";
@@ -202,6 +231,107 @@ export default function ReceiptExpenseModal({
             window.removeEventListener('keydown', handleKeyDown);
         };
     }, [isOpen, currentReceiptIndex, allReceipts.length]);
+
+    // 읽어서 채운 값만 비운다. 직접 입력한 값은 그대로 둔다
+    const clearReadValues = () => {
+        const read = readValuesRef.current;
+        readValuesRef.current = NO_READ_VALUES;
+        setDate((prev) => (read.date && prev === read.date ? "" : prev));
+        setAmount((prev) => (read.amount && prev === read.amount ? "" : prev));
+        setType((prev) => (read.type && prev === read.type ? "" : prev));
+        setTypeCustom((prev) => (read.type && prev === read.type ? "" : prev));
+    };
+
+    // 다른 영수증으로 넘기거나 창을 닫으면 앞 영수증에서 읽은 값이 섞이지 않게 비운다
+    const currentReceiptId = currentReceipt?.file.id;
+    useEffect(() => {
+        return () => {
+            readAbortRef.current?.abort();
+            readAbortRef.current = null;
+            setIsReading(false);
+            setReadMessage(null);
+            setReadItems([]);
+            clearReadValues();
+        };
+    }, [currentReceiptId, isOpen]);
+
+    const readTotal = sumReceipts(readItems);
+
+    const fillFromReceipt = (result: ReceiptOcrItem) => {
+        const category = currentReceipt?.category;
+        // 직접 입력한 값은 덮어쓰지 않고, 비어 있거나 앞서 읽어서 채운 칸만 채운다
+        const read = readValuesRef.current;
+        const input = inputValuesRef.current;
+        const isTyped = (key: keyof typeof input) => input[key] !== "" && input[key] !== read[key];
+        const keepDate = isTyped("date");
+        const keepAmount = isTyped("amount");
+        clearReadValues();
+        const readDate = keepDate ? "" : (result.date ?? "");
+        const readAmount = keepAmount || result.amount === null ? "" : String(result.amount);
+        const canSetType =
+            (category === "식비및유대영수증" && result.kind === "유대") ||
+            (category === "기타" && (result.kind === "도로비" || result.kind === "주차비"));
+        const readType = canSetType && result.kind && !isTyped("type") ? result.kind : "";
+        readValuesRef.current = { date: readDate, amount: readAmount, type: readType };
+
+        if (readDate) setDate(readDate);
+        if (readAmount) setAmount(readAmount);
+        if (result.currency && !keepAmount) setCurrency(result.currency);
+        if (readType) {
+            setType(readType);
+            setTypeCustom(category === "기타" ? readType : "");
+        }
+
+        const noDate = !keepDate && !readDate;
+        const noAmount = !keepAmount && !readAmount;
+        const noCurrency = !!readAmount && !result.currency;
+        const text =
+            noDate && noAmount
+                ? "날짜 · 금액을 읽지 못했습니다. 직접 입력해주세요."
+                : noAmount
+                  ? "금액을 읽지 못했습니다. 직접 입력해주세요."
+                  : noCurrency
+                    ? "해외 영수증입니다. 통화를 선택해주세요."
+                    : noDate
+                      ? "날짜를 읽지 못했습니다. 직접 입력해주세요."
+                      : "영수증을 읽었습니다. 날짜 · 금액이 맞는지 확인해주세요.";
+        setReadMessage({ text, isError: noDate || noAmount || noCurrency });
+    };
+
+    const handleReadReceipt = async () => {
+        if (!currentReceipt || isReading) return;
+        const reading = startRead(currentReceipt.file);
+        if (!reading) return;
+
+        const controller = new AbortController();
+        readAbortRef.current = controller;
+        setIsReading(true);
+        setReadMessage(null);
+        setReadItems([]);
+        try {
+            const items = await reading;
+            if (controller.signal.aborted) return;
+
+            setReadItems(items);
+            setReadItemIndex(0);
+            fillFromReceipt(items[0] ?? { date: null, amount: null, currency: null, kind: null });
+        } catch (err) {
+            if (controller.signal.aborted) return;
+            console.error("영수증 읽기 실패:", err);
+            setReadMessage({
+                text:
+                    err instanceof Error && !(err instanceof TypeError) && err.name !== "AbortError"
+                        ? err.message
+                        : "영수증을 읽지 못했습니다. 잠시 후 다시 시도해주세요.",
+                isError: true,
+            });
+        } finally {
+            if (readAbortRef.current === controller) {
+                readAbortRef.current = null;
+                setIsReading(false);
+            }
+        }
+    };
 
     // 영수증 변경 시 분류 자동 설정 및 확대 상태 리셋
     useEffect(() => {
@@ -440,6 +570,7 @@ export default function ReceiptExpenseModal({
     // 행 클릭 핸들러 - 입력란에 정보 표시
     const handleRowClick = (expense: ExpenseEntry) => {
         editExpense(expense.id);
+        readValuesRef.current = NO_READ_VALUES;
         setDate(expense.date);
         setDetail(expense.detail);
         setAmount(String(expense.amount));
@@ -494,6 +625,8 @@ export default function ReceiptExpenseModal({
         }
 
         // 입력 필드 초기화 (화폐 단위는 유지)
+        setReadMessage(null);
+        readValuesRef.current = NO_READ_VALUES;
         setDate("");
         setDetail("");
         setAmount("");
@@ -730,6 +863,51 @@ export default function ReceiptExpenseModal({
                                 시간순
                             </Button>
                         </div>
+
+                        {isReceiptOcrEnabled && (
+                            <Button
+                                size="md"
+                                variant="secondary"
+                                onClick={handleReadReceipt}
+                                loading={isReading}
+                                disabled={isReading || !imageUrl}
+                                fullWidth
+                            >
+                                {isReading ? "읽는 중" : "영수증 읽기"}
+                            </Button>
+                        )}
+                        {readItems.length > 1 && (
+                            <div className="flex flex-wrap gap-2">
+                                {(readTotal ? [...readItems, readTotal] : readItems).map((item, i) => {
+                                    const isTotal = i === readItems.length;
+                                    const label =
+                                        item.amount === null
+                                            ? "금액 못 읽음"
+                                            : `${item.amount.toLocaleString()}${item.currency ?? ""}`;
+                                    return (
+                                        <Button
+                                            key={i}
+                                            size="sm"
+                                            variant={readItemIndex === i ? "primary" : "outline"}
+                                            onClick={() => {
+                                                setReadItemIndex(i);
+                                                fillFromReceipt(item);
+                                            }}
+                                        >
+                                            {isTotal ? `합계 ${label}` : label}
+                                        </Button>
+                                    );
+                                })}
+                            </div>
+                        )}
+                        {readMessage && (
+                            <p
+                                role="status"
+                                className={`text-[13px] ${readMessage.isError ? "text-red-500" : "text-gray-500"}`}
+                            >
+                                {readMessage.text}
+                            </p>
+                        )}
                         
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">
                             {/* 날짜 */}
