@@ -2,14 +2,11 @@ import { useId, useMemo, useRef, useState } from "react";
 import type { FormStaff } from "../../hooks/useFormStaff";
 import type { HanwhaFormData } from "../../hooks/useHanwhaPledgeData";
 import { usePledgeSignatures } from "../../hooks/usePledgeSignatures";
-import {
-    buildHanwhaPledge,
-    buildHanwhaPledgeZip,
-    hanwhaPledgeFileName,
-    hanwhaPledgeZipName,
-} from "../../lib/hanwhaPledgeDocx";
+import { buildHanwhaPledge } from "../../lib/hanwhaPledgeDocx";
+import { buildHanwhaPledgePdf } from "../../lib/hanwhaPledgePdf";
 import {
     HANWHA_SIGNATURE_BOX,
+    hanwhaPledgeFileName,
     layoutPledge,
     PLACE_MAX_LINES,
     layoutPlace,
@@ -364,15 +361,23 @@ export default function HanwhaSafetyPledgeForm({ row, staff, data }: HanwhaSafet
                     ) : null}
                     <FormDownloadButton
                         title={`서약서 ${entries.length}장`}
-                        label={`전체 내려받기 (${entries.length}명)`}
-                        fileName={hanwhaPledgeZipName(row?.shipName ?? "")}
-                        build={() => buildHanwhaPledgeZip(entries.map(toPledge))}
+                        label={`전체 PDF 내려받기 (${entries.length}명)`}
+                        fileName={hanwhaPledgeFileName(row?.shipName ?? "", "pdf")}
+                        build={() => buildHanwhaPledgePdf(entries.map(toPledge))}
                         disabled={!isReady(entries)}
                     />
                     <FormDownloadButton
                         title={`${nameOf(selected)} 서약서`}
-                        label={`${nameOf(selected)} 내려받기`}
-                        fileName={hanwhaPledgeFileName(selected.fields.memberName)}
+                        label={`${nameOf(selected)} PDF 내려받기`}
+                        fileName={hanwhaPledgeFileName(selected.fields.memberName, "pdf")}
+                        build={() => buildHanwhaPledgePdf([toPledge(selected)])}
+                        disabled={!isReady([selected])}
+                        variant="outline"
+                    />
+                    <FormDownloadButton
+                        title={`${nameOf(selected)} 서약서`}
+                        label={`${nameOf(selected)} 워드 내려받기`}
+                        fileName={hanwhaPledgeFileName(selected.fields.memberName, "docx")}
                         build={() => buildHanwhaPledge(toPledge(selected))}
                         disabled={!isReady([selected])}
                         variant="outline"

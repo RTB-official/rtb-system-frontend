@@ -132,37 +132,6 @@ async function fillTemplate(template: ArrayBuffer, pledge: HanwhaPledge): Promis
     });
 }
 
-const FILE_TITLE = "한화엔진 출입자 안전수칙 준수 서약서";
-const safeName = (text: string) => text.replace(/\s+/g, " ").replace(/[\\/:*?"<>|]/g, "_").trim();
-
-/** 양식의 파일 이름에서 「양식」 자리에 이름을 넣는다 */
-export function hanwhaPledgeFileName(memberName: string): string {
-    return `${FILE_TITLE}_${safeName(memberName)}.docx`;
-}
-
-export function hanwhaPledgeZipName(shipName: string): string {
-    const ship = safeName(shipName);
-    return `${FILE_TITLE}${ship ? `_${ship}` : ""}.zip`;
-}
-
 export async function buildHanwhaPledge(pledge: HanwhaPledge): Promise<Blob> {
     return fillTemplate(await loadTemplate(), pledge);
-}
-
-/** 여러 사람의 서약서를 한 압축 파일로 묶는다 */
-export async function buildHanwhaPledgeZip(pledges: HanwhaPledge[]): Promise<Blob> {
-    const [{ default: JSZip }, template] = await Promise.all([import("jszip"), loadTemplate()]);
-    const zip = new JSZip();
-    const used = new Map<string, number>();
-    for (const pledge of pledges) {
-        const name = hanwhaPledgeFileName(pledge.values.memberName);
-        const count = (used.get(name) ?? 0) + 1;
-        used.set(name, count);
-        // 이름이 같은 사람이 있어도 서로 덮어쓰지 않게 한다
-        zip.file(
-            count === 1 ? name : name.replace(/\.docx$/, ` (${count}).docx`),
-            await fillTemplate(template, pledge)
-        );
-    }
-    return zip.generateAsync({ type: "blob" });
 }
