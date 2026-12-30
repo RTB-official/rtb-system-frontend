@@ -1,7 +1,7 @@
 import type { MouseEvent } from "react";
 import { PATHS } from "../../utils/paths";
 import { storeScheduleFormRow } from "./scheduleFormHandoff";
-import { SCHEDULE_FORMS, type ScheduleFormKey } from "./scheduleForms";
+import { getScheduleRowForms, type ScheduleFormKey } from "./scheduleForms";
 import type { ScheduleSheetRow } from "./scheduleTableShared";
 
 type ScheduleFormLinksProps = {
@@ -11,7 +11,7 @@ type ScheduleFormLinksProps = {
 };
 
 /**
- * 줄마다 붙는 양식 작성 버튼 (현대 · 한화 · 유니패스).
+ * 줄마다 붙는 양식 작성 버튼 (현대 · 한화 · 유니패스 중 그 일정에 필요한 것만).
  * 저장하지 않은 일정표가 사라지지 않도록 새 탭에서 연다.
  */
 export default function ScheduleFormLinks({ row, locked = false }: ScheduleFormLinksProps) {
@@ -27,7 +27,7 @@ export default function ScheduleFormLinks({ row, locked = false }: ScheduleFormL
                 locked ? "pointer-events-none" : ""
             }`}
         >
-            {SCHEDULE_FORMS.map((form) => (
+            {getScheduleRowForms(row).map((form) => (
                 <a
                     key={form.key}
                     href={PATHS.scheduleForm(form.key)}

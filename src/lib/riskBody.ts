@@ -127,7 +127,7 @@ export function getRiskScore(frequency: string, severity: string): string | null
 // ---- 작업 불러와 합치기 ----
 
 /** 띄어쓰기 · 문장부호 · 대소문자만 다른 것은 같은 내용으로 본다 */
-const normalize = (text: string) => text.toLowerCase().replace(/[\s.,·'"’‘`]/g, "");
+export const normalize = (text: string) => text.toLowerCase().replace(/[\s.,·'"’‘`]/g, "");
 
 /** 같은 내용이 이미 있으면 onSame 으로 합치고, 없으면 뒤에 더한다. 비어 있는 글은 같은 것으로 보지 않는다 */
 function mergeList<T>(

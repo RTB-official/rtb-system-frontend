@@ -45,7 +45,7 @@ export function getScheduleLeaderName(teamMember: string): string {
 }
 
 /** Team member 를 이름과, 「외주2명」 「프리2명」처럼 이름 없이 적은 사람 수로 나눈다. */
-function splitScheduleTeam(teamMember: string): { names: string[]; unnamed: number } {
+export function getScheduleTeam(teamMember: string): { names: string[]; unnamed: number } {
     let unnamed = 0;
     const names = teamMember.replace(/(?:^|\s)[^\s\d]*\s*(\d+)\s*명(?=\s|$)/g, (_all, n) => {
         unnamed += Number(n);
@@ -54,15 +54,23 @@ function splitScheduleTeam(teamMember: string): { names: string[]; unnamed: numb
     return { names: names.trim().split(/\s+/).filter(Boolean), unnamed };
 }
 
+/** Team member 를 적힌 순서대로 나눈다. 「외주2명」처럼 이름 없이 적은 것도 그대로 둔다 (named: false) */
+export function getScheduleTeamMembers(teamMember: string): { text: string; named: boolean }[] {
+    return (teamMember.match(/[^\s\d]*\s*\d+\s*명(?=\s|$)|\S+/g) ?? []).map((part) => {
+        const text = part.replace(/\s+/g, " ").trim();
+        return { text, named: !/\d+\s*명$/.test(text) };
+    });
+}
+
 /** 인원 = Team member 의 사람 수. 「외주2명」처럼 적은 것은 그 숫자만큼 센다. */
 export function countScheduleTeam(teamMember: string): number {
-    const { names, unnamed } = splitScheduleTeam(teamMember);
+    const { names, unnamed } = getScheduleTeam(teamMember);
     return names.length + unnamed;
 }
 
 /** Team member 의 이름들 */
 export function getScheduleTeamNames(teamMember: string): string[] {
-    return splitScheduleTeam(teamMember).names;
+    return getScheduleTeam(teamMember).names;
 }
 
 /** 「Ship name_Work Item」 */

@@ -169,6 +169,8 @@ export default function MembersPage() {
                 canViewPortSafety={!!selectedMember && (isRoleAdmin || selectedMember.id === myUserId)}
                 canEditTeamPosition={isRoleAdmin}
                 startInEdit={panelStartInEdit}
+                downloadStorageFile={downloadStorageFile}
+                showError={showError}
                 onClose={() => {
                     setDetailOpen(false);
                     setPanelStartInEdit(false);

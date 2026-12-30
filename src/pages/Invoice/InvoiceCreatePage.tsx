@@ -942,7 +942,7 @@ const DEFAULT_SKILLED_FITTER_TIER1_SET = new Set<string>(
  * 잡 디스크립션 지정 스킬드가 해당 날짜의 작업에 없을 때만 인보이스 스킬드 겹침 풀에 넣는 후보.
  * A티어가 B티어보다 우선(총 작업분 동점 시).
  */
-const TEMP_INVOICE_SKILLED_FALLBACK_TIER_B_NAMES = ["이효익", "정상민"] as const;
+const TEMP_INVOICE_SKILLED_FALLBACK_TIER_B_NAMES = ["정영철", "이효익", "정상민"] as const;
 const TEMP_INVOICE_SKILLED_FALLBACK_TIER_B_SET = new Set<string>(
     TEMP_INVOICE_SKILLED_FALLBACK_TIER_B_NAMES.filter((n) =>
         SKILLED_FITTER_NAME_SET.has(n)
