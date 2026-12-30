@@ -40,6 +40,8 @@ export type MemberEditPayload = {
     passportFirstName: string;
     passportNo: string;
     passportExpiry: string;
+    portSafetyLoginId?: string;
+    portSafetyPassword?: string;
     profilePhotoFile?: File | null;
     passportPhotoFile?: File | null;
     signatureFile?: File | null;

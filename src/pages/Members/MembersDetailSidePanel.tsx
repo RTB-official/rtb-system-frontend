@@ -4,12 +4,17 @@ import Avatar from "../../components/common/Avatar";
 import Button from "../../components/common/Button";
 import Input from "../../components/common/Input";
 import Select from "../../components/common/Select";
-import { IconClose, IconDownload, IconEdit, IconEye, IconTrash } from "../../components/icons/Icons";
+import { IconClose, IconDownload, IconEdit, IconEye, IconEyeOff, IconTrash } from "../../components/icons/Icons";
 import Chip from "../../components/ui/Chip";
 import DatePicker from "../../components/ui/DatePicker";
 import ImagePreviewModal from "../../components/ui/ImagePreviewModal";
 import { downloadFile } from "../../lib/fileStorage";
 import type { Member, MemberEditPayload } from "./types";
+import {
+    getCachedPortSafetyAccount,
+    getPortSafetyAccount,
+    prefetchPortSafetyAccounts,
+} from "./portSafetyAccountApi";
 import { getPassportExpiryDdayInfo } from "./utils";
 
 interface MembersDetailSidePanelProps {
@@ -17,6 +22,7 @@ interface MembersDetailSidePanelProps {
     member: Member | null;
     canEdit: boolean;
     canViewFiles: boolean;
+    canViewPortSafety: boolean;
     canEditTeamPosition: boolean;
     startInEdit?: boolean;
     onClose: () => void;
@@ -398,6 +404,7 @@ export default function MembersDetailSidePanel({
     member,
     canEdit,
     canViewFiles,
+    canViewPortSafety,
     canEditTeamPosition,
     startInEdit = false,
     onClose,
@@ -425,6 +432,12 @@ export default function MembersDetailSidePanel({
     const [passportFirstName, setPassportFirstName] = useState("");
     const [passportNo, setPassportNo] = useState("");
     const [passportExpiry, setPassportExpiry] = useState("");
+    const [portSafetyLoginId, setPortSafetyLoginId] = useState("");
+    const [portSafetyPassword, setPortSafetyPassword] = useState("");
+    const [savedPortSafetyLoginId, setSavedPortSafetyLoginId] = useState("");
+    const [savedPortSafetyPassword, setSavedPortSafetyPassword] = useState("");
+    const [portSafetyMemberId, setPortSafetyMemberId] = useState<string | null>(null);
+    const [showPortSafetyPassword, setShowPortSafetyPassword] = useState(false);
     const [profilePhotoFile, setProfilePhotoFile] = useState<File | null>(null);
     const [passportPhotoFile, setPassportPhotoFile] = useState<File | null>(null);
     const [signatureFile, setSignatureFile] = useState<File | null>(null);
@@ -464,6 +477,9 @@ export default function MembersDetailSidePanel({
         setPassportFirstName(next.passportFirstName || "");
         setPassportNo(next.passportNo || "");
         setPassportExpiry(next.passportExpiryISO || yymmddToISO(next.passportExpiry));
+        setPortSafetyLoginId(savedPortSafetyLoginId);
+        setPortSafetyPassword(savedPortSafetyPassword);
+        setShowPortSafetyPassword(false);
         setProfilePhotoFile(null);
         setPassportPhotoFile(null);
         setSignatureFile(null);
@@ -479,8 +495,66 @@ export default function MembersDetailSidePanel({
             return;
         }
         resetEditForm(member);
+        const cached = canViewPortSafety ? getCachedPortSafetyAccount(member.id) : null;
+        const loginId = cached?.loginId ?? "";
+        const password = cached?.password ?? "";
+        setSavedPortSafetyLoginId(loginId);
+        setSavedPortSafetyPassword(password);
+        setPortSafetyLoginId(loginId);
+        setPortSafetyPassword(password);
+        setPortSafetyMemberId(canViewPortSafety ? member.id : null);
+        setShowPortSafetyPassword(false);
         setEditing(!!startInEdit && canEdit);
-    }, [isOpen, member?.id, startInEdit, canEdit]);
+        // 구성원이 바뀔 때만 폼을 다시 채운다. 포털 계정은 아래 조회 effect에서 넣는다.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isOpen, member?.id, startInEdit, canEdit, canViewPortSafety]);
+
+    useEffect(() => {
+        if (!isOpen || !member || !canViewPortSafety) {
+            setSavedPortSafetyLoginId("");
+            setSavedPortSafetyPassword("");
+            setPortSafetyLoginId("");
+            setPortSafetyPassword("");
+            setPortSafetyMemberId(null);
+            setShowPortSafetyPassword(false);
+            return;
+        }
+
+        const applyAccount = (loginId: string, password: string) => {
+            setSavedPortSafetyLoginId(loginId);
+            setSavedPortSafetyPassword(password);
+            setPortSafetyLoginId(loginId);
+            setPortSafetyPassword(password);
+            setPortSafetyMemberId(member.id);
+        };
+
+        const cached = getCachedPortSafetyAccount(member.id);
+        if (cached) {
+            applyAccount(cached.loginId, cached.password);
+            setShowPortSafetyPassword(false);
+            return;
+        }
+
+        let cancelled = false;
+        applyAccount("", "");
+        setShowPortSafetyPassword(false);
+        prefetchPortSafetyAccounts()
+            .catch(() => {})
+            .then(() => (cancelled ? null : getPortSafetyAccount(member.id)))
+            .then((account) => {
+                if (cancelled || !account) return;
+                applyAccount(account.loginId, account.password);
+            })
+            .catch((error: any) => {
+                if (cancelled) return;
+                applyAccount("", "");
+                showError(error?.message || "항만안전교육 포털 계정을 불러오지 못했습니다.");
+            });
+
+        return () => {
+            cancelled = true;
+        };
+    }, [isOpen, member?.id, canViewPortSafety, showError]);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -521,6 +595,8 @@ export default function MembersDetailSidePanel({
     const beginEdit = () => {
         if (!member || !canEdit) return;
         resetEditForm(member);
+        setPortSafetyLoginId(savedPortSafetyLoginId);
+        setPortSafetyPassword(savedPortSafetyPassword);
         setEditing(true);
     };
 
@@ -541,6 +617,8 @@ export default function MembersDetailSidePanel({
                 passportFirstName: passportFirstName.trim().toUpperCase(),
                 passportNo: passportNo.trim().toUpperCase(),
                 passportExpiry,
+                portSafetyLoginId: portSafetyLoginId.trim(),
+                portSafetyPassword,
                 profilePhotoFile,
                 passportPhotoFile,
                 signatureFile,
@@ -548,13 +626,43 @@ export default function MembersDetailSidePanel({
                 removePassportPhoto: removePassportPhoto && !passportPhotoFile,
                 removeSignature: removeSignature && !signatureFile,
             });
-            if (ok) setEditing(false);
+            if (ok) {
+                if (canViewPortSafety) {
+                    try {
+                        const account = getCachedPortSafetyAccount(member.id) ?? (await getPortSafetyAccount(member.id));
+                        setSavedPortSafetyLoginId(account.loginId);
+                        setSavedPortSafetyPassword(account.password);
+                        setPortSafetyLoginId(account.loginId);
+                        setPortSafetyPassword(account.password);
+                        setPortSafetyMemberId(member.id);
+                    } catch {
+                        setSavedPortSafetyLoginId(portSafetyLoginId.trim());
+                        setSavedPortSafetyPassword(portSafetyPassword);
+                        setPortSafetyMemberId(member.id);
+                    }
+                }
+                setShowPortSafetyPassword(false);
+                setEditing(false);
+            }
         } finally {
             setSaving(false);
         }
     };
 
     if (!member) return null;
+
+    const cachedPortSafetyAccount =
+        canViewPortSafety ? getCachedPortSafetyAccount(member.id) : null;
+    const viewPortSafetyLoginId = cachedPortSafetyAccount
+        ? cachedPortSafetyAccount.loginId
+        : portSafetyMemberId === member.id
+          ? savedPortSafetyLoginId
+          : "";
+    const viewPortSafetyPassword = cachedPortSafetyAccount
+        ? cachedPortSafetyAccount.password
+        : portSafetyMemberId === member.id
+          ? savedPortSafetyPassword
+          : "";
 
     const teamRole = [member.team, member.role].filter(Boolean).join(" · ") || "—";
     const expiryLabel = isoToDots(member.passportExpiryISO, member.passportExpiry);
@@ -602,14 +710,26 @@ export default function MembersDetailSidePanel({
                             {editing ? "구성원 정보 수정" : "구성원 상세정보"}
                         </h2>
                     </div>
-                    <button
-                        type="button"
-                        onClick={onClose}
-                        className="flex h-9 w-9 items-center justify-center rounded-full text-gray-600 hover:bg-gray-100"
-                        aria-label="닫기"
-                    >
-                        <IconClose className="h-5 w-5" />
-                    </button>
+                    <div className="flex items-center gap-1">
+                        {canEdit && !editing && (
+                            <button
+                                type="button"
+                                onClick={beginEdit}
+                                className="flex h-9 w-9 items-center justify-center rounded-full text-gray-600 hover:bg-gray-100"
+                                aria-label="정보 수정"
+                            >
+                                <IconEdit className="h-5 w-5" />
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            className="flex h-9 w-9 items-center justify-center rounded-full text-gray-600 hover:bg-gray-100"
+                            aria-label="닫기"
+                        >
+                            <IconClose className="h-5 w-5" />
+                        </button>
+                    </div>
                 </div>
 
                 <div className="flex-1 overflow-y-auto px-5 py-5">
@@ -625,18 +745,6 @@ export default function MembersDetailSidePanel({
                                     : teamRole}
                             </div>
                         </div>
-                        {canEdit && !editing && (
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                icon={<IconEdit className="h-3.5 w-3.5" />}
-                                className="h-8 shrink-0 rounded-lg px-2.5 text-[12px]"
-                                onClick={beginEdit}
-                            >
-                                정보 수정
-                            </Button>
-                        )}
                     </div>
 
                     {!editing ? (
@@ -683,6 +791,42 @@ export default function MembersDetailSidePanel({
                                     />
                                 </div>
                             </section>
+
+                            {canViewPortSafety && (
+                                <section className="mb-3 rounded-2xl border border-gray-200 bg-white p-4">
+                                    <SectionTitle>항만안전교육</SectionTitle>
+                                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                        <InfoCell
+                                            label="포털 ID"
+                                            value={dash(viewPortSafetyLoginId)}
+                                        />
+                                        <InfoCell
+                                            label="비밀번호"
+                                            value={
+                                                viewPortSafetyPassword ? (
+                                                    <span className="inline-flex items-center gap-2">
+                                                        <span>{showPortSafetyPassword ? viewPortSafetyPassword : "••••••••"}</span>
+                                                        <button
+                                                            type="button"
+                                                            className="flex h-7 w-7 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100"
+                                                            onClick={() => setShowPortSafetyPassword((prev) => !prev)}
+                                                            aria-label={showPortSafetyPassword ? "비밀번호 숨기기" : "비밀번호 보기"}
+                                                        >
+                                                            {showPortSafetyPassword ? (
+                                                                <IconEyeOff className="h-4 w-4" />
+                                                            ) : (
+                                                                <IconEye className="h-4 w-4" />
+                                                            )}
+                                                        </button>
+                                                    </span>
+                                                ) : (
+                                                    "—"
+                                                )
+                                            }
+                                        />
+                                    </div>
+                                </section>
+                            )}
 
                             <section className="rounded-2xl border border-gray-200 bg-white p-4">
                                 <SectionTitle>첨부파일</SectionTitle>
@@ -860,6 +1004,38 @@ export default function MembersDetailSidePanel({
                                 </div>
                             </section>
 
+                            {canViewPortSafety && (
+                                <section className="mb-3 rounded-2xl border border-gray-200 bg-white p-4">
+                                    <SectionTitle>항만안전교육</SectionTitle>
+                                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                        <Input
+                                            label="포털 ID"
+                                            labelClassName="text-[12px] font-medium text-gray-900"
+                                            value={portSafetyLoginId}
+                                            onChange={setPortSafetyLoginId}
+                                        />
+                                        <Input
+                                            label="비밀번호"
+                                            labelClassName="text-[12px] font-medium text-gray-900"
+                                            type={showPortSafetyPassword ? "text" : "password"}
+                                            value={portSafetyPassword}
+                                            onChange={setPortSafetyPassword}
+                                            autoComplete="new-password"
+                                            icon={
+                                                showPortSafetyPassword ? (
+                                                    <IconEyeOff className="h-4 w-4" />
+                                                ) : (
+                                                    <IconEye className="h-4 w-4" />
+                                                )
+                                            }
+                                            iconClickable
+                                            onIconClick={() => setShowPortSafetyPassword((prev) => !prev)}
+                                            iconAriaLabel={showPortSafetyPassword ? "비밀번호 숨기기" : "비밀번호 보기"}
+                                        />
+                                    </div>
+                                </section>
+                            )}
+
                             <section className="rounded-2xl border border-gray-200 bg-white p-4">
                                 <SectionTitle>첨부파일</SectionTitle>
                                 <div className="flex flex-col gap-2.5">
@@ -939,7 +1115,12 @@ export default function MembersDetailSidePanel({
                             variant="outline"
                             size="lg"
                             className="flex-1"
-                            onClick={() => setEditing(false)}
+                            onClick={() => {
+                                setPortSafetyLoginId(savedPortSafetyLoginId);
+                                setPortSafetyPassword(savedPortSafetyPassword);
+                                setShowPortSafetyPassword(false);
+                                setEditing(false);
+                            }}
                             disabled={saving}
                         >
                             취소

@@ -8,6 +8,7 @@ import {
 import { useToast } from "../../components/ui/ToastProvider";
 import type { Member } from "./types";
 import { MEMBERS_CACHE_KEY } from "./constants";
+import { prefetchPortSafetyAccounts } from "./portSafetyAccountApi";
 import { toYYMMDD } from "./utils";
 
 /** 동일 여권 만료 알림 재발송 최소 간격 (2주) */
@@ -286,6 +287,7 @@ export function useMembersData() {
         }
 
         setMyUserId(user.id);
+        void prefetchPortSafetyAccounts().catch(() => {});
 
         const { data, error } = await supabase
             .from("profiles")

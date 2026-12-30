@@ -18,6 +18,7 @@ import { normalizeDateToISO } from "./utils";
 import type { MemberEditPayload, MembersTab } from "./types";
 import MembersMobileList from "./MembersMobileList";
 import MembersDetailSidePanel from "./MembersDetailSidePanel";
+import { savePortSafetyAccount } from "./portSafetyAccountApi";
 import MembersTableDesktop from "./MembersTableDesktop";
 
 export default function MembersPage() {
@@ -165,6 +166,7 @@ export default function MembersPage() {
                 member={selectedMember}
                 canEdit={!!selectedMember && ((isAdmin && !isStaffRole) || selectedMember.id === myUserId)}
                 canViewFiles={!!selectedMember && (isAdmin || selectedMember.id === myUserId)}
+                canViewPortSafety={!!selectedMember && (isRoleAdmin || selectedMember.id === myUserId)}
                 canEditTeamPosition={isRoleAdmin}
                 startInEdit={panelStartInEdit}
                 onClose={() => {
@@ -337,6 +339,18 @@ export default function MembersPage() {
                             }
                         } catch (e: any) {
                             showError(e?.message || "여권사진 삭제에 실패했습니다.");
+                        }
+                    }
+                    if (isRoleAdmin || selectedMemberId === myUserId) {
+                        try {
+                            await savePortSafetyAccount(
+                                selectedMemberId,
+                                payload.portSafetyLoginId || "",
+                                payload.portSafetyPassword || ""
+                            );
+                        } catch (e: any) {
+                            showError(e?.message || "항만안전교육 포털 계정 저장에 실패했습니다.");
+                            return false;
                         }
                     }
                     showSuccess("구성원 정보가 수정되었습니다.");
