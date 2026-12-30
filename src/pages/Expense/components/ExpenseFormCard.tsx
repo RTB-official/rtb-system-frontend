@@ -10,12 +10,17 @@ import Select from "../../../components/common/Select";
 import Button from "../../../components/common/Button";
 import SectionCard from "../../../components/ui/SectionCard";
 import RequiredIndicator from "../../../components/ui/RequiredIndicator";
+import ReceiptReadBox from "../../../components/receipt/ReceiptReadBox";
+import { useReceiptReads } from "../../../hooks/useReceiptReads";
+import { isReceiptOcrEnabled } from "../../../lib/receiptOcrApi";
 import {
     EXPENSE_CURRENCY_OPTIONS,
     formatCurrency,
     parseCurrency,
     sanitizeDecimalAmountInput,
 } from "../../../store/workReportStore";
+
+const EXPENSE_KINDS = ["유대", "식비", "자재 구매", "도로비", "주차비", "기타"];
 
 export default function ExpenseFormCard({
     onAdd,
@@ -35,6 +40,11 @@ export default function ExpenseFormCard({
     const [detail, setDetail] = React.useState("");
     const [preview, setPreview] = React.useState<string | null>(null);
     const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
+    const receipts = React.useMemo(
+        () => (preview && selectedFile ? [{ id: preview, file: selectedFile }] : []),
+        [preview, selectedFile]
+    );
+    const startRead = useReceiptReads(receipts, preview ?? undefined, isReceiptOcrEnabled);
     const fileRef = React.useRef<HTMLInputElement | null>(null);
     const [errors, setErrors] = React.useState<{
         date?: string;
@@ -142,14 +152,7 @@ export default function ExpenseFormCard({
                                 label="유형"
                                 fullWidth
                                 placeholder="유형 선택"
-                                options={[
-                                    { value: "유대", label: "유대" },
-                                    { value: "식비", label: "식비" },
-                                    { value: "자재 구매", label: "자재 구매" },
-                                    { value: "도로비", label: "도로비" },
-                                    { value: "주차비", label: "주차비" },
-                                    { value: "기타", label: "기타" },
-                                ]}
+                                options={EXPENSE_KINDS.map((kind) => ({ value: kind, label: kind }))}
                                 value={type}
                                 onChange={(value) => {
                                     setType(value);
@@ -277,6 +280,22 @@ export default function ExpenseFormCard({
                             }}
                         />
                     </div>
+
+                    {isReceiptOcrEnabled && (
+                        <ReceiptReadBox
+                            receipts={receipts}
+                            values={{ date, amount, currency, kind: type }}
+                            defaultDate={initialDate || ""}
+                            kinds={EXPENSE_KINDS}
+                            startRead={startRead}
+                            onFill={(patch) => {
+                                if (patch.date !== undefined) setDate(patch.date);
+                                if (patch.amount !== undefined) setAmount(patch.amount);
+                                if (patch.currency !== undefined) setCurrency(patch.currency);
+                                if (patch.kind !== undefined) setType(patch.kind);
+                            }}
+                        />
+                    )}
                 </div>
             </div>
 

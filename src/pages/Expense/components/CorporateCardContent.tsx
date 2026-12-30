@@ -24,6 +24,9 @@ import {
     type CorporateCardKind,
 } from "../../../lib/corporateCardApi";
 import { useToast } from "../../../components/ui/ToastProvider";
+import ReceiptReadBox from "../../../components/receipt/ReceiptReadBox";
+import { useReceiptReads } from "../../../hooks/useReceiptReads";
+import { isReceiptOcrEnabled } from "../../../lib/receiptOcrApi";
 import {
     RECEIPT_TYPE_ERROR,
     ReceiptDropArea,
@@ -46,6 +49,8 @@ type DraftReceipt = ViewReceipt & { file: File };
 type DraftRow = {
     id: string;
     date: string;
+    /** 윗줄에서 이어받은 날짜 */
+    inheritedDate: string;
     kindId: string;
     detail: string;
     amount: string;
@@ -62,6 +67,7 @@ const emptyRow = (from?: Pick<DraftRow, "date">): DraftRow => ({
     id: newId("row"),
     // 같은 날 여러 건을 적는 일이 많아(엑셀도 같은 날은 날짜를 비워 둠) 윗줄의 날짜를 이어받는다
     date: from?.date ?? "",
+    inheritedDate: from?.date ?? "",
     kindId: "",
     detail: "",
     amount: "",
@@ -244,6 +250,9 @@ export default function CorporateCardContent({
             return next;
         });
     };
+
+    const allReceipts = useMemo(() => rows.flatMap((row) => row.receipts), [rows]);
+    const startRead = useReceiptReads(allReceipts, undefined, isReceiptOcrEnabled);
 
     // 붙여넣기 대상: 마우스를 올린 줄. 정해 둔 줄이 없거나 지워졌으면 마지막 줄 (자재 작성과 같은 방식)
     const effectivePasteTargetId = rows.some((row) => row.id === pasteTargetRowId)
@@ -577,6 +586,28 @@ export default function CorporateCardContent({
                                                             </div>
                                                         ))}
                                                     </div>
+                                                )}
+                                                {isReceiptOcrEnabled && (
+                                                    <ReceiptReadBox
+                                                        receipts={row.receipts}
+                                                        values={{
+                                                            date: row.date,
+                                                            amount: row.amount,
+                                                            currency: row.currency,
+                                                            kind: kindOptions.find((kind) => kind.value === row.kindId)?.label ?? "",
+                                                        }}
+                                                        defaultDate={row.inheritedDate}
+                                                        kinds={kindOptions.map((kind) => kind.label)}
+                                                        startRead={startRead}
+                                                        onFill={({ kind, ...patch }) =>
+                                                            updateRow(row.id, {
+                                                                ...patch,
+                                                                ...(kind !== undefined && {
+                                                                    kindId: kindOptions.find((option) => option.label === kind)?.value ?? "",
+                                                                }),
+                                                            })
+                                                        }
+                                                    />
                                                 )}
                                             </div>
                                         </>
