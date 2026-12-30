@@ -10,6 +10,8 @@ import { useWorkReportStore, formatCurrency, parseCurrency, sanitizeDecimalAmoun
 import { IconChevronLeft, IconChevronRight } from "../icons/Icons";
 import { isReceiptOcrEnabled, type ReceiptOcrItem } from "../../lib/receiptOcrApi";
 import { useReceiptReads } from "../../hooks/useReceiptReads";
+import ReceiptReadControls from "../receipt/ReceiptReadControls";
+import { getReadErrorMessage, getReadMessage, sumReceipts, type ReceiptReadMessage } from "../../utils/receiptRead";
 
 interface ReceiptExpenseModalProps {
     isOpen: boolean;
@@ -18,19 +20,6 @@ interface ReceiptExpenseModalProps {
 }
 
 const NO_READ_VALUES = { date: "", amount: "", type: "" };
-
-// 한 사진의 영수증들을 한 줄로 합쳐 넣을 때 쓰는 값. 날짜나 통화가 다르거나 금액을 못 읽은 것이 있으면 합치지 않는다
-function sumReceipts(items: ReceiptOcrItem[]): ReceiptOcrItem | null {
-    if (items.length < 2 || !items[0].currency) return null;
-    const [first] = items;
-    if (items.some((r) => r.amount === null || r.date !== first.date || r.currency !== first.currency)) return null;
-    const total = items.reduce((sum, r) => sum + (r.amount ?? 0), 0);
-    return {
-        ...first,
-        amount: Math.round(total * 100) / 100,
-        kind: items.every((r) => r.kind === first.kind) ? first.kind : null,
-    };
-}
 
 export default function ReceiptExpenseModal({
     isOpen,
@@ -96,7 +85,7 @@ export default function ReceiptExpenseModal({
 
     // 영수증 읽기
     const [isReading, setIsReading] = useState(false);
-    const [readMessage, setReadMessage] = useState<{ text: string; isError: boolean } | null>(null);
+    const [readMessage, setReadMessage] = useState<ReceiptReadMessage | null>(null);
     const [readItems, setReadItems] = useState<ReceiptOcrItem[]>([]);
     const [readItemIndex, setReadItemIndex] = useState(0);
     const readAbortRef = useRef<AbortController | null>(null);
@@ -285,17 +274,7 @@ export default function ReceiptExpenseModal({
         const noDate = !keepDate && !readDate;
         const noAmount = !keepAmount && !readAmount;
         const noCurrency = !!readAmount && !result.currency;
-        const text =
-            noDate && noAmount
-                ? "날짜 · 금액을 읽지 못했습니다. 직접 입력해주세요."
-                : noAmount
-                  ? "금액을 읽지 못했습니다. 직접 입력해주세요."
-                  : noCurrency
-                    ? "해외 영수증입니다. 통화를 선택해주세요."
-                    : noDate
-                      ? "날짜를 읽지 못했습니다. 직접 입력해주세요."
-                      : "영수증을 읽었습니다. 날짜 · 금액이 맞는지 확인해주세요.";
-        setReadMessage({ text, isError: noDate || noAmount || noCurrency });
+        setReadMessage(getReadMessage({ date: noDate, amount: noAmount, currency: noCurrency }));
     };
 
     const handleReadReceipt = async () => {
@@ -318,13 +297,7 @@ export default function ReceiptExpenseModal({
         } catch (err) {
             if (controller.signal.aborted) return;
             console.error("영수증 읽기 실패:", err);
-            setReadMessage({
-                text:
-                    err instanceof Error && !(err instanceof TypeError) && err.name !== "AbortError"
-                        ? err.message
-                        : "영수증을 읽지 못했습니다. 잠시 후 다시 시도해주세요.",
-                isError: true,
-            });
+            setReadMessage(getReadErrorMessage(err));
         } finally {
             if (readAbortRef.current === controller) {
                 readAbortRef.current = null;
@@ -865,48 +838,19 @@ export default function ReceiptExpenseModal({
                         </div>
 
                         {isReceiptOcrEnabled && (
-                            <Button
-                                size="md"
-                                variant="secondary"
-                                onClick={handleReadReceipt}
-                                loading={isReading}
-                                disabled={isReading || !imageUrl}
-                                fullWidth
-                            >
-                                {isReading ? "읽는 중" : "영수증 읽기"}
-                            </Button>
-                        )}
-                        {readItems.length > 1 && (
-                            <div className="flex flex-wrap gap-2">
-                                {(readTotal ? [...readItems, readTotal] : readItems).map((item, i) => {
-                                    const isTotal = i === readItems.length;
-                                    const label =
-                                        item.amount === null
-                                            ? "금액 못 읽음"
-                                            : `${item.amount.toLocaleString()}${item.currency ?? ""}`;
-                                    return (
-                                        <Button
-                                            key={i}
-                                            size="sm"
-                                            variant={readItemIndex === i ? "primary" : "outline"}
-                                            onClick={() => {
-                                                setReadItemIndex(i);
-                                                fillFromReceipt(item);
-                                            }}
-                                        >
-                                            {isTotal ? `합계 ${label}` : label}
-                                        </Button>
-                                    );
-                                })}
-                            </div>
-                        )}
-                        {readMessage && (
-                            <p
-                                role="status"
-                                className={`text-[13px] ${readMessage.isError ? "text-red-500" : "text-gray-500"}`}
-                            >
-                                {readMessage.text}
-                            </p>
+                            <ReceiptReadControls
+                                isReading={isReading}
+                                disabled={!imageUrl}
+                                onRead={handleReadReceipt}
+                                items={readItems}
+                                total={readTotal}
+                                selectedIndex={readItemIndex}
+                                onSelect={(item, i) => {
+                                    setReadItemIndex(i);
+                                    fillFromReceipt(item);
+                                }}
+                                message={readMessage}
+                            />
                         )}
                         
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">

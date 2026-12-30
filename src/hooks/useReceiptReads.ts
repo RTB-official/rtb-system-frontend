@@ -1,27 +1,29 @@
 // 새로 올린 영수증 사진을 올리는 순간부터 한 장씩 미리 읽어 둔다. 「영수증 읽기」를 누르면 읽어 둔 결과를 바로 쓴다.
 import { useEffect, useRef } from "react";
 import { readReceipt, type ReceiptOcrItem } from "../lib/receiptOcrApi";
-import type { UploadedFile } from "../store/workReportStore";
+
+/** 저장된 영수증은 fileUrl, 새로 올린 것은 file 을 읽는다 */
+export type ReadableReceipt = { id: number | string; file?: File; fileUrl?: string; isExisting?: boolean };
 
 type ReceiptRead = { controller: AbortController; promise: Promise<ReceiptOcrItem[]> };
 
 /** 저장된 영수증은 이미 지출내역에 들어간 것이 많아 미리 읽지 않는다 */
-const canReadAhead = (file: UploadedFile) => !file.isExisting && !!file.file?.type.startsWith("image/");
+const canReadAhead = (file: ReadableReceipt) => !file.isExisting && !!file.file?.type.startsWith("image/");
 
 /**
  * @param files 화면에 보이는 순서대로의 영수증
  * @param currentId 지금 보고 있는 영수증. 이것과 그다음 것부터 읽는다
  */
-export function useReceiptReads(files: UploadedFile[], currentId: number | undefined, isEnabled: boolean) {
-    const readsRef = useRef(new Map<number, ReceiptRead>());
-    const triedRef = useRef(new Set<number>());
+export function useReceiptReads(files: ReadableReceipt[], currentId: number | string | undefined, isEnabled: boolean) {
+    const readsRef = useRef(new Map<number | string, ReceiptRead>());
+    const triedRef = useRef(new Set<number | string>());
     const isBusyRef = useRef(false);
     const isMountedRef = useRef(false);
     const latestRef = useRef({ files, currentId, isEnabled });
     latestRef.current = { files, currentId, isEnabled };
 
     // 같은 사진은 한 번만 읽고 결과를 다시 쓴다. 실패한 것은 남기지 않아 버튼을 누르면 새로 읽는다
-    const startRead = (file: UploadedFile): Promise<ReceiptOcrItem[]> | null => {
+    const startRead = (file: ReadableReceipt): Promise<ReceiptOcrItem[]> | null => {
         const started = readsRef.current.get(file.id);
         if (started) return started.promise;
         const source = file.isExisting ? file.fileUrl : file.file;
@@ -36,7 +38,7 @@ export function useReceiptReads(files: UploadedFile[], currentId: number | undef
         return promise;
     };
 
-    const findNext = (): UploadedFile | undefined => {
+    const findNext = (): ReadableReceipt | undefined => {
         const latest = latestRef.current;
         if (!isMountedRef.current || !latest.isEnabled) return undefined;
         const from = Math.max(0, latest.files.findIndex((file) => file.id === latest.currentId));
