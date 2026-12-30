@@ -7698,58 +7698,6 @@ export default function InvoiceCreatePage() {
 
         return pickPriorityCity(cities);
     };
-    const getBoundaryDisplay = (
-        rows: TimesheetRow[],
-        mode: "departure" | "return"
-    ) => {
-        if (rows.length === 0) {
-            return "";
-        }
-
-        const sortedRows = [...rows].sort((a, b) => {
-            const aTime = toDateSafe(
-                a.date,
-                formatBoundaryTime(mode === "departure" ? a.timeFrom : a.timeTo)
-            ).getTime();
-            const bTime = toDateSafe(
-                b.date,
-                formatBoundaryTime(mode === "departure" ? b.timeFrom : b.timeTo)
-            ).getTime();
-            return mode === "departure" ? aTime - bTime : bTime - aTime;
-        });
-
-        const boundaryRow = sortedRows[0];
-        const boundaryTime = formatBoundaryTime(
-            mode === "departure" ? boundaryRow.timeFrom : boundaryRow.timeTo
-        );
-        const sameTimeRows = sortedRows.filter((row) => {
-            const rowTime = toDateSafe(
-                row.date,
-                formatBoundaryTime(mode === "departure" ? row.timeFrom : row.timeTo)
-            ).getTime();
-            const boundaryDateTime = toDateSafe(boundaryRow.date, boundaryTime).getTime();
-            return rowTime === boundaryDateTime;
-        });
-
-        const city = pickPriorityCity(
-            sameTimeRows
-                .map((row) => getRowBoundaryCity(row, mode))
-                .filter(Boolean)
-        );
-
-        if (!city) {
-            return "";
-        }
-
-        return `${formatDateWithYear(boundaryRow.date)}, ${boundaryTime} ${
-            mode === "departure" ? "from" : "to"
-        } ${city}`;
-    };
-    const jobDescriptionDepartureDisplay = getBoundaryDisplay(
-        timesheetRows,
-        "departure"
-    );
-    const jobDescriptionReturnDisplay = getBoundaryDisplay(timesheetRows, "return");
     const invoiceDateDisplay = formatDateObjectWithYear(new Date());
     const sortedTimesheetDates = Array.from(
         new Set(timesheetRows.map((row) => row.date).filter(Boolean))
@@ -11589,6 +11537,86 @@ export default function InvoiceCreatePage() {
         people: allTimesheetPeople,
         rows: timesheetRows,
     };
+
+    /** 타임시트 표에 표시되는 Time From / Time To(Meals 보정 포함) 기준 */
+    const getBoundaryDisplay = (
+        sections: NormalTimesheetSection[],
+        mode: "departure" | "return"
+    ) => {
+        const candidates = sections.flatMap((section) => {
+            const mealSectionKey =
+                section.title === "R&D TIMESHEET" ? undefined : section.key;
+            return section.rows.map((row) => {
+                const displayTimes = getTimesheetRowDisplayTimeRange(
+                    section.title,
+                    mealSectionKey,
+                    section.rows,
+                    row
+                );
+                const time = formatBoundaryTime(
+                    mode === "departure"
+                        ? displayTimes.timeFrom
+                        : displayTimes.timeTo
+                );
+                return {
+                    row,
+                    time,
+                    dateTime: toDateSafe(row.date, time).getTime(),
+                };
+            });
+        });
+
+        if (candidates.length === 0) {
+            return "";
+        }
+
+        const sorted = candidates.sort((a, b) =>
+            mode === "departure" ? a.dateTime - b.dateTime : b.dateTime - a.dateTime
+        );
+        const boundary = sorted[0];
+
+        const city = pickPriorityCity(
+            sorted
+                .filter((candidate) => candidate.dateTime === boundary.dateTime)
+                .map((candidate) => getRowBoundaryCity(candidate.row, mode))
+                .filter(Boolean)
+        );
+
+        if (!city) {
+            return "";
+        }
+
+        return `${formatDateWithYear(boundary.row.date)}, ${boundary.time} ${
+            mode === "departure" ? "from" : "to"
+        } ${city}`;
+    };
+    const getJobDescriptionBoundarySections = (
+        mode: InvoiceExcelExportMode
+    ): NormalTimesheetSection[] => {
+        if (mode === "rnd") {
+            return [rndTimesheetSection];
+        }
+        const sections =
+            mode === "normal-date"
+                ? normalTimesheetSectionsByDate
+                : normalTimesheetSectionsByPerson;
+        return sections.length > 0 ? sections : [rndTimesheetSection];
+    };
+    const jobDescriptionBoundarySections = getJobDescriptionBoundarySections(
+        timesheetView === "rnd"
+            ? "rnd"
+            : normalTimesheetGrouping === "date"
+              ? "normal-date"
+              : "normal-person"
+    );
+    const jobDescriptionDepartureDisplay = getBoundaryDisplay(
+        jobDescriptionBoundarySections,
+        "departure"
+    );
+    const jobDescriptionReturnDisplay = getBoundaryDisplay(
+        jobDescriptionBoundarySections,
+        "return"
+    );
     const rndTimesheetAutoComments = getNormalTimesheetComments(
         rndTimesheetSection
     );
@@ -13951,11 +13979,8 @@ export default function InvoiceCreatePage() {
                         workPlace: workPlaceDisplay,
                         engineerNameAndTitle: sectionPersonnel.engineerDisplay,
                         mechanicNamesAndNumbers: sectionPersonnel.mechanicDisplay,
-                        departureDisplay: getBoundaryDisplay(
-                            section.rows,
-                            "departure"
-                        ),
-                        returnDisplay: getBoundaryDisplay(section.rows, "return"),
+                        departureDisplay: getBoundaryDisplay([section], "departure"),
+                        returnDisplay: getBoundaryDisplay([section], "return"),
                         rows: section.rows.map((row) => {
                             const isMealGroupLead =
                                 getMealGroupRows(
@@ -14108,8 +14133,14 @@ export default function InvoiceCreatePage() {
                         jobDescriptionPersonnel.mechanicDisplay,
                     workOrderFrom: workOrderFromDisplay,
                     poNumber: poNumberDisplay,
-                    departureDisplay: jobDescriptionDepartureDisplay,
-                    returnDisplay: jobDescriptionReturnDisplay,
+                    departureDisplay: getBoundaryDisplay(
+                        getJobDescriptionBoundarySections(mode),
+                        "departure"
+                    ),
+                    returnDisplay: getBoundaryDisplay(
+                        getJobDescriptionBoundarySections(mode),
+                        "return"
+                    ),
                     manPowerLine: formatJobDescriptionManPowerLine(
                         jobDescriptionPersonnel.engineerPeople,
                         jobDescriptionPersonnel.mechanicPeople
@@ -14192,9 +14223,8 @@ export default function InvoiceCreatePage() {
         invoiceDailyAllowanceLineTotal,
         jobDescriptionPersonnel,
         workOrderFromDisplay,
-        jobDescriptionDepartureDisplay,
-        jobDescriptionReturnDisplay,
         getBoundaryDisplay,
+        getJobDescriptionBoundarySections,
         getNormalTimesheetComments,
         getPersonnelDisplayData,
         getTimesheetRowTotalHoursForGrid,
@@ -15227,7 +15257,7 @@ export default function InvoiceCreatePage() {
                                                                     <div className="bg-white border border-gray-200 rounded-lg p-4 flex flex-col">
                                                                         <div className="text-xs font-semibold text-gray-700 mb-2">Departure date &amp; time, from place</div>
                                                                         <div className="text-sm text-gray-900">
-                                                                            {getBoundaryDisplay(section.rows, "departure")}
+                                                                            {getBoundaryDisplay([section], "departure")}
                                                                         </div>
                                                                     </div>
                                                                     <div className="bg-white border border-gray-200 rounded-lg p-4 flex flex-col">
@@ -15251,7 +15281,7 @@ export default function InvoiceCreatePage() {
                                                                     <div className="bg-white border border-gray-200 rounded-lg p-4 flex flex-col">
                                                                         <div className="text-xs font-semibold text-gray-700 mb-2">Return date &amp; time, to place</div>
                                                                         <div className="text-sm text-gray-900">
-                                                                            {getBoundaryDisplay(section.rows, "return")}
+                                                                            {getBoundaryDisplay([section], "return")}
                                                                         </div>
                                                                     </div>
                                                                 </>
