@@ -2,6 +2,7 @@
 import { createRoot } from "react-dom/client";
 import "./index.css";
 import App from "./App.tsx";
+import ErrorBoundary from "./components/common/ErrorBoundary";
 import { installTouchHoverGuard } from "./lib/touchHoverGuard";
 import { loadMaterialStatusPage } from "./pages/Materials/materialStatusPageLoader";
 
@@ -35,7 +36,11 @@ function mount() {
   const rootEl = document.getElementById("root");
   if (!rootEl) return;
   const root = createRoot(rootEl);
-  root.render(<App />);
+  root.render(
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
+  );
 }
 
 if (document.readyState === "loading") {

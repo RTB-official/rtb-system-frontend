@@ -1,13 +1,11 @@
 // src/components/Sidebar.tsx
 import { useEffect, useLayoutEffect, useState, useRef, startTransition } from "react";
 import { useNavigate } from "react-router-dom";
-import { lazy, Suspense } from "react";
 import NotificationPopup from "./ui/NotificationPopup";
 import ActionMenu from "./common/ActionMenu";
 import Button from "./common/Button";
-
-const ResetPasswordModal = lazy(() => import("./modals/ResetPasswordModal"));
-const BaseModal = lazy(() => import("./ui/BaseModal"));
+import ResetPasswordModal from "./modals/ResetPasswordModal";
+import BaseModal from "./ui/BaseModal";
 import { supabase } from "../lib/supabase";
 import Avatar from "./common/Avatar";
 import { markAllNotificationsAsRead } from "../lib/notificationApi";
@@ -512,7 +510,7 @@ export default function Sidebar({ onClose, showCloseOnDesktop = false }: Sidebar
                             if (canShowHome) {
                                 go(PATHS.dashboard, null);
                             } else {
-                                go(PATHS.report, "REPORT");
+                                go(PATHS.reportList, "REPORT");
                             }
                         }}
                         className="flex gap-2 md:gap-2.5 items-center text-left hover:opacity-80 transition-opacity"
@@ -635,59 +633,55 @@ export default function Sidebar({ onClose, showCloseOnDesktop = false }: Sidebar
                     />
 
                     {resetPasswordModalOpen && (
-                        <Suspense fallback={null}>
-                            <ResetPasswordModal
-                                isOpen={resetPasswordModalOpen}
-                                onClose={() => setResetPasswordModalOpen(false)}
-                                onSubmit={async (payload) => {
-                                    const { error } = await supabase.auth.updateUser({
-                                        password: payload.newPassword,
-                                    });
+                        <ResetPasswordModal
+                            isOpen={resetPasswordModalOpen}
+                            onClose={() => setResetPasswordModalOpen(false)}
+                            onSubmit={async (payload) => {
+                                const { error } = await supabase.auth.updateUser({
+                                    password: payload.newPassword,
+                                });
 
-                                    if (error) {
-                                        console.error("비밀번호 변경 실패:", error.message);
-                                        showError("비밀번호 변경에 실패했습니다. 다시 시도해 주세요.");
-                                        return false;
-                                    }
+                                if (error) {
+                                    console.error("비밀번호 변경 실패:", error.message);
+                                    showError("비밀번호 변경에 실패했습니다. 다시 시도해 주세요.");
+                                    return false;
+                                }
 
-                                    showSuccess("비밀번호가 변경되었습니다.");
-                                    return true;
-                                }}
-                            />
-                        </Suspense>
+                                showSuccess("비밀번호가 변경되었습니다.");
+                                return true;
+                            }}
+                        />
                     )}
                     {logoutConfirmModalOpen && (
-                        <Suspense fallback={null}>
-                            <BaseModal
-                                isOpen={logoutConfirmModalOpen}
-                                onClose={() => setLogoutConfirmModalOpen(false)}
-                                title="로그아웃"
-                                footer={
-                                    <div className="flex gap-3 w-full">
-                                        <Button
-                                            variant="outline"
-                                            size="lg"
-                                            fullWidth
-                                            onClick={() => setLogoutConfirmModalOpen(false)}
-                                        >
-                                            취소
-                                        </Button>
-                                        <Button
-                                            variant="primary"
-                                            size="lg"
-                                            fullWidth
-                                            onClick={handleLogoutClick}
-                                        >
-                                            로그아웃
-                                        </Button>
-                                    </div>
-                                }
-                            >
-                                <p className="text-center text-lg font-medium text-gray-800">
-                                    정말 로그아웃 하시겠습니까?
-                                </p>
-                            </BaseModal>
-                        </Suspense>
+                        <BaseModal
+                            isOpen={logoutConfirmModalOpen}
+                            onClose={() => setLogoutConfirmModalOpen(false)}
+                            title="로그아웃"
+                            footer={
+                                <div className="flex gap-3 w-full">
+                                    <Button
+                                        variant="outline"
+                                        size="lg"
+                                        fullWidth
+                                        onClick={() => setLogoutConfirmModalOpen(false)}
+                                    >
+                                        취소
+                                    </Button>
+                                    <Button
+                                        variant="primary"
+                                        size="lg"
+                                        fullWidth
+                                        onClick={handleLogoutClick}
+                                    >
+                                        로그아웃
+                                    </Button>
+                                </div>
+                            }
+                        >
+                            <p className="text-center text-lg font-medium text-gray-800">
+                                정말 로그아웃 하시겠습니까?
+                            </p>
+                        </BaseModal>
                     )}
 
                     {canShowSchedule && (
