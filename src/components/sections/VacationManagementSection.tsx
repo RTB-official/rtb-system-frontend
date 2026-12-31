@@ -12,6 +12,7 @@ import { IconMore, IconMoreVertical } from "../icons/Icons";
 import useIsMobile from "../../hooks/useIsMobile";
 import { useState } from "react";
 import Button from "../common/Button";
+import { yearNumberOptions } from "../../lib/yearOptions";
 
 interface Summary {
     myAnnual: number; // 내 연차
@@ -162,10 +163,7 @@ export default function VacationManagementSection({
                     조회 기간
                 </span>
                 <Select
-                    options={[
-                        { value: "2026", label: "2026년" },
-                        { value: "2025", label: "2025년" },
-                    ]}
+                    options={yearNumberOptions(2025)}
                     value={year}
                     onChange={onYearChange}
                     className="w-auto min-w-0 shrink-0"

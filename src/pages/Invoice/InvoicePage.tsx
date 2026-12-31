@@ -20,6 +20,7 @@ import {
     type ReportListItem,
 } from "../../lib/reportListApi";
 import { PATHS } from "../../utils/paths";
+import { yearFilterOptions } from "../../lib/yearOptions";
 
 type InvoiceReportItem = ReportListItem;
 
@@ -249,11 +250,7 @@ export default function InvoicePage() {
                                         setMonth(value);
                                         setCurrentPage(1);
                                     }}
-                                    yearOptions={[
-                                        { value: "년도 전체", label: "년도 전체" },
-                                        { value: "2025년", label: "2025년" },
-                                        { value: "2026년", label: "2026년" },
-                                    ]}
+                                    yearOptions={yearFilterOptions()}
                                     monthOptions={[
                                         { value: "월 전체", label: "월 전체" },
                                         { value: "1월", label: "1월" },
