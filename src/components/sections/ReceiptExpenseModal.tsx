@@ -855,7 +855,7 @@ export default function ReceiptExpenseModal({
                         
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">
                             {/* 날짜 */}
-                            <div className="flex flex-col gap-2">
+                            <div className="flex flex-col gap-2 order-1">
                                 <label className="font-medium text-[14px] text-gray-900">
                                     날짜
                                     <RequiredIndicator />
@@ -882,7 +882,7 @@ export default function ReceiptExpenseModal({
                             </div>
 
                             {/* 분류 */}
-                            <div className="flex flex-col gap-2">
+                            <div className="flex flex-col gap-2 order-3 md:order-2">
                                 <div className="flex items-center justify-between gap-2">
                                     <label className="font-medium text-[14px] text-gray-900">
                                         분류
@@ -973,7 +973,7 @@ export default function ReceiptExpenseModal({
                             </div>
 
 {/* 상세내용 */}
-<div className="flex flex-col gap-2 md:col-span-2">
+<div className="flex flex-col gap-2 md:col-span-2 order-4 md:order-3">
     <div className="flex items-center justify-between">
         <label className="font-medium text-[14px] text-gray-900">
             상세내용
@@ -1013,8 +1013,8 @@ export default function ReceiptExpenseModal({
     />
 </div>
 
-                            {/* 금액 */}
-                            <div className="flex flex-col gap-2 md:col-span-2">
+                            {/* 금액 — 모바일: 날짜와 분류 사이 */}
+                            <div className="flex flex-col gap-2 md:col-span-2 order-2 md:order-4">
                                 <label className="font-medium text-[14px] text-gray-900">
                                     금액
                                     <RequiredIndicator />
