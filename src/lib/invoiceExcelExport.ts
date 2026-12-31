@@ -4084,6 +4084,16 @@ function buildCombinedDrawingXml(anchors: string[]): string {
     ].join("");
 }
 
+/** Total Meals 열 삽입처럼 열이 밀리면 로고 앵커도 같은 칸 수만큼 옮긴다. */
+function shiftDrawingAnchorColumns(anchorXml: string, colShift: number): string {
+    if (!colShift) return anchorXml;
+    return anchorXml.replace(
+        /<xdr:col>(\d+)<\/xdr:col>/g,
+        (_match, col: string) =>
+            `<xdr:col>${Number.parseInt(col, 10) + colShift}</xdr:col>`
+    );
+}
+
 function buildDrawingRelsXml(hasSignature: boolean): string {
     const relationships = [
         '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/>',
@@ -4202,14 +4212,12 @@ async function restoreTemplateSheetDrawings(
             /RTB representative/i
         )[0];
 
-        const anchors = [logoAnchor];
+        const colShift = options.colShiftBySheetName?.get(sheetName) ?? 0;
+        const anchors = [shiftDrawingAnchorColumns(logoAnchor, colShift)];
         const hasSignature = Boolean(signatureRow && options.signatureImage);
         if (hasSignature) {
             anchors.push(
-                buildSignatureAnchorXml(
-                    signatureRow! - 2,
-                    options.colShiftBySheetName?.get(sheetName) ?? 0
-                )
+                buildSignatureAnchorXml(signatureRow! - 2, colShift)
             );
         }
 
