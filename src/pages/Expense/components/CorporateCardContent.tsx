@@ -41,6 +41,7 @@ import {
     parseCurrency,
     sanitizeDecimalAmountInput,
 } from "../../../store/workReportStore";
+import { expenseYearOptions } from "../../../lib/yearOptions";
 
 /** 보기 · 미리보기에 쓰는 영수증 모양 (입력 중이면 blob: 주소, 저장된 것이면 서명된 주소) */
 type ViewReceipt = { id: string; name: string; type: string; url: string };
@@ -91,10 +92,6 @@ const isBlankRow = (row: DraftRow) =>
     !row.kindId && !row.detail.trim() && !row.amount && row.receipts.length === 0;
 
 const NOW = new Date();
-const YEAR_OPTIONS = Array.from({ length: 5 }, (_, i) => NOW.getFullYear() - 2 + i).map((y) => ({
-    value: `${y}년`,
-    label: `${y}년`,
-}));
 const MONTH_OPTIONS = Array.from({ length: 12 }, (_, i) => ({ value: `${i + 1}월`, label: `${i + 1}월` }));
 
 export default function CorporateCardContent({
@@ -646,7 +643,7 @@ export default function CorporateCardContent({
                         month={viewMonth}
                         onYearChange={setViewYear}
                         onMonthChange={setViewMonth}
-                        yearOptions={YEAR_OPTIONS}
+                        yearOptions={expenseYearOptions()}
                         monthOptions={MONTH_OPTIONS}
                     />
                     {listState === "ready" && <span className="text-sm text-gray-500">{items.length}건</span>}
