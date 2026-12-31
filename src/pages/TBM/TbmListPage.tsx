@@ -24,6 +24,7 @@ import { generateTbmPdf } from "../../lib/pdfUtils";
 import Chip from "../../components/ui/Chip";
 import TbmListSkeleton from "../../components/common/skeletons/TbmListSkeleton";
 import useIsMobile from "../../hooks/useIsMobile";
+import { yearFilterOptions } from "../../lib/yearOptions";
 
 const DEFAULT_YEAR = "년도 전체";
 const DEFAULT_MONTH = "월 전체";
@@ -248,11 +249,7 @@ export default function TbmListPage() {
                                             setMonth(val);
                                             setCurrentPage(1);
                                         }}
-                                        yearOptions={[
-                                            { value: "년도 전체", label: "년도 전체" },
-                                            { value: "2025년", label: "2025년" },
-                                            { value: "2026년", label: "2026년" },
-                                        ]}
+                                        yearOptions={yearFilterOptions()}
                                         monthOptions={[
                                             { value: "월 전체", label: "월 전체" },
                                             { value: "1월", label: "1월" },
@@ -409,11 +406,7 @@ export default function TbmListPage() {
                                             setMonth(val);
                                             setCurrentPage(1);
                                         }}
-                                        yearOptions={[
-                                            { value: "년도 전체", label: "년도 전체" },
-                                            { value: "2025년", label: "2025년" },
-                                            { value: "2026년", label: "2026년" },
-                                        ]}
+                                        yearOptions={yearFilterOptions()}
                                         monthOptions={[
                                             { value: "월 전체", label: "월 전체" },
                                             { value: "1월", label: "1월" },

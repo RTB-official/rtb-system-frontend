@@ -47,6 +47,9 @@ type AuthContextValue = {
   session: Session | null;
   user: User | null;
   profile: Profile | null;
+  /** 로그인은 됐는데 내 정보를 못 읽었다 */
+  profileFailed: boolean;
+  retryProfile: () => void;
   signInWithEmail: (email: string, password: string) => Promise<{ ok: boolean; message?: string; role?: string }>;
   signInWithUsername: (username: string, password: string) => Promise<{ ok: boolean; message?: string; role?: string }>;
   signOut: () => Promise<void>;
@@ -59,6 +62,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const [loadingProfile, setLoadingProfile] = useState(false);
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [profileFailed, setProfileFailed] = useState(false);
 
   const applyProfile = useCallback((data: any): Profile => {
     const nextProfile: Profile = {
@@ -72,6 +76,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     setProfile(nextProfile);
+    setProfileFailed(false);
     localStorage.setItem("profile_role", nextProfile.role ?? "");
     localStorage.setItem("profile_position", nextProfile.position ?? "");
 
@@ -80,17 +85,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const loadProfile = useCallback(async (userId: string) => {
     setLoadingProfile(true);
+    setProfileFailed(false);
     try {
       let data: any = null;
       let error: any = null;
 
+      // 라이브러리도 스스로 7초쯤 다시 시도한다. 여기서까지 겹치면 실패를 알리는 데 30초가 걸려서,
+      // 앞의 세 번은 바로바로 다시 읽고(retry(false)) 마지막 한 번만 길게 기다린다
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           const res = await supabase
             .from("profiles")
             .select("id, email, username, name, role, position, department")
             .eq("id", userId)
-            .maybeSingle();
+            .maybeSingle()
+            .retry(false);
 
           data = res.data;
           error = res.error;
@@ -124,10 +133,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         console.error("profiles 다시 읽기 실패:", retryError);
         setProfile(null);
+        setProfileFailed(true);
         return null;
       }
 
       return applyProfile(data);
+    } catch (e) {
+      console.error("profiles 조회 중 오류:", e);
+      setProfile(null);
+      setProfileFailed(true);
+      return null;
     } finally {
       setLoadingProfile(false);
     }
@@ -174,6 +189,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void loadProfile(userId);
   }, [loadProfile, session?.user?.id]);
 
+  const userId = session?.user?.id;
+  const retryProfile = useCallback(() => {
+    if (userId) void loadProfile(userId);
+  }, [loadProfile, userId]);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       loading,
@@ -181,6 +201,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       session,
       user: session?.user ?? null,
       profile,
+      profileFailed,
+      retryProfile,
 
       async signInWithEmail(email, password) {
         const { data, error } = await supabase.auth.signInWithPassword({ email, password });
@@ -258,7 +280,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await supabase.auth.signOut();
       },
     }),
-    [loading, loadingProfile, session, profile, loadProfile, applyProfile]
+    [loading, loadingProfile, session, profile, profileFailed, retryProfile, loadProfile, applyProfile]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

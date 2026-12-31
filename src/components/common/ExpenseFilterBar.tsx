@@ -1,5 +1,6 @@
 // ExpenseFilterBar.tsx
 import Select from "./Select";
+import { yearLabelOptions } from "../../lib/yearOptions";
 
 interface ExpenseFilterBarProps {
     year: string;
@@ -30,11 +31,7 @@ export default function ExpenseFilterBar({
     titleClassName = "",
     compactLabels = false,
 }: ExpenseFilterBarProps) {
-    const yearOpts = yearOptions ?? [
-        { value: "2024년", label: "2024년" },
-        { value: "2025년", label: "2025년" },
-        { value: "2026년", label: "2026년" },
-    ];
+    const yearOpts = yearOptions ?? yearLabelOptions(2024);
     const monthOpts = monthOptions ?? [
         { value: "1월", label: "1월" },
         { value: "2월", label: "2월" },

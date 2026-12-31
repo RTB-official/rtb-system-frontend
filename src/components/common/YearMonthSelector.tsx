@@ -1,4 +1,5 @@
 import Select from "./Select";
+import { yearLabelOptions } from "../../lib/yearOptions";
 
 interface YearMonthSelectorProps {
     year: string;
@@ -19,11 +20,7 @@ export default function YearMonthSelector({
     monthOptions,
     className = "",
 }: YearMonthSelectorProps) {
-    const defaultYearOptions = yearOptions || [
-        { value: "2024년", label: "2024년" },
-        { value: "2025년", label: "2025년" },
-        { value: "2026년", label: "2026년" },
-    ];
+    const defaultYearOptions = yearOptions || yearLabelOptions(2024);
 
     const defaultMonthOptions = monthOptions || [
         { value: "1월", label: "1월" },
