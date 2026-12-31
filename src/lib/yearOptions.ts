@@ -3,15 +3,20 @@ export interface YearOption {
     label: string;
 }
 
-/** 시작 연도부터 올해까지. 해가 바뀌면 새 연도가 저절로 들어간다 */
-function yearsFrom(startYear: number): number[] {
-    const count = Math.max(1, new Date().getFullYear() - startYear + 1);
+/** 시작 연도부터 올해(+ yearsAhead)까지. 해가 바뀌면 새 연도가 저절로 들어가고 지난 연도는 남는다 */
+function yearsFrom(startYear: number, yearsAhead = 0): number[] {
+    const count = Math.max(1, new Date().getFullYear() + yearsAhead - startYear + 1);
     return Array.from({ length: count }, (_, i) => startYear + i);
 }
 
 /** 값이 「2026년」인 목록 */
-export function yearLabelOptions(startYear: number): YearOption[] {
-    return yearsFrom(startYear).map((y) => ({ value: `${y}년`, label: `${y}년` }));
+export function yearLabelOptions(startYear: number, yearsAhead = 0): YearOption[] {
+    return yearsFrom(startYear, yearsAhead).map((y) => ({ value: `${y}년`, label: `${y}년` }));
+}
+
+/** 개인 지출 · 법인카드용. 다음 두 해까지 미리 보인다 */
+export function expenseYearOptions(): YearOption[] {
+    return yearLabelOptions(2024, 2);
 }
 
 /** 보고서 · TBM · 인보이스 목록용. 맨 위에 「년도 전체」가 있다 */

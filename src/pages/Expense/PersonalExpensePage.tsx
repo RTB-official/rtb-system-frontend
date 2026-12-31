@@ -31,6 +31,7 @@ import {
 import { useToast } from "../../components/ui/ToastProvider";
 import useIsMobile from "../../hooks/useIsMobile";
 import { formatCurrency, parseCurrency } from "../../store/workReportStore";
+import { expenseYearOptions } from "../../lib/yearOptions";
 
 /** DatePicker 등 `YYYY-MM-DD` 문자열에서 연·월(1–12) 파싱 (UTC 보정 이슈 회피) */
 function parseDateToCalendarYearMonth(
@@ -116,13 +117,6 @@ export default function PersonalExpensePage() {
             document.body.style.overflow = "";
         };
     }, [sidebarOpen]);
-
-    const yearOptions = useMemo(() => {
-        const currentYear = new Date().getFullYear();
-        return Array.from({ length: 5 }, (_, i) => currentYear - 2 + i).map(
-            (y) => ({ value: `${y}년`, label: `${y}년` })
-        );
-    }, []);
 
     const monthOptions = useMemo(() => {
         return Array.from({ length: 12 }, (_, i) => i + 1).map((m) => ({
@@ -513,7 +507,7 @@ export default function PersonalExpensePage() {
                                     month={month}
                                     onYearChange={setYear}
                                     onMonthChange={setMonth}
-                                    yearOptions={yearOptions}
+                                    yearOptions={expenseYearOptions()}
                                     monthOptions={monthOptions}
                                 />
                             </div>
