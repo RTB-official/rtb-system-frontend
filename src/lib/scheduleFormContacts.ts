@@ -117,3 +117,15 @@ export function matchScheduleVehicles(car: string, vehicles: FormVehicle[]): For
         )
     );
 }
+
+/** 일정의 차량이 여러 대여도 이 사람은 이 차를 기본으로 둔다 (번호 뒤 네 자리) */
+const MEMBER_DEFAULT_PLATES: Record<string, string> = { 온권태: "5423", 안재훈: "4272" };
+
+/** 그 사람의 기본 차량. 차가 여러 대면 누가 어느 차인지 알 수 없으므로 고르게 한다 */
+export function getDefaultVehicle(name: string, scheduled: FormVehicle[]): FormVehicle | undefined {
+    const ownPlate = MEMBER_DEFAULT_PLATES[name.trim()];
+    return (
+        scheduled.find(({ plate }) => ownPlate && plate.endsWith(ownPlate)) ??
+        (scheduled.length === 1 ? scheduled[0] : undefined)
+    );
+}

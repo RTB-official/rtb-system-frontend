@@ -17,6 +17,7 @@ import { RISK_CEO_NAME } from "../../lib/hyundaiRiskSheet";
 import { getLocalScheduleDate } from "../../lib/scheduleApi";
 import {
     formatPhone,
+    getDefaultVehicle,
     isValidPhone,
     matchScheduleVehicles,
     type FormContactRole,
@@ -50,9 +51,6 @@ type PledgeFields = Omit<HanwhaPledgeValues, "companyPhone"> & {
 /** 고친 값만 둔다. 나머지는 일정 · 직원 · 차량에서 온 기본값을 쓴다 */
 type Member = { key: string; edits: Partial<PledgeFields> };
 type Scope = "all" | "one";
-
-/** 일정의 차량이 여러 대여도 이 사람은 이 차를 기본으로 둔다 (번호 뒤 네 자리) */
-const MEMBER_DEFAULT_PLATES: Record<string, string> = { 온권태: "5423", 안재훈: "4272" };
 
 function getMissing(fields: PledgeFields): { shared: string[]; own: string[] } {
     const placeLines = layoutPlace(fields.place).length;
@@ -138,12 +136,8 @@ export default function HanwhaSafetyPledgeForm({ row, staff, data }: HanwhaSafet
         const base = { ...scheduleDefaults, ...edits };
         const memberName = base.memberName ?? "";
         const staffId = staff.idOf(memberName);
-        const ownPlate = MEMBER_DEFAULT_PLATES[memberName.trim()];
-        const ownVehicle = scheduledVehicles.find(({ plate }) => ownPlate && plate.endsWith(ownPlate));
-        // 차가 여러 대면 누가 어느 차인지 알 수 없으므로 고르게 한다
-        const defaultVehicle =
-            ownVehicle ?? (scheduledVehicles.length === 1 ? scheduledVehicles[0] : undefined);
-        const vehicleId = edits.vehicleId ?? defaultVehicle?.id ?? "";
+        const vehicleId =
+            edits.vehicleId ?? getDefaultVehicle(memberName, scheduledVehicles)?.id ?? "";
         const vehicle = vehicles.find(({ id }) => id === vehicleId);
         const custom = vehicleId === VEHICLE_CUSTOM;
         return {
