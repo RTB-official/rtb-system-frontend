@@ -1,9 +1,11 @@
 import { useState, useRef, useEffect, useMemo } from "react";
+import { Bed, Folder, Utensils } from "lucide-react";
 import { useWorkReportStore, FileCategory, UploadedFile } from "../../store/workReportStore";
 import Button from "../common/Button";
 import { getWorkLogReceipts } from "../../lib/workLogApi";
 import ReceiptExpenseModal from "./ReceiptExpenseModal";
 import { useToast } from "../ui/ToastProvider";
+import useIsMobile from "../../hooks/useIsMobile";
 import {
     RECEIPT_TYPE_ERROR,
     ReceiptDropArea,
@@ -103,6 +105,33 @@ const IconClose = () => (
     </svg>
 );
 
+const IconPlusBadge = () => (
+    <svg
+        width="10"
+        height="10"
+        viewBox="0 0 24 24"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+        aria-hidden="true"
+    >
+        <path
+            d="M19 13H13V19H11V13H5V11H11V5H13V11H19V13Z"
+            fill="currentColor"
+        />
+    </svg>
+);
+
+function MobileUploadIcon({ children }: { children: React.ReactNode }) {
+    return (
+        <span className="relative inline-flex text-[#1e293b]">
+            {children}
+            <span className="absolute -right-[7px] -bottom-[4px] flex h-4 w-4 items-center justify-center rounded-full bg-[#3b82f6] text-white">
+                <IconPlusBadge />
+            </span>
+        </span>
+    );
+}
+
 interface FileCardProps {
     icon: React.ReactNode;
     title: string;
@@ -117,6 +146,92 @@ interface FileCardProps {
     onHover: () => void;
     /** 방금 파일을 넣었을 때 잠깐 강조 */
     flash: boolean;
+    /** 모바일: 카드 전체가 파일 선택 버튼 */
+    compact?: boolean;
+}
+
+function UploadedFileList({
+    files,
+    onPreview,
+    onDelete,
+}: {
+    files: UploadedFile[];
+    onPreview: (url: string, name: string, type: string) => void;
+    onDelete: (e: React.MouseEvent, id: number) => void;
+}) {
+    const handleThumbnailClick = (item: UploadedFile) => {
+        if (item.isExisting && item.fileUrl) {
+            const mimeType = item.mimeType || "image/jpeg";
+            const fileName = item.originalName || "영수증";
+            onPreview(item.fileUrl, fileName, mimeType);
+        } else if (item.file) {
+            if (item.preview) {
+                onPreview(item.preview, item.file.name, item.file.type);
+            } else if (item.file.type === "application/pdf") {
+                const url = URL.createObjectURL(item.file);
+                onPreview(url, item.file.name, item.file.type);
+            }
+        }
+    };
+
+    return (
+        <div className="flex flex-col gap-2">
+            <p className="text-[12px] text-[#6b7280]">
+                업로드 된 파일 ({files.length}개)
+            </p>
+            {files.map((item) => (
+                <div
+                    key={item.id}
+                    className="flex items-center gap-3 p-2 bg-white border border-[#e5e7eb] rounded-lg"
+                >
+                    <div
+                        className="w-12 h-12 bg-[#1f2937] rounded-lg overflow-hidden flex-shrink-0 flex items-center justify-center cursor-pointer hover:opacity-80 hover:ring-2 hover:ring-blue-400 transition-all"
+                        onClick={() => handleThumbnailClick(item)}
+                    >
+                        {item.isExisting && item.fileUrl && (item.mimeType || "").startsWith("image/") ? (
+                            <img
+                                src={item.fileUrl}
+                                alt={item.originalName || "영수증"}
+                                className="w-full h-full object-cover"
+                                onError={(e) => {
+                                    e.currentTarget.style.display = "none";
+                                }}
+                            />
+                        ) : item.isExisting && item.fileUrl ? (
+                            <span className="text-white text-[10px] font-bold">
+                                PDF
+                            </span>
+                        ) : item.preview ? (
+                            <img
+                                src={item.preview}
+                                alt={item.file?.name || ""}
+                                className="w-full h-full object-cover"
+                            />
+                        ) : (
+                            <span className="text-white text-[10px] font-bold">
+                                {item.isExisting ? "IMG" : "PDF"}
+                            </span>
+                        )}
+                    </div>
+
+                    <div className="flex-1 min-w-0">
+                        <p className="text-[13px] text-[#374151] truncate">
+                            {item.isExisting
+                                ? item.originalName || "영수증"
+                                : item.file?.name || ""}
+                        </p>
+                    </div>
+
+                    <button
+                        onClick={(e) => onDelete(e, item.id)}
+                        className="w-6 h-6 flex items-center justify-center text-[#9ca3af] hover:text-[#ef4444] transition-colors"
+                    >
+                        <IconClose />
+                    </button>
+                </div>
+            ))}
+        </div>
+    );
 }
 
 function FileCard({
@@ -129,6 +244,7 @@ function FileCard({
     isPasteTarget,
     onHover,
     flash,
+    compact = false,
 }: FileCardProps) {
     const { uploadedFiles, removeFile, addExistingReceipt } = useWorkReportStore();
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -187,22 +303,51 @@ function FileCard({
         removeFile(id);
     };
 
-    const handleThumbnailClick = (item: UploadedFile) => {
-        if (item.isExisting && item.fileUrl) {
-            // 기존 영수증
-            const mimeType = item.mimeType || "image/jpeg";
-            const fileName = item.originalName || "영수증";
-            onPreview(item.fileUrl, fileName, mimeType);
-        } else if (item.file) {
-            // 새로 업로드한 파일
-            if (item.preview) {
-                onPreview(item.preview, item.file.name, item.file.type);
-            } else if (item.file.type === "application/pdf") {
-                const url = URL.createObjectURL(item.file);
-                onPreview(url, item.file.name, item.file.type);
-            }
-        }
-    };
+    if (compact) {
+        return (
+            <ReceiptDropArea
+                onFiles={onAddFiles}
+                onPointerEnter={(event) => {
+                    if (event.pointerType === "mouse") onHover();
+                }}
+                className={() =>
+                    `flex h-[100px] rounded-[12px] border border-[#e5e7eb] transition-colors ${
+                        flash ? "bg-blue-50" : "bg-[#f1f5f9]"
+                    }`
+                }
+            >
+                {() => (
+                    <>
+                        <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="flex h-full w-full flex-col items-center justify-center gap-1 px-1"
+                            aria-label={`${title} 파일 추가`}
+                        >
+                            <MobileUploadIcon>{icon}</MobileUploadIcon>
+                            <span className="whitespace-nowrap text-[13px] font-bold leading-tight text-[#1f2937]">
+                                {title}
+                            </span>
+                            <span className="text-[12px] leading-none text-[#9ca3af]">
+                                {categoryFiles.length}개
+                            </span>
+                        </button>
+                        <input
+                            ref={fileInputRef}
+                            type="file"
+                            accept="image/*,.pdf"
+                            multiple
+                            onChange={(e) => {
+                                handleFiles(e.target.files);
+                                e.currentTarget.value = "";
+                            }}
+                            className="hidden"
+                        />
+                    </>
+                )}
+            </ReceiptDropArea>
+        );
+    }
 
     return (
         // 회색 칸 어디에 떨어뜨려도 이 칸(영수증 종류)에 들어간다
@@ -263,71 +408,12 @@ function FileCard({
                 className="hidden"
             />
 
-            {/* 파일 목록 */}
             {categoryFiles.length > 0 ? (
-                <div className="flex flex-col gap-2">
-                    <p className="text-[12px] text-[#6b7280]">
-                        업로드 된 파일 ({categoryFiles.length}개)
-                    </p>
-                    {categoryFiles.map((item) => (
-                        <div
-                            key={item.id}
-                            className="flex items-center gap-3 p-2 bg-white border border-[#e5e7eb] rounded-lg"
-                        >
-                            {/* 썸네일 - 클릭 시 미리보기 */}
-                            <div
-                                className="w-12 h-12 bg-[#1f2937] rounded-lg overflow-hidden flex-shrink-0 flex items-center justify-center cursor-pointer hover:opacity-80 hover:ring-2 hover:ring-blue-400 transition-all"
-                                onClick={() => handleThumbnailClick(item)}
-                            >
-                                {item.isExisting && item.fileUrl && (item.mimeType || "").startsWith("image/") ? (
-                                    // 기존 파일이 이미지일 때만 썸네일 표시
-                                    <img
-                                        src={item.fileUrl}
-                                        alt={item.originalName || "영수증"}
-                                        className="w-full h-full object-cover"
-                                        onError={(e) => {
-                                            e.currentTarget.style.display = "none";
-                                        }}
-                                    />
-                                ) : item.isExisting && item.fileUrl ? (
-                                    // PDF 등 이미지가 아닌 기존 파일
-                                    <span className="text-white text-[10px] font-bold">
-                                        PDF
-                                    </span>
-                                ) : item.preview ? (
-                                    // 새로 업로드한 이미지 파일
-                                    <img
-                                        src={item.preview}
-                                        alt={item.file?.name || ""}
-                                        className="w-full h-full object-cover"
-                                    />
-                                ) : (
-                                    // PDF 또는 이미지 로드 실패
-                                    <span className="text-white text-[10px] font-bold">
-                                        {item.isExisting ? "IMG" : "PDF"}
-                                    </span>
-                                )}
-                            </div>
-
-                            {/* 파일명 */}
-                            <div className="flex-1 min-w-0">
-                                <p className="text-[13px] text-[#374151] truncate">
-                                    {item.isExisting
-                                        ? item.originalName || "영수증"
-                                        : item.file?.name || ""}
-                                </p>
-                            </div>
-
-                            {/* 삭제 버튼 */}
-                            <button
-                                onClick={(e) => handleDelete(e, item.id)}
-                                className="w-6 h-6 flex items-center justify-center text-[#9ca3af] hover:text-[#ef4444] transition-colors"
-                            >
-                                <IconClose />
-                            </button>
-                        </div>
-                    ))}
-                </div>
+                <UploadedFileList
+                    files={categoryFiles}
+                    onPreview={onPreview}
+                    onDelete={handleDelete}
+                />
             ) : (
                 <p className="text-[12px] text-[#9ca3af] text-center py-2">
                     업로드 된 파일이 없습니다.
@@ -351,9 +437,24 @@ const CATEGORY_TITLE: Record<FileCategory, string> = {
     기타: "기타",
 };
 
+const MOBILE_CATEGORY_TITLE: Record<FileCategory, string> = {
+    숙박영수증: "숙박",
+    자재구매영수증: "자재구매",
+    식비및유대영수증: "식비 및 유대",
+    기타: "기타",
+};
+
+const MOBILE_CATEGORY_ICON: Record<FileCategory, React.ReactNode> = {
+    숙박영수증: <Bed size={28} strokeWidth={1.75} />,
+    자재구매영수증: <Folder size={28} strokeWidth={1.75} />,
+    식비및유대영수증: <Utensils size={28} strokeWidth={1.75} />,
+    기타: <Folder size={28} strokeWidth={1.75} />,
+};
+
 export default function FileUploadSection({ workLogId }: FileUploadSectionProps) {
-    const { reportType, uploadedFiles, addFiles } = useWorkReportStore();
+    const { reportType, uploadedFiles, addFiles, removeFile } = useWorkReportStore();
     const { showError, showSuccess, showInfo } = useToast();
+    const isMobile = useIsMobile();
     /** 캡처 붙여넣기(Ctrl+V) 대상 칸 = 마우스를 올린 칸 (칸 밖으로 나가도 유지) */
     const [pasteTarget, setPasteTarget] = useState<FileCategory | null>(null);
     /** 방금 파일을 넣은 칸 (잠깐 강조) */
@@ -460,33 +561,71 @@ export default function FileUploadSection({ workLogId }: FileUploadSectionProps)
             </div>
 
             {/* 첨부파일 카드 그리드 */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div
+                className={
+                    isMobile
+                        ? `grid gap-[6px] ${reportType === "education" ? "grid-cols-2" : "grid-cols-3"}`
+                        : "grid grid-cols-1 sm:grid-cols-2 gap-3"
+                }
+            >
                 {reportType !== "education" && (
                     <>
                         <FileCard
-                            icon={<IconBed />}
-                            title={CATEGORY_TITLE.숙박영수증}
+                            icon={isMobile ? MOBILE_CATEGORY_ICON.숙박영수증 : <IconBed />}
+                            title={isMobile ? MOBILE_CATEGORY_TITLE.숙박영수증 : CATEGORY_TITLE.숙박영수증}
                             onPreview={openPreview}
                             workLogId={workLogId}
+                            compact={isMobile}
                             {...cardProps("숙박영수증")}
                         />
                     </>
                 )}
                 <FileCard
-                    icon={<IconRestaurant />}
-                    title={CATEGORY_TITLE.식비및유대영수증}
+                    icon={isMobile ? MOBILE_CATEGORY_ICON.식비및유대영수증 : <IconRestaurant />}
+                    title={isMobile ? MOBILE_CATEGORY_TITLE.식비및유대영수증 : CATEGORY_TITLE.식비및유대영수증}
                     onPreview={openPreview}
                     workLogId={workLogId}
+                    compact={isMobile}
                     {...cardProps("식비및유대영수증")}
                 />
                 <FileCard
-                    icon={<IconFolder />}
-                    title={CATEGORY_TITLE.기타}
+                    icon={isMobile ? MOBILE_CATEGORY_ICON.기타 : <IconFolder />}
+                    title={isMobile ? MOBILE_CATEGORY_TITLE.기타 : CATEGORY_TITLE.기타}
                     onPreview={openPreview}
                     workLogId={workLogId}
+                    compact={isMobile}
                     {...cardProps("기타")}
                 />
             </div>
+
+            {isMobile &&
+                visibleCategories.some(
+                    (category) => uploadedFiles.some((file) => file.category === category)
+                ) && (
+                    <div className="flex flex-col gap-3">
+                        {visibleCategories.map((category) => {
+                            const categoryFiles = uploadedFiles.filter(
+                                (file) => file.category === category
+                            );
+                            if (categoryFiles.length === 0) return null;
+                            return (
+                                <div key={category} className="flex flex-col gap-2">
+                                    <p className="text-[13px] font-semibold text-[#374151]">
+                                        {MOBILE_CATEGORY_TITLE[category]}
+                                    </p>
+                                    <UploadedFileList
+                                        files={categoryFiles}
+                                        onPreview={openPreview}
+                                        onDelete={(e, id) => {
+                                            e.stopPropagation();
+                                            removeFile(id);
+                                        }}
+                                    />
+                                </div>
+                            );
+                        })}
+                    </div>
+                )}
 
             {/* 영수증으로 지출내역 추가 버튼 */}
             {reportType === "work" && (
