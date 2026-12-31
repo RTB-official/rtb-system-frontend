@@ -8,6 +8,7 @@ import {
     type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { useSidePanelHistory } from "../../hooks/useSidePanelHistory";
 
 import {
     TRAVEL_OVERRIDE_EDITOR_ANIM_MS,
@@ -710,6 +711,7 @@ export default function TimesheetRowDetailSidePanel({
     getEntryInvoiceSkilledFitterDesignation,
     onSetEntryInvoiceSkilledFitter,
 }: TimesheetRowDetailSidePanelProps) {
+    useSidePanelHistory(isOpen, onClose);
     const staffSortMeta = useStaffSortMeta();
     const panelRef = useRef<HTMLElement | null>(null);
     const scrollBodyRef = useRef<HTMLDivElement | null>(null);

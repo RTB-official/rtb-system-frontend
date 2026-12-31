@@ -9,6 +9,7 @@ import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import ImagePreviewModal from "../../components/ui/ImagePreviewModal";
 import TextInput from "../../components/ui/TextInput";
 import { useToast } from "../../components/ui/ToastProvider";
+import { useSidePanelHistory } from "../../hooks/useSidePanelHistory";
 import { PURPOSE_AUTOCOMPLETE_OPTIONS } from "../../constants/purposeAutocompleteOptions";
 import {
     addMaterialPurchaseReceipts,
@@ -174,6 +175,7 @@ export default function MaterialPurchaseDetailSidePanel({
     onTogglePurchased,
     onSaved,
 }: MaterialPurchaseDetailSidePanelProps) {
+    useSidePanelHistory(isOpen, onClose);
     const { showError, showSuccess, showInfo } = useToast();
     const { user } = useAuth();
     const panelRef = useRef<HTMLElement>(null);

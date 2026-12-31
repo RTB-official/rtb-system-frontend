@@ -4,10 +4,12 @@ import Avatar from "../../components/common/Avatar";
 import Button from "../../components/common/Button";
 import Input from "../../components/common/Input";
 import Select from "../../components/common/Select";
-import { IconClose, IconDownload, IconEdit, IconEye, IconEyeOff, IconTrash } from "../../components/icons/Icons";
+import { IconClose, IconCopy, IconDownload, IconEdit, IconEye, IconEyeOff, IconTrash } from "../../components/icons/Icons";
 import Chip from "../../components/ui/Chip";
 import DatePicker from "../../components/ui/DatePicker";
 import ImagePreviewModal from "../../components/ui/ImagePreviewModal";
+import { useToast } from "../../components/ui/ToastProvider";
+import { useSidePanelHistory } from "../../hooks/useSidePanelHistory";
 import { downloadFile } from "../../lib/fileStorage";
 import type { Member, MemberEditPayload } from "./types";
 import {
@@ -99,22 +101,91 @@ function SectionTitle({ children }: { children: ReactNode }) {
     );
 }
 
+function copyableText(value?: string | null) {
+    return (value || "").trim();
+}
+
+function CopyValueButton({ label, value }: { label: string; value: string }) {
+    const { showError } = useToast();
+    const [copied, setCopied] = useState(false);
+    const timerRef = useRef<number | undefined>(undefined);
+
+    useEffect(() => () => window.clearTimeout(timerRef.current), []);
+
+    const handleCopy = async () => {
+        try {
+            await navigator.clipboard.writeText(value);
+        } catch (error) {
+            console.error("복사 실패:", error);
+            showError("복사하지 못했습니다.");
+            return;
+        }
+        setCopied(true);
+        window.clearTimeout(timerRef.current);
+        timerRef.current = window.setTimeout(() => setCopied(false), 1500);
+    };
+
+    return (
+        <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className={`h-7 w-7 shrink-0 px-0 ${copied ? "text-blue-600" : "text-gray-500"}`}
+            icon={<IconCopy className="h-4 w-4" />}
+            onClick={handleCopy}
+            aria-label={copied ? `${label} 복사됨` : `${label} 복사`}
+            title={copied ? "복사됨" : "복사"}
+        />
+    );
+}
+
+const UNIFIED_LABEL_GRID = "grid-cols-[76px_minmax(0,1fr)]";
+
 function InfoCell({
     label,
     value,
     valueClassName = "",
+    copyValue,
+    className = "",
+    labelGridClass = UNIFIED_LABEL_GRID,
+    wrap = "words",
 }: {
     label: string;
     value: ReactNode;
     valueClassName?: string;
+    copyValue?: string | null;
+    className?: string;
+    labelGridClass?: string;
+    wrap?: "words" | "email" | "address" | "nowrap";
 }) {
+    const textToCopy = copyableText(copyValue);
+    const wrapClass =
+        wrap === "email"
+            ? "break-all"
+            : wrap === "address"
+              ? "break-keep"
+              : wrap === "nowrap"
+                ? "whitespace-nowrap"
+                : "break-words";
+
     return (
-        <div className="grid grid-cols-[76px_minmax(0,1fr)] overflow-hidden rounded-lg border border-gray-100">
-            <div className="flex items-center bg-[#F5F6F8] px-3 py-2.5 text-[13px] text-gray-500">
+        <div className={`grid ${labelGridClass} overflow-hidden rounded-lg border border-gray-100 ${className}`}>
+            <div className="flex h-full items-center bg-[#F5F6F8] px-3 py-2.5 text-[13px] text-gray-500">
                 {label}
             </div>
-            <div className={`flex min-w-0 flex-wrap items-center gap-1.5 px-3 py-2.5 text-[13px] font-medium text-gray-900 ${valueClassName}`}>
-                {typeof value === "string" ? <span className="break-words">{value}</span> : value}
+            <div className={`flex h-full min-w-0 items-center gap-1.5 px-3 py-2.5 text-[13px] font-medium text-gray-900 ${valueClassName}`}>
+                <div className="min-w-0 flex-1">
+                    {typeof value === "string" ? (
+                        <span className={`block whitespace-normal ${wrapClass}`}>{value}</span>
+                    ) : (
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">{value}</div>
+                    )}
+                </div>
+                {textToCopy ? (
+                    <div className="shrink-0 self-center">
+                        <CopyValueButton label={label} value={textToCopy} />
+                    </div>
+                ) : null}
             </div>
         </div>
     );
@@ -412,6 +483,7 @@ export default function MembersDetailSidePanel({
     downloadStorageFile,
     showError,
 }: MembersDetailSidePanelProps) {
+    useSidePanelHistory(isOpen, onClose);
     const [preview, setPreview] = useState<{
         url: string;
         fileName: string;
@@ -751,16 +823,66 @@ export default function MembersDetailSidePanel({
                         <>
                             <section className="mb-3 rounded-2xl border border-gray-200 bg-white p-4">
                                 <SectionTitle>기본 정보</SectionTitle>
-                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                                    <InfoCell label="이름" value={dash(member.name)} />
-                                    <InfoCell label="아이디" value={dash(member.username)} />
-                                    <InfoCell label="팀 구분" value={dash(member.team)} />
-                                    <InfoCell label="직급" value={dash(member.role)} />
-                                    <InfoCell label="이메일" value={dash(member.email)} />
-                                    <InfoCell label="전화번호" value={dash(member.phone)} />
-                                    <InfoCell label="주소" value={dash(member.address1 || member.address2)} />
-                                    <InfoCell label="입사일" value={yymmddToDots(member.joinDate)} />
-                                    <InfoCell label="생년월일" value={yymmddToDots(member.birth)} />
+                                <div className="flex flex-col gap-2">
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <InfoCell
+                                            label="이름"
+                                            value={dash(member.name)}
+                                            className="min-h-[50px]"
+                                            wrap="nowrap"
+                                        />
+                                        <InfoCell
+                                            label="아이디"
+                                            value={dash(member.username)}
+                                            className="min-h-[50px]"
+                                            wrap="nowrap"
+                                        />
+                                        <InfoCell
+                                            label="팀 구분"
+                                            value={dash(member.team)}
+                                            className="min-h-[50px]"
+                                            wrap="nowrap"
+                                        />
+                                        <InfoCell
+                                            label="직급"
+                                            value={dash(member.role)}
+                                            className="min-h-[50px]"
+                                            wrap="nowrap"
+                                        />
+                                        <InfoCell
+                                            label="입사일"
+                                            value={yymmddToDots(member.joinDate)}
+                                            className="min-h-[50px]"
+                                            wrap="nowrap"
+                                        />
+                                        <InfoCell
+                                            label="생년월일"
+                                            value={yymmddToDots(member.birth)}
+                                            className="min-h-[50px]"
+                                            wrap="nowrap"
+                                        />
+                                    </div>
+                                    <InfoCell
+                                        label="이메일"
+                                        value={dash(member.email)}
+                                        copyValue={member.email}
+                                        className="min-h-[50px]"
+                                        wrap="email"
+                                    />
+                                    <InfoCell
+                                        label="전화번호"
+                                        value={dash(member.phone)}
+                                        copyValue={member.phone}
+                                        className="min-h-[50px]"
+                                        wrap="nowrap"
+                                    />
+                                    <InfoCell
+                                        label="주소"
+                                        value={dash(member.address1 || member.address2)}
+                                        copyValue={member.address1 || member.address2}
+                                        className="min-h-[50px]"
+                                        wrap="address"
+                                    />
                                 </div>
                             </section>
 
@@ -769,7 +891,11 @@ export default function MembersDetailSidePanel({
                                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                                     <InfoCell label="영문 성" value={dash(member.passportLastName)} />
                                     <InfoCell label="영문 이름" value={dash(member.passportFirstName)} />
-                                    <InfoCell label="여권 번호" value={dash(member.passportNo)} />
+                                    <InfoCell
+                                        label="여권 번호"
+                                        value={dash(member.passportNo)}
+                                        copyValue={member.passportNo}
+                                    />
                                     <InfoCell
                                         label="만료 기간"
                                         value={
@@ -799,9 +925,11 @@ export default function MembersDetailSidePanel({
                                         <InfoCell
                                             label="포털 ID"
                                             value={dash(viewPortSafetyLoginId)}
+                                            copyValue={viewPortSafetyLoginId}
                                         />
                                         <InfoCell
                                             label="비밀번호"
+                                            copyValue={viewPortSafetyPassword}
                                             value={
                                                 viewPortSafetyPassword ? (
                                                     <span className="inline-flex items-center gap-2">

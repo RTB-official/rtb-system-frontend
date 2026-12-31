@@ -1,6 +1,7 @@
 // vehiclesApi.ts
 import { supabase } from "./supabase";
 import { createNotificationsForUsers, getAdminUserIds } from "./notificationApi";
+import { syncVehicleAssigneeNotifications } from "./vehicleAlertApi";
 import {
     createSignedUrl as createStorageSignedUrl,
     removeFiles as removeStorageFiles,
@@ -27,6 +28,8 @@ export type VehicleRecord = {
     registration_doc_name: string | null;
     inspection_alert_2m_at?: string | null;
     inspection_alert_1m_at?: string | null;
+    km_stale_alert_key?: string | null;
+    oil_change_alert_key?: string | null;
     created_at: string;
 };
 
@@ -184,7 +187,7 @@ export async function listVehicles(): Promise<VehicleRecord[]> {
     const { data, error } = await supabase
         .from("vehicles")
         .select(
-             "id,type,plate,color,primary_user,rental_start,contract_end,insurer,inspection_date,engine_oil_date,engine_oil_km,current_km,current_km_date,repair_note,registration_doc_bucket,registration_doc_path,registration_doc_name,inspection_alert_2m_at,inspection_alert_1m_at,created_at"
+             "id,type,plate,color,primary_user,rental_start,contract_end,insurer,inspection_date,engine_oil_date,engine_oil_km,current_km,current_km_date,repair_note,registration_doc_bucket,registration_doc_path,registration_doc_name,inspection_alert_2m_at,inspection_alert_1m_at,km_stale_alert_key,oil_change_alert_key,created_at"
         )
         .order("created_at", { ascending: false });
 
@@ -194,6 +197,11 @@ export async function listVehicles(): Promise<VehicleRecord[]> {
     
         // ✅ 검사 만료일 2달 이내 차량이 있으면 admin에게 알림 생성
         await notifyAdminsForVehicleInspectionDue(data ?? []);
+        try {
+            await syncVehicleAssigneeNotifications(data ?? []);
+        } catch (e) {
+            console.error("차량 담당자 알림 생성 실패:", e);
+        }
     
         return data ?? [];
     }
