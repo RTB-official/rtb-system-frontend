@@ -6,6 +6,8 @@
  * 그래서 이미 받은 파일은 같은 차례에 바로 넘겨서 기다림 화면 없이 그리게 한다.
  * main.tsx 가 재고 현황 주소로 열릴 때 미리 받아 둔다.
  */
+import { importWithRetry } from "../../lib/importWithRetry";
+
 type MaterialStatusPageModule = typeof import("./MaterialStatusPage");
 
 let loaded: MaterialStatusPageModule | null = null;
@@ -13,7 +15,7 @@ let pending: Promise<MaterialStatusPageModule> | null = null;
 
 export function loadMaterialStatusPage(): Promise<MaterialStatusPageModule> {
     if (!pending) {
-        pending = import("./MaterialStatusPage").then((mod) => {
+        pending = importWithRetry(() => import("./MaterialStatusPage")).then((mod) => {
             loaded = mod;
             return mod;
         });
