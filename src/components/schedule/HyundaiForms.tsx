@@ -7,19 +7,22 @@ import Tabs from "../common/Tabs";
 import HyundaiRiskAssessmentForm from "./HyundaiRiskAssessmentForm";
 import HyundaiSafetyPledgeForm from "./HyundaiSafetyPledgeForm";
 import HyundaiSecurityPledgeForm from "./HyundaiSecurityPledgeForm";
+import HyundaiWorkApplicationForm from "./HyundaiWorkApplicationForm";
 import type { ScheduleFormRow } from "./scheduleFormHandoff";
 
 const HYUNDAI_DOCUMENTS = [
     { value: "pledge", label: "보안서약서" },
     { value: "safety", label: "안전작업이행각서" },
     { value: "risk", label: "비일상작업 위험성평가" },
+    { value: "application", label: "공사 신청" },
 ];
 
-/** 현대 양식 3가지. 한 화면에서 골라 하나씩 만든다. 책임자 · 서명 · 작성일은 함께 쓴다. */
+/** 현대 양식들. 한 화면에서 골라 하나씩 만든다. 책임자 · 서명 · 작성일은 함께 쓴다. */
 export default function HyundaiForms({ row }: { row: ScheduleFormRow | null }) {
     const [active, setActive] = useState("pledge");
-    /** 위험성평가는 서명을 여러 개 불러오므로 처음 열 때 만든다 */
+    /** 위험성평가는 서명을, 공사 신청은 연락처를 불러오므로 처음 열 때 만든다 */
     const [riskOpened, setRiskOpened] = useState(false);
+    const [applicationOpened, setApplicationOpened] = useState(false);
     const staff = useFormStaff();
     const leader = useScheduleFormLeader(row, staff);
     const leaderSignature = useLeaderSignature(leader);
@@ -35,6 +38,7 @@ export default function HyundaiForms({ row }: { row: ScheduleFormRow | null }) {
                     onChange={(value) => {
                         setActive(value);
                         if (value === "risk") setRiskOpened(true);
+                        if (value === "application") setApplicationOpened(true);
                     }}
                     className="w-max min-w-full whitespace-nowrap"
                 />
@@ -55,6 +59,11 @@ export default function HyundaiForms({ row }: { row: ScheduleFormRow | null }) {
                         date={date}
                         onDateChange={setDate}
                     />
+                </div>
+            ) : null}
+            {applicationOpened ? (
+                <div hidden={active !== "application"} className="space-y-4">
+                    <HyundaiWorkApplicationForm row={row} leader={leader} />
                 </div>
             ) : null}
         </>
