@@ -2,6 +2,7 @@
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../store/auth"; // ✅ @/store/auth → 상대경로
 import AuthSkeleton from "./common/AuthSkeleton";
+import VehicleAssigneeAlerts from "./VehicleAssigneeAlerts";
 import Button from "./common/Button";
 import FullScreenNotice from "./common/FullScreenNotice";
 
@@ -26,7 +27,12 @@ export default function RequireAuth() {
   }
   if (!profile) return <AuthSkeleton />;
 
-  return <Outlet />;
+  return (
+    <>
+      <VehicleAssigneeAlerts />
+      <Outlet />
+    </>
+  );
 }
 
 

@@ -6,6 +6,7 @@ import ConfirmDialog from "../../../components/ui/ConfirmDialog";
 import { IconCategory, IconClose } from "../../../components/icons/Icons";
 import { useToast } from "../../../components/ui/ToastProvider";
 import { useAuth } from "../../../store/auth";
+import { useSidePanelHistory } from "../../../hooks/useSidePanelHistory";
 import {
     buildInventoryInfoPatch,
     buildInventoryStockChanges,
@@ -181,6 +182,7 @@ export default function InventoryItemSidePanel({
     categoriesRef.current = categories;
 
     const isOpen = createMode || !!itemId;
+    useSidePanelHistory(isOpen, onClose);
     const isCreate = createMode;
     const canDelete =
         !!detail && (isAdmin || (!!user?.id && detail.createdBy === user.id));

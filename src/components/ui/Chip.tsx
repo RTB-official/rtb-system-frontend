@@ -140,6 +140,12 @@ export default function Chip({
                 border: "border-red-700",
                 borderOutline: "border-red-700",
             },
+            "yellow-500": {
+                text: "text-yellow-700",
+                bg: "bg-yellow-50",
+                border: "border-yellow-500",
+                borderOutline: "border-yellow-500",
+            },
         };
 
         const colors = colorMap[baseColor] || colorMap["gray-500"];

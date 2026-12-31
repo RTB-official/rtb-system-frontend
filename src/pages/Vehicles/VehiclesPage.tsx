@@ -1,13 +1,18 @@
 import { useSidebarOpen } from "../../hooks/useSidebarOpen";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Sidebar from "../../components/Sidebar";
 import Header from "../../components/common/Header";
-import Table from "../../components/common/Table";
+import PageContainer from "../../components/common/PageContainer";
 import ActionMenu from "../../components/common/ActionMenu";
 import Button from "../../components/common/Button";
 import Input from "../../components/common/Input";
+import Select from "../../components/common/Select";
 import VehiclesSkeleton from "../../components/common/VehiclesSkeleton";
-import { IconMore, IconMoreVertical, IconPlus } from "../../components/icons/Icons";
+import { IconPlus, IconSearch } from "../../components/icons/Icons";
+import VehicleCard from "./VehicleCard";
+import VehicleListRow from "./VehicleListRow";
+import VehicleDetailSidePanel from "./VehicleDetailSidePanel";
+import { isVehicleDueSoon } from "./vehicleExpiry";
 import BaseModal from "../../components/ui/BaseModal";
 import ConfirmDialog from "../../components/ui/ConfirmDialog";
 import DatePicker from "../../components/ui/DatePicker";
@@ -32,22 +37,11 @@ import {
 
 type VehicleRow = { id: string; form: VehicleForm };
 
-type SortKey =
-    | "type"
-    | "color"
-    | "primaryUser"
-    | "insurer"
-    | "contractEnd"
-    | "inspection"
-    | "engineOil";
-
-type SortDir = "asc" | "desc";
+type VehicleFilter = "all" | "due";
 
 // -----------------------------------------------------------------------------
 // Constants & helpers
 // -----------------------------------------------------------------------------
-
-const PAGE_SIZE = 10;
 
 const emptyForm: VehicleForm = {
     type: "",
@@ -77,21 +71,6 @@ const formatWithCommas = (value?: string) => {
     return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 };
 
-function VehicleDetailRow({
-    label,
-    value,
-}: {
-    label: string;
-    value: React.ReactNode;
-}) {
-    return (
-        <p className="flex gap-3 text-sm">
-            <span className="shrink-0 text-gray-500">{label}</span>
-            <span className="font-medium text-gray-900">{value}</span>
-        </p>
-    );
-}
-
 export default function VehiclesPage() {
     const { showError, showSuccess } = useToast();
     const { userPermissions } = useUser();
@@ -102,124 +81,111 @@ export default function VehiclesPage() {
         userPermissions.isCEO;
 
     const [sidebarOpen, setSidebarOpen] = useSidebarOpen();
-    const [page, setPage] = useState(1);
     const [vehicles, setVehicles] = useState<VehicleRow[]>([]);
     const [loading, setLoading] = useState(false);
     const [actionOpen, setActionOpen] = useState(false);
     const [actionAnchor, setActionAnchor] = useState<HTMLElement | null>(null);
     const [selectedVehicleId, setSelectedVehicleId] = useState<string | null>(null);
-    const [expandedVehicleId, setExpandedVehicleId] = useState<string | null>(null);
+    const [filter, setFilter] = useState<VehicleFilter>("all");
+    const [search, setSearch] = useState("");
+    const [typeFilter, setTypeFilter] = useState("ALL");
+    const listRef = useRef<HTMLDivElement>(null);
+    const [cardHeight, setCardHeight] = useState<number>();
 
     const [editModalOpen, setEditModalOpen] = useState(false);
     const [editForm, setEditForm] = useState<VehicleForm | null>(null);
-    const [editMode, setEditMode] = useState<"create" | "edit">("create");
     const [registrationFile, setRegistrationFile] = useState<File | null>(null);
-    const [sortKey, setSortKey] = useState<SortKey>("type");
-    const [sortDir, setSortDir] = useState<SortDir>("asc");
+    const [removeRegistration, setRemoveRegistration] = useState(false);
+    const [panelOpen, setPanelOpen] = useState(false);
+    const [panelMode, setPanelMode] = useState<"view" | "edit">("view");
+    const [panelOpenedAsEdit, setPanelOpenedAsEdit] = useState(false);
     const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
     const isSavingRef = useRef(false);
 
-    const sortedVehicles = useMemo(() => {
-        const next = [...vehicles];
-        const getText = (row: VehicleRow, key: SortKey) => {
-            if (key === "type") return row.form.type;
-            if (key === "color") return row.form.color;
-            if (key === "primaryUser") return row.form.primaryUser;
-            return row.form.insurer;
-        };
-        const getDateValue = (row: VehicleRow, key: SortKey) => {
-            const value =
-                key === "contractEnd"
-                    ? row.form.contractEnd
-                    : key === "inspection"
-                        ? row.form.inspection
-                        : row.form.engineOil;
-            if (!value) return Number.NEGATIVE_INFINITY;
-            return new Date(value).getTime();
-        };
-        next.sort((a, b) => {
-            let result = 0;
-            if (
-                sortKey === "type" ||
-                sortKey === "color" ||
-                sortKey === "primaryUser" ||
-                sortKey === "insurer"
-            ) {
-                const left = getText(a, sortKey) || "";
-                const right = getText(b, sortKey) || "";
-                result = left.localeCompare(right, "ko-KR");
-            } else {
-                const left = getDateValue(a, sortKey);
-                const right = getDateValue(b, sortKey);
-                result = left - right;
-            }
-            return sortDir === "asc" ? result : -result;
-        });
-        return next;
-    }, [vehicles, sortKey, sortDir]);
+    const typeOptions = useMemo(() => {
+        const types = Array.from(
+            new Set(vehicles.map((row) => row.form.type.trim()).filter(Boolean))
+        ).sort((a, b) => a.localeCompare(b, "ko-KR"));
+        return [
+            { value: "ALL", label: "차종 전체" },
+            ...types.map((type) => ({ value: type, label: type })),
+        ];
+    }, [vehicles]);
 
-    const pageCount = Math.max(
-        1,
-        Math.ceil(sortedVehicles.length / PAGE_SIZE)
-    );
-    const pagedVehicles = sortedVehicles.slice(
-        (page - 1) * PAGE_SIZE,
-        page * PAGE_SIZE
-    );
+    const searchedVehicles = useMemo(() => {
+        const keyword = search.trim().toLowerCase();
+        return vehicles
+            .filter((row) => {
+                if (typeFilter !== "ALL" && row.form.type !== typeFilter) return false;
+                if (!keyword) return true;
+                const plate = (row.form.plate || "").toLowerCase();
+                const user = (row.form.primaryUser || "").toLowerCase();
+                return plate.includes(keyword) || user.includes(keyword);
+            })
+            .sort((a, b) => (a.form.type || "").localeCompare(b.form.type || "", "ko-KR"));
+    }, [vehicles, search, typeFilter]);
 
-    const handleSortChange = (key: SortKey) => {
-        if (sortKey === key) {
-            setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
-        } else {
-            setSortKey(key);
-            setSortDir("asc");
-        }
-        setPage(1);
-    };
+    const dueSoonCount = searchedVehicles.filter((row) =>
+        isVehicleDueSoon(row.form.inspection, row.form.contractEnd)
+    ).length;
 
-    const renderSortLabel = (label: string, key: SortKey) => {
-        const active = sortKey === key;
-        const isAsc = sortDir === "asc";
-        return (
-            <button
-                type="button"
-                onClick={() => handleSortChange(key)}
-                className={`inline-flex items-center gap-2 text-left ${active ? "text-gray-900" : "text-gray-600"
-                    }`}
-                aria-label={`${label} 정렬`}
-            >
-                {label}
-                <span
-                    className={`inline-flex flex-col leading-[8px] text-[9px] ${active ? "text-gray-800" : "text-gray-400"
-                        }`}
-                    aria-hidden="true"
-                >
-                    <span className={active && isAsc ? "text-gray-900" : ""}>
-                        ▲
-                    </span>
-                    <span className={active && !isAsc ? "text-gray-900" : ""}>
-                        ▼
-                    </span>
-                </span>
-            </button>
+    const visibleVehicles = useMemo(() => {
+        if (filter !== "due") return searchedVehicles;
+        return searchedVehicles.filter((row) =>
+            isVehicleDueSoon(row.form.inspection, row.form.contractEnd)
         );
-    };
+    }, [searchedVehicles, filter]);
 
     const selectedVehicle = vehicles.find((v) => v.id === selectedVehicleId);
 
-    const openEditModal = (vehicle?: VehicleRow) => {
-        if (vehicle) {
-            setEditMode("edit");
-            setEditForm({ ...vehicle.form });
-            setSelectedVehicleId(vehicle.id);
-        } else {
-            setEditMode("create");
-            setEditForm({ ...emptyForm });
-            setSelectedVehicleId(null);
+    const openCreateModal = () => {
+        setEditForm({ ...emptyForm });
+        setSelectedVehicleId(null);
+        setRegistrationFile(null);
+        setRemoveRegistration(false);
+        setEditModalOpen(true);
+    };
+
+    const openVehiclePanel = (vehicle: VehicleRow, mode: "view" | "edit") => {
+        setSelectedVehicleId(vehicle.id);
+        setEditForm({ ...vehicle.form });
+        setRegistrationFile(null);
+        setRemoveRegistration(false);
+        setPanelMode(mode);
+        setPanelOpenedAsEdit(mode === "edit");
+        setPanelOpen(true);
+    };
+
+    const closeVehiclePanel = () => {
+        setPanelOpen(false);
+        setPanelMode("view");
+        setPanelOpenedAsEdit(false);
+        setEditForm(null);
+        setRegistrationFile(null);
+        setRemoveRegistration(false);
+    };
+
+    const startPanelEdit = () => {
+        if (!selectedVehicle) return;
+        setEditForm({ ...selectedVehicle.form });
+        setRegistrationFile(null);
+        setRemoveRegistration(false);
+        setPanelMode("edit");
+        setPanelOpenedAsEdit(false);
+    };
+
+    const cancelPanelEdit = () => {
+        if (panelOpenedAsEdit) {
+            closeVehiclePanel();
+            return;
+        }
+        if (selectedVehicle) {
+            setEditForm({ ...selectedVehicle.form });
         }
         setRegistrationFile(null);
-        setEditModalOpen(true);
+        setRemoveRegistration(false);
+        setPanelMode("view");
     };
 
     const loadVehicles = async () => {
@@ -245,6 +211,93 @@ export default function VehiclesPage() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [canManage]);
 
+    useLayoutEffect(() => {
+        const listEl = listRef.current;
+        if (!listEl) return;
+
+        const updateCardHeight = () => {
+            const isWidePc = window.matchMedia("(min-width: 1280px)").matches;
+            if (!isWidePc) {
+                setCardHeight(undefined);
+                return;
+            }
+            const gap = 16;
+            const nextHeight = Math.floor((listEl.clientHeight - gap) / 2);
+            setCardHeight(nextHeight > 0 ? nextHeight : undefined);
+        };
+
+        updateCardHeight();
+        const observer = new ResizeObserver(updateCardHeight);
+        observer.observe(listEl);
+        window.addEventListener("resize", updateCardHeight);
+        return () => {
+            observer.disconnect();
+            window.removeEventListener("resize", updateCardHeight);
+        };
+    }, [canManage, loading]);
+
+    const persistVehicle = async (
+        mode: "create" | "edit",
+        form: VehicleForm
+    ) => {
+        let nextForm = { ...form };
+        const prevBucket = form.registrationBucket;
+        const prevPath = form.registrationPath;
+
+        if (registrationFile) {
+            const { bucket, path, name } =
+                await uploadVehicleRegistration(registrationFile);
+            nextForm = {
+                ...nextForm,
+                registrationBucket: bucket,
+                registrationPath: path,
+                registrationName: name,
+            };
+            if (
+                mode === "edit" &&
+                prevBucket &&
+                prevPath &&
+                (prevBucket !== bucket || prevPath !== path)
+            ) {
+                try {
+                    await deleteVehicleRegistration(prevBucket, prevPath);
+                } catch (error) {
+                    console.warn(
+                        "기존 차량 등록증 삭제 실패:",
+                        (error as any)?.message || error
+                    );
+                }
+            }
+        } else if (mode === "edit" && removeRegistration) {
+            nextForm = {
+                ...nextForm,
+                registrationBucket: "",
+                registrationPath: "",
+                registrationName: "",
+            };
+            if (prevBucket && prevPath) {
+                try {
+                    await deleteVehicleRegistration(prevBucket, prevPath);
+                } catch (error) {
+                    console.warn(
+                        "차량 등록증 삭제 실패:",
+                        (error as any)?.message || error
+                    );
+                }
+            }
+        }
+
+        if (mode === "create") {
+            await createVehicle(nextForm);
+            return nextForm;
+        }
+        if (!selectedVehicleId) {
+            throw new Error("수정할 차량이 없습니다.");
+        }
+        await updateVehicle(selectedVehicleId, nextForm);
+        return nextForm;
+    };
+
     const handleSaveEdit = async () => {
         if (isSavingRef.current) return;
         if (!editForm) return;
@@ -255,45 +308,45 @@ export default function VehiclesPage() {
         isSavingRef.current = true;
         setIsSaving(true);
         try {
-            let nextForm = { ...editForm };
-            if (registrationFile) {
-                const prevBucket = editForm.registrationBucket;
-                const prevPath = editForm.registrationPath;
-                const { bucket, path, name } =
-                    await uploadVehicleRegistration(registrationFile);
-                nextForm = {
-                    ...nextForm,
-                    registrationBucket: bucket,
-                    registrationPath: path,
-                    registrationName: name,
-                };
-                if (
-                    editMode === "edit" &&
-                    prevBucket &&
-                    prevPath &&
-                    (prevBucket !== bucket || prevPath !== path)
-                ) {
-                    try {
-                        await deleteVehicleRegistration(prevBucket, prevPath);
-                    } catch (error) {
-                        console.warn(
-                            "기존 차량 등록증 삭제 실패:",
-                            (error as any)?.message || error
-                        );
-                    }
-                }
-            }
-            if (editMode === "create") {
-                await createVehicle(nextForm);
-                showSuccess("차량이 추가되었습니다.");
-            } else if (selectedVehicleId) {
-                await updateVehicle(selectedVehicleId, nextForm);
-                showSuccess("차량 정보가 수정되었습니다.");
-            }
+            await persistVehicle("create", editForm);
+            showSuccess("차량이 추가되었습니다.");
             await loadVehicles();
             setEditModalOpen(false);
             setEditForm(null);
             setRegistrationFile(null);
+        } catch (error: any) {
+            console.error("차량 저장 실패:", error?.message || error);
+            showError("차량 저장에 실패했습니다.");
+        } finally {
+            isSavingRef.current = false;
+            setIsSaving(false);
+        }
+    };
+
+    const handleSavePanel = async () => {
+        if (isSavingRef.current) return;
+        if (!editForm) return;
+        if (!editForm.type.trim() || !editForm.plate.trim()) {
+            showError("차종과 차량번호는 필수입니다.");
+            return;
+        }
+        isSavingRef.current = true;
+        setIsSaving(true);
+        try {
+            const nextForm = await persistVehicle("edit", editForm);
+            showSuccess("차량 정보가 수정되었습니다.");
+            const data = await listVehicles();
+            const mapped = data.map((record) => ({
+                id: record.id,
+                form: mapRecordToForm(record),
+            }));
+            setVehicles(mapped);
+            const updated = mapped.find((row) => row.id === selectedVehicleId);
+            setEditForm(updated ? { ...updated.form } : { ...nextForm });
+            setRegistrationFile(null);
+            setRemoveRegistration(false);
+            setPanelMode("view");
+            setPanelOpenedAsEdit(false);
         } catch (error: any) {
             console.error("차량 저장 실패:", error?.message || error);
             showError("차량 저장에 실패했습니다.");
@@ -314,6 +367,7 @@ export default function VehiclesPage() {
         try {
             await deleteVehicle(selectedVehicleId);
             showSuccess("차량이 삭제되었습니다.");
+            if (panelOpen) closeVehiclePanel();
             await loadVehicles();
         } catch (error: any) {
             console.error("차량 삭제 실패:", error?.message || error);
@@ -358,7 +412,7 @@ export default function VehiclesPage() {
     };
 
     return (
-        <div className="flex h-screen bg-white overflow-hidden">
+        <div className="flex min-h-dvh bg-white md:h-screen md:overflow-hidden">
             {sidebarOpen && (
                 <div
                     className="fixed inset-0 bg-black/50 z-20 lg:hidden"
@@ -372,7 +426,7 @@ export default function VehiclesPage() {
                 <Sidebar onClose={() => setSidebarOpen(false)} />
             </div>
 
-            <div className="flex-1 flex flex-col h-screen overflow-hidden">
+            <div className="flex min-w-0 flex-1 flex-col md:h-screen md:overflow-hidden">
                 <Header
                     title="차량 관리"
                     onMenuClick={() => setSidebarOpen(true)}
@@ -381,7 +435,7 @@ export default function VehiclesPage() {
                             <Button
                                 variant="primary"
                                 size={isMobile ? "md" : "lg"}
-                                onClick={() => openEditModal()}
+                                onClick={() => openCreateModal()}
                             >
                                 {!isMobile && <IconPlus />}
                                 차량 추가
@@ -390,263 +444,116 @@ export default function VehiclesPage() {
                     }
                 />
 
-                <div
-                    className="flex-1 overflow-y-scroll px-4 md:px-10"
-                    style={{ scrollbarGutter: "stable" }}
-                >
-                    <div className="py-6 md:py-9">
+                <div className="flex flex-1 flex-col md:min-h-0 md:overflow-hidden">
+                    <PageContainer className="flex flex-1 flex-col pt-3 pb-6 md:min-h-0 md:pt-4 md:pb-4">
                         {!canManage && (
                             <div className="text-sm text-gray-500">
                                 접근 권한이 없습니다.
                             </div>
                         )}
 
-                        {loading && canManage && <div className="mb-3" />}
+                        {canManage && (
+                            <div className="mb-4 flex shrink-0 flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+                                <div className="flex items-center gap-2">
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant={filter === "all" ? "primary" : "outline"}
+                                        className="h-9 rounded-full px-3"
+                                        onClick={() => setFilter("all")}
+                                    >
+                                        전체 {searchedVehicles.length}
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant={filter === "due" ? "primary" : "outline"}
+                                        className="h-9 rounded-full px-3"
+                                        onClick={() => setFilter("due")}
+                                    >
+                                        만료 임박 {dueSoonCount}
+                                    </Button>
+                                </div>
+                                <div className="flex w-full items-center gap-2 lg:w-auto">
+                                    <div className="min-w-0 flex-[7] sm:w-[240px] sm:flex-none">
+                                        <Input
+                                            value={search}
+                                            onChange={setSearch}
+                                            placeholder="차량번호, 담당자 검색"
+                                            icon={<IconSearch className="h-4 w-4" />}
+                                            iconPosition="left"
+                                            className="[&>div]:h-9"
+                                            inputClassName="h-9 text-[14px]"
+                                        />
+                                    </div>
+                                    <div className="min-w-0 flex-[3] sm:w-[160px] sm:flex-none">
+                                        <Select
+                                            value={typeFilter}
+                                            onChange={setTypeFilter}
+                                            options={typeOptions}
+                                            size="sm"
+                                            fullWidth
+                                        />
+                                    </div>
+                                </div>
+                            </div>
+                        )}
 
-                        <div className="overflow-x-auto w-full">
+                        <div
+                            ref={listRef}
+                            className={`overflow-visible md:min-h-0 md:flex-1 ${
+                                panelOpen
+                                    ? "md:overflow-hidden"
+                                    : "md:overflow-y-auto"
+                            }`}
+                        >
                             {loading ? (
                                 <VehiclesSkeleton />
-                            ) : isMobile && canManage ? (
+                            ) : canManage && visibleVehicles.length === 0 ? (
+                                <p className="rounded-2xl border border-dashed border-gray-200 bg-gray-50 py-10 text-center text-sm text-gray-500">
+                                    {vehicles.length === 0
+                                        ? "등록된 차량이 없습니다."
+                                        : "조건에 맞는 차량이 없습니다."}
+                                </p>
+                            ) : canManage ? (
                                 <>
-                                    <ul className="flex flex-col gap-2">
-                                        {pagedVehicles.length === 0 ? (
-                                            <p className="py-10 text-center text-gray-500 text-sm rounded-2xl border border-dashed border-gray-200 bg-gray-50">
-                                                등록된 차량이 없습니다.
-                                            </p>
-                                        ) : (
-                                            pagedVehicles.map((row) => {
-                                                const isExpanded = expandedVehicleId === row.id;
-                                                return (
-                                                    <li
-                                                        key={row.id}
-                                                        className="rounded-xl border border-gray-200 bg-white overflow-hidden"
-                                                    >
-                                                    <div
-                                                        className="flex items-center justify-between gap-2 p-4"
-                                                        onClick={() => setExpandedVehicleId((id) => (id === row.id ? null : row.id))}
-                                                        role="button"
-                                                        tabIndex={0}
-                                                        onKeyDown={(e) => {
-                                                            if (e.key === "Enter" || e.key === " ") {
-                                                                e.preventDefault();
-                                                                setExpandedVehicleId((id) => (id === row.id ? null : row.id));
-                                                            }
-                                                        }}
-                                                        aria-expanded={isExpanded}
-                                                    >
-                                                        <div className="min-w-0 flex-1">
-                                                            <p className="text-[13px] text-gray-500">{row.form.type || "—"}</p>
-                                                            <p className="text-base font-semibold text-gray-900 mt-0.5">{row.form.plate || "—"}</p>
-                                                        </div>
-                                                        <button
-                                                            type="button"
-                                                            className="p-2 rounded hover:bg-gray-100 text-gray-500 shrink-0 -mr-1 disabled:opacity-50"
-                                                            onClick={(e) => {
-                                                                e.stopPropagation();
-                                                                setSelectedVehicleId(row.id);
-                                                                setActionAnchor(e.currentTarget);
-                                                                setActionOpen(true);
-                                                            }}
-                                                            aria-label="메뉴"
-                                                            disabled={!canManage}
-                                                        >
-                                                            <IconMoreVertical className="w-5 h-5" />
-                                                        </button>
-                                                    </div>
-                                                    {isExpanded && (
-                                                        <div className="space-y-2 border-t border-gray-100 px-4 py-4">
-                                                            {row.form.color && <VehicleDetailRow label="색상" value={row.form.color} />}
-                                                            {row.form.primaryUser && <VehicleDetailRow label="담당자" value={row.form.primaryUser} />}
-                                                            {row.form.contractEnd && (
-                                                                <VehicleDetailRow
-                                                                    label="계약 만료일"
-                                                                    value={row.form.contractEnd}
-                                                                />
-                                                            )}
-                                                            {row.form.insurer && <VehicleDetailRow label="보험사" value={row.form.insurer} />}
-                                                            {row.form.inspection && <VehicleDetailRow label="검사 만료일" value={row.form.inspection} />}
-                                                            {row.form.engineOil && <VehicleDetailRow label="엔진오일 정비" value={row.form.engineOil} />}
-                                                            {row.form.engineOilKm && <VehicleDetailRow label="정비 km" value={formatWithCommas(row.form.engineOilKm)} />}
-                                                            {row.form.currentKm && (
-                                                                <VehicleDetailRow 
-                                                                    label="현재 km" 
-                                                                    value={
-                                                                        <div className="flex flex-col">
-                                                            <span>{formatWithCommas(row.form.currentKm)}</span>
-                                                            {row.form.currentKmDate && (
-                                                                <span className="text-xs text-gray-500">{row.form.currentKmDate}</span>
-                                                            )}
-                                                        </div>
-                                                                    } 
-                                                                />
-                                                            )}
-                                                            {row.form.repair && <VehicleDetailRow label="기타수리" value={row.form.repair} />}
-                                                        </div>
-                                                    )}
-                                                </li>
-                                                );
-                                            })
-                                        )}
-                                    </ul>
-                                    {pageCount > 1 && (
-                                        <div className="flex items-center justify-center gap-2 py-4">
-                                            <Button
-                                                variant="outline"
-                                                size="sm"
-                                                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                                                disabled={page === 1}
-                                            >
-                                                이전
-                                            </Button>
-                                            <span className="text-sm text-gray-600">{page} / {pageCount}</span>
-                                            <Button
-                                                variant="outline"
-                                                size="sm"
-                                                onClick={() => setPage((p) => Math.min(pageCount, p + 1))}
-                                                disabled={page === pageCount}
-                                            >
-                                                다음
-                                            </Button>
-                                        </div>
-                                    )}
+                                    <div className="md:hidden">
+                                        {visibleVehicles.map((row) => (
+                                            <VehicleListRow
+                                                key={row.id}
+                                                form={row.form}
+                                                formatKm={formatWithCommas}
+                                                canManage={canManage}
+                                                onClick={() => openVehiclePanel(row, "view")}
+                                                onMenuClick={(anchor) => {
+                                                    setSelectedVehicleId(row.id);
+                                                    setActionAnchor(anchor);
+                                                    setActionOpen(true);
+                                                }}
+                                            />
+                                        ))}
+                                    </div>
+                                    <div className="hidden gap-4 md:grid md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                                        {visibleVehicles.map((row) => (
+                                            <VehicleCard
+                                                key={row.id}
+                                                form={row.form}
+                                                formatKm={formatWithCommas}
+                                                canManage={canManage}
+                                                height={cardHeight}
+                                                onClick={() => openVehiclePanel(row, "view")}
+                                                onMenuClick={(anchor) => {
+                                                    setSelectedVehicleId(row.id);
+                                                    setActionAnchor(anchor);
+                                                    setActionOpen(true);
+                                                }}
+                                            />
+                                        ))}
+                                    </div>
                                 </>
-                            ) : (
-                                <Table
-                                    className="min-w-[1250px]"
-                                    columns={[
-                                        {
-                                            key: "type",
-                                            label: renderSortLabel("차종", "type"),
-                                            width: "100px",
-                                            render: (_, row: VehicleRow) =>
-                                                row.form.type ?? "",
-                                        },
-                                        {
-                                            key: "plate",
-                                            label: "차량번호",
-                                            width: "120px",
-                                            render: (_, row: VehicleRow) =>
-                                                row.form.plate ?? "",
-                                        },
-                                        {
-                                            key: "color",
-                                            label: renderSortLabel("색상", "color"),
-                                            width: "80px",
-                                            render: (_, row: VehicleRow) =>
-                                                row.form.color ?? "",
-                                        },
-                                        {
-                                            key: "primaryUser",
-                                            label: renderSortLabel(
-                                                "담당자",
-                                                "primaryUser"
-                                            ),
-                                            width: "100px",
-                                            render: (_, row: VehicleRow) =>
-                                                row.form.primaryUser ?? "",
-                                        },
-                                        {
-                                            key: "contractEnd",
-                                            label: renderSortLabel(
-                                                "계약 만료일",
-                                                "contractEnd"
-                                            ),
-                                            width: "110px",
-                                            render: (_, row: VehicleRow) =>
-                                                row.form.contractEnd ?? "",
-                                        },
-                                        {
-                                            key: "insurer",
-                                            label: renderSortLabel("보험사", "insurer"),
-                                            width: "110px",
-                                            render: (_, row: VehicleRow) =>
-                                                row.form.insurer ?? "",
-                                        },
-                                        {
-                                            key: "inspection",
-                                            label: renderSortLabel("검사 만료일", "inspection"),
-                                            width: "110px",
-                                            render: (_, row: VehicleRow) =>
-                                                row.form.inspection ?? "",
-                                        },
-                                        {
-                                            key: "engineOil",
-                                            label: renderSortLabel("엔진오일 정비", "engineOil"),
-                                            width: "110px",
-                                            render: (_, row: VehicleRow) =>
-                                                row.form.engineOil ?? "",
-                                        },
-                                        {
-                                            key: "engineOilKm",
-                                            label: "오일 정비 km",
-                                            width: "100px",
-                                            render: (_, row: VehicleRow) =>
-                                                formatWithCommas(row.form.engineOilKm),
-                                        },
-                                        {
-                                            key: "currentKm",
-                                            label: "현재 km",
-                                            width: "120px",
-                                            render: (_, row: VehicleRow) => {
-                                                const km = formatWithCommas(row.form.currentKm);
-                                                const date = row.form.currentKmDate;
-                                                if (km && date) {
-                                                    return (
-                                                        <div className="flex flex-col">
-                                                            <span>{km}</span>
-                                                            <span className="text-xs text-gray-500">{date}</span>
-                                                        </div>
-                                                    );
-                                                }
-                                                return km || "";
-                                            },
-                                        },
-                                        {
-                                            key: "repair",
-                                            label: "기타수리",
-                                            width: "120px",
-                                            render: (_, row: VehicleRow) =>
-                                                row.form.repair ?? "",
-                                        },
-                                        {
-                                            key: "actions",
-                                            label: "",
-                                            width: "60px",
-                                            render: (_, row: VehicleRow) => (
-                                                <button
-                                                    className="w-8 h-8 rounded-lg hover:bg-gray-100 transition flex items-center justify-center text-gray-400"
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        setSelectedVehicleId(
-                                                            row.id
-                                                        );
-                                                        setActionAnchor(
-                                                            e.currentTarget
-                                                        );
-                                                        setActionOpen(true);
-                                                    }}
-                                                    aria-label="more"
-                                                    disabled={!canManage}
-                                                >
-                                                    <IconMore className="w-5 h-5" />
-                                                </button>
-                                            ),
-                                        },
-                                    ]}
-                                    data={canManage ? pagedVehicles : []}
-                                    rowKey="id"
-                                    emptyText="등록된 차량이 없습니다."
-                                    pagination={{
-                                        currentPage: page,
-                                        totalPages: pageCount,
-                                        onPageChange: setPage,
-                                    }}
-                                />
-                            )}
+                            ) : null}
                         </div>
-
-                        <div className="h-8" />
-                    </div>
+                    </PageContainer>
                 </div>
             </div>
 
@@ -659,7 +566,7 @@ export default function VehiclesPage() {
                 }}
                 onEdit={() => {
                     if (!selectedVehicle) return;
-                    openEditModal(selectedVehicle);
+                    openVehiclePanel(selectedVehicle, "edit");
                 }}
                 onDownload={handleDownloadRegistration}
                 downloadLabel="자동차 등록증"
@@ -668,11 +575,36 @@ export default function VehiclesPage() {
                 width="w-44"
             />
 
+            <VehicleDetailSidePanel
+                isOpen={panelOpen}
+                mode={panelMode}
+                form={selectedVehicle?.form ?? null}
+                editForm={editForm}
+                registrationFile={registrationFile}
+                removeRegistration={removeRegistration}
+                isSaving={isSaving}
+                formatKm={formatWithCommas}
+                onClose={closeVehiclePanel}
+                onStartEdit={startPanelEdit}
+                onCancelEdit={cancelPanelEdit}
+                onSave={handleSavePanel}
+                onEditFormChange={setEditForm}
+                onRegistrationFileChange={(file) => {
+                    setRegistrationFile(file);
+                    if (file) setRemoveRegistration(false);
+                }}
+                onRemoveRegistration={() => {
+                    setRegistrationFile(null);
+                    setRemoveRegistration(true);
+                }}
+                onError={showError}
+            />
+
             {editModalOpen && editForm && (
                 <BaseModal
                     isOpen={editModalOpen}
                     onClose={() => setEditModalOpen(false)}
-                    title={editMode === "create" ? "차량 추가" : "차량 정보 수정"}
+                    title="차량 추가"
                     maxWidth="max-w-2xl"
                     footer={
                         <div className="flex gap-2 w-full">
@@ -691,7 +623,7 @@ export default function VehiclesPage() {
                                 onClick={handleSaveEdit}
                                 loading={isSaving}
                             >
-                                {editMode === "create" ? "추가" : "저장"}
+                                추가
                             </Button>
                         </div>
                     }

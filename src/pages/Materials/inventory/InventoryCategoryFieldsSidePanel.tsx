@@ -5,6 +5,7 @@ import Select from "../../../components/common/Select";
 import Chip from "../../../components/ui/Chip";
 import { IconClose, IconEdit, IconPlus } from "../../../components/icons/Icons";
 import { useToast } from "../../../components/ui/ToastProvider";
+import { useSidePanelHistory } from "../../../hooks/useSidePanelHistory";
 import {
     getInventoryCategoryDepth,
     getInventoryInheritedFormButtonGroups,
@@ -130,6 +131,7 @@ export default function InventoryCategoryFieldsSidePanel({
     canEdit = false,
     mobileCrumbs = [],
 }: InventoryCategoryFieldsSidePanelProps) {
+    useSidePanelHistory(open && !!category, onClose);
     const { showError, showSuccess } = useToast();
     const [fields, setFields] = useState<InventoryCategoryFormField[]>([]);
     const [buttonGroups, setButtonGroups] = useState<InventoryCategoryFormButtonGroup[]>([]);

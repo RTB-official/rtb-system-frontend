@@ -9,6 +9,7 @@ import {
     type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { useSidePanelHistory } from "../../../hooks/useSidePanelHistory";
 import ActionMenu from "../../../components/common/ActionMenu";
 import Button from "../../../components/common/Button";
 import Input from "../../../components/common/Input";
@@ -655,6 +656,8 @@ const InventoryMasterManageSidePanel = forwardRef<
         if (popStack()) return;
         onClose();
     }, [popStack, onClose]);
+
+    useSidePanelHistory(isOpen, handleRequestClose);
 
     const categoryTrees = useMemo(() => {
         const childrenMap = new Map<string | null, InventoryCategory[]>();

@@ -77,7 +77,12 @@ export function ToastProvider({ children }: ToastProviderProps) {
         hideIcon: (normalized as any).hideIcon,
       };
 
-      setToasts((prev) => [...prev, newToast]);
+      setToasts((prev) => {
+        if (prev.some((toast) => toast.message === newToast.message && toast.type === newToast.type)) {
+          return prev;
+        }
+        return [...prev, newToast];
+      });
     },
     []
   );

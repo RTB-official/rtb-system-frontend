@@ -3,42 +3,41 @@
  */
 export default function VehiclesSkeleton() {
     return (
-        <div className="flex flex-col gap-6 w-full">
-            {/* 테이블 */}
-            <div className="bg-white border border-gray-200 rounded-2xl overflow-hidden">
-                <div className="overflow-x-auto">
-                    <table className="w-full text-[14px] text-gray-900">
-                        <thead className="bg-gray-100 border-b border-gray-200">
-                            <tr>
-                                {Array.from({ length: 10 }).map((_, i) => (
-                                    <th
-                                        key={i}
-                                        className="px-4 py-3 font-semibold text-gray-600 text-left"
-                                    >
-                                        <div className="h-4 w-16 bg-gray-300 rounded animate-pulse" />
-                                    </th>
-                                ))}
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {Array.from({ length: 8 }).map((_, index) => (
-                                <tr
-                                    key={index}
-                                    className={`${
-                                        index % 2 === 0 ? "bg-white" : "bg-gray-50"
-                                    } border-b border-gray-100`}
-                                >
-                                    {Array.from({ length: 10 }).map((_, i) => (
-                                        <td key={i} className="px-4 py-3">
-                                            <div className="h-4 bg-gray-200 rounded w-24 animate-pulse" />
-                                        </td>
-                                    ))}
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                </div>
+        <>
+            <div className="md:hidden">
+                {Array.from({ length: 5 }).map((_, index) => (
+                    <div
+                        key={index}
+                        className="flex items-start gap-3 border-b border-gray-100 py-3"
+                    >
+                        <div className="w-[100px] shrink-0">
+                            <div className="h-[60px] w-full animate-pulse rounded-md bg-gray-100" />
+                            <div className="mx-auto mt-1 h-4 w-12 animate-pulse rounded bg-gray-100" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                            <div className="h-5 w-36 animate-pulse rounded bg-gray-200" />
+                            <div className="mt-2 h-4 w-28 animate-pulse rounded bg-gray-100" />
+                            <div className="mt-2 h-4 w-32 animate-pulse rounded bg-gray-100" />
+                        </div>
+                    </div>
+                ))}
             </div>
-        </div>
+            <div className="hidden h-full grid-cols-1 gap-4 md:grid md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 xl:grid-rows-2">
+                {Array.from({ length: 8 }).map((_, index) => (
+                    <div
+                        key={index}
+                        className="flex h-full min-h-[280px] flex-col overflow-hidden rounded-2xl border border-gray-100 bg-white"
+                    >
+                        <div className="aspect-[2/1] w-full animate-pulse bg-gray-100" />
+                        <div className="px-3 pb-3">
+                            <div className="mt-3 h-6 w-32 animate-pulse rounded bg-gray-200" />
+                            <div className="mt-3 h-4 w-24 animate-pulse rounded bg-gray-100" />
+                            <div className="mt-2 h-4 w-36 animate-pulse rounded bg-gray-100" />
+                            <div className="mt-3 h-4 w-40 animate-pulse rounded bg-gray-100" />
+                        </div>
+                    </div>
+                ))}
+            </div>
+        </>
     );
 }
