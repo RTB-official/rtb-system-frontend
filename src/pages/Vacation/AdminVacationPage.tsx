@@ -32,6 +32,7 @@ import useIsMobile from "../../hooks/useIsMobile";
 import { IconChevronLeft, IconChevronRight } from "../../components/icons/Icons";
 import Avatar from "../../components/common/Avatar";
 import { ROLE_ORDER } from "../Members/constants";
+import { yearNumberOptions } from "../../lib/yearOptions";
 
 // 직원별 통계
 interface EmployeeStats {
@@ -642,12 +643,7 @@ export default function AdminVacationPage() {
                             <div className="flex flex-wrap items-center gap-4">
                                 <span className="text-[24px] font-semibold text-gray-900 shrink-0">조회 기간</span>
                                 <Select
-                                    options={[
-                                        { value: "2026", label: "2026년" },
-                                        { value: "2025", label: "2025년" },
-                                        { value: "2024", label: "2024년" },
-                                        { value: "2023", label: "2023년" },
-                                    ]}
+                                    options={yearNumberOptions(2023)}
                                     value={year}
                                     onChange={setYear}
                                     className="w-auto min-w-[100px]"

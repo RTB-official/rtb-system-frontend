@@ -8,6 +8,7 @@ import {
     loadInvoiceReportListItems,
     type InvoiceReportListItem,
 } from "../../lib/invoiceReportListItems";
+import { yearFilterOptions } from "../../lib/yearOptions";
 
 const STATUS_LABEL: Record<
     InvoiceReportListItem["status"],
@@ -275,11 +276,7 @@ export default function InvoiceReportsPickerModal({
                     month={month}
                     onYearChange={setYear}
                     onMonthChange={setMonth}
-                    yearOptions={[
-                        { value: "년도 전체", label: "년도 전체" },
-                        { value: "2025년", label: "2025년" },
-                        { value: "2026년", label: "2026년" },
-                    ]}
+                    yearOptions={yearFilterOptions()}
                     monthOptions={[
                         { value: "월 전체", label: "월 전체" },
                         { value: "1월", label: "1월" },
