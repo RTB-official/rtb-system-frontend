@@ -110,6 +110,54 @@ function toDateSafe(date: string, time: string) {
     return new Date(`${date}T${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:00`);
 }
 
+function pad2(value: number) {
+    return String(value).padStart(2, "0");
+}
+
+function formatDateYmd(date: Date) {
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+function formatTimeHm(date: Date) {
+    return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+/** 날짜·시각에 시간을 더하거나 뺀다. 자정을 넘기면 날짜도 바뀐다. */
+function shiftDateTime(date: string, time: string, hours: number) {
+    const base = toDateSafe(date, time);
+    if (isNaN(base.getTime())) return null;
+    const next = new Date(base.getTime() + hours * 60 * 60 * 1000);
+    return {
+        date: formatDateYmd(next),
+        time: formatTimeHm(next),
+        value: next,
+    };
+}
+
+/** 00분이면 분을 생략하고, 분이 있으면 '08시 30분'처럼 표시한다. */
+function formatClockLabel(time: string) {
+    const [hourRaw, minuteRaw] = time.split(":");
+    const hour = Number(hourRaw);
+    const minute = minuteRaw ?? "00";
+    if (Number.isNaN(hour)) return "";
+    const hourLabel = `${pad2(hour)}시`;
+    if (minute === "00") return hourLabel;
+    return `${hourLabel} ${minute}분`;
+}
+
+function formatShortcutRange(
+    startDate: string,
+    startTime: string,
+    endDate: string,
+    endTime: string
+) {
+    const startLabel = formatClockLabel(startTime);
+    const endLabel = formatClockLabel(endTime);
+    if (!startLabel || !endLabel) return "";
+    const nextDay = endDate > startDate;
+    return `${startLabel}~${nextDay ? "익일 " : ""}${endLabel}`;
+}
+
 // ✅ 날짜에 요일 추가 (YYYY-MM-DD(요일) 형식)
 function formatDateWithDay(dateString: string): string {
     if (!dateString) return dateString;
@@ -460,6 +508,77 @@ export default function WorkLogSection() {
         }
     };
 
+    const startDateTime =
+        currentEntry.dateFrom && currentEntry.timeFrom
+            ? toDateSafe(currentEntry.dateFrom, currentEntry.timeFrom)
+            : null;
+    const endDateTime =
+        currentEntry.dateTo && currentEntry.timeTo
+            ? toDateSafe(currentEntry.dateTo, currentEntry.timeTo)
+            : null;
+    const startReady = !!startDateTime && !isNaN(startDateTime.getTime());
+    const endReady = !!endDateTime && !isNaN(endDateTime.getTime());
+
+    // 종료가 있으면 현재 종료에 더하고, 없으면 시작 시각을 기준으로 처음 종료를 잡는다.
+    const plusBaseDate = endReady ? currentEntry.dateTo : currentEntry.dateFrom;
+    const plusBaseTime = endReady ? currentEntry.timeTo : currentEntry.timeFrom;
+    const plusBaseReady = endReady || startReady;
+
+    const plusOneEnd = plusBaseReady
+        ? shiftDateTime(plusBaseDate, plusBaseTime, 1)
+        : null;
+    const plusFourEnd = plusBaseReady
+        ? shiftDateTime(plusBaseDate, plusBaseTime, 4)
+        : null;
+    const minusOneEnd = endReady
+        ? shiftDateTime(currentEntry.dateTo, currentEntry.timeTo, -1)
+        : null;
+
+    const canApplyEnd = (next: { value: Date } | null) =>
+        !!next && startReady && next.value.getTime() > startDateTime!.getTime();
+
+    const plusOneEnabled = canApplyEnd(plusOneEnd);
+    const plusFourEnabled = canApplyEnd(plusFourEnd);
+    const minusOneEnabled = canApplyEnd(minusOneEnd);
+
+    const plusOneRange =
+        startReady && plusOneEnd
+            ? formatShortcutRange(
+                  currentEntry.dateFrom,
+                  currentEntry.timeFrom,
+                  plusOneEnd.date,
+                  plusOneEnd.time
+              )
+            : "";
+    const plusFourRange =
+        startReady && plusFourEnd
+            ? formatShortcutRange(
+                  currentEntry.dateFrom,
+                  currentEntry.timeFrom,
+                  plusFourEnd.date,
+                  plusFourEnd.time
+              )
+            : "";
+    const minusOneRange =
+        startReady && minusOneEnd
+            ? formatShortcutRange(
+                  currentEntry.dateFrom,
+                  currentEntry.timeFrom,
+                  minusOneEnd.date,
+                  minusOneEnd.time
+              )
+            : "";
+
+    const applyEndShortcut = (next: { date: string; time: string } | null) => {
+        if (!next) return;
+        setCurrentEntry({ dateTo: next.date, timeTo: next.time });
+        setErrors((prev) => ({
+            ...prev,
+            dateTo: undefined,
+            timeTo: undefined,
+        }));
+    };
+
     // 이동 상세내용 자동 생성
     const handleMovePlace = (type: "from" | "to", place: string) => {
         // ✅ From/To 동일 선택 방지 (예: 자택→자택)
@@ -773,7 +892,7 @@ export default function WorkLogSection() {
                 {/* 입력 폼 */}
                 <div ref={formRef} className="flex flex-col gap-5 scroll-mt-20">
                     {/* 시작/종료 시간 */}
-                    <div className="rounded-xl overflow-hidden border border-gray-200">
+                    <div className="rounded-xl overflow-hidden border border-gray-200 bg-gray-50">
                         <div className="flex flex-col md:flex-row">
                             {/* 시작 */}
                             <div className="flex-1 p-4 bg-gray-50">
@@ -931,6 +1050,53 @@ export default function WorkLogSection() {
                                     </div>
                                 </div>
                             </div>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2 px-4 pb-4 bg-gray-50">
+                            <Button
+                                type="button"
+                                variant="secondary"
+                                fullWidth
+                                disabled={!plusOneEnabled}
+                                onClick={() => applyEndShortcut(plusOneEnd)}
+                                className="!h-auto min-h-[52px] !flex-col !whitespace-normal gap-0.5 py-2 md:min-h-[40px] md:!flex-row md:gap-2"
+                            >
+                                <span className="font-bold">+1시간</span>
+                                {plusOneRange ? (
+                                    <span className="text-[11px] font-medium leading-tight md:text-[12px]">
+                                        {plusOneRange}
+                                    </span>
+                                ) : null}
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="secondary"
+                                fullWidth
+                                disabled={!plusFourEnabled}
+                                onClick={() => applyEndShortcut(plusFourEnd)}
+                                className="!h-auto min-h-[52px] !flex-col !whitespace-normal gap-0.5 py-2 md:min-h-[40px] md:!flex-row md:gap-2"
+                            >
+                                <span className="font-bold">+4시간</span>
+                                {plusFourRange ? (
+                                    <span className="text-[11px] font-medium leading-tight md:text-[12px]">
+                                        {plusFourRange}
+                                    </span>
+                                ) : null}
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                fullWidth
+                                disabled={!minusOneEnabled}
+                                onClick={() => applyEndShortcut(minusOneEnd)}
+                                className="!h-auto min-h-[52px] !flex-col !whitespace-normal gap-0.5 py-2 md:min-h-[40px] md:!flex-row md:gap-2"
+                            >
+                                <span className="font-bold">−1시간</span>
+                                {minusOneRange ? (
+                                    <span className="text-[11px] font-medium leading-tight text-gray-500 md:text-[12px]">
+                                        {minusOneRange}
+                                    </span>
+                                ) : null}
+                            </Button>
                         </div>
                     </div>
 
